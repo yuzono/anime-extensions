@@ -67,7 +67,6 @@ abstract class NewGrounds :
     override fun latestUpdatesNextPageSelector(): String = "#load-more-items a"
 
     override fun latestUpdatesParse(response: Response): AnimesPage {
-        checkAdultContentFiltered(response.headers)
         return super.latestUpdatesParse(response)
     }
 
@@ -87,7 +86,6 @@ abstract class NewGrounds :
     override fun popularAnimeNextPageSelector(): String = "#load-more-items a"
 
     override fun popularAnimeParse(response: Response): AnimesPage {
-        checkAdultContentFiltered(response.headers)
         return super.popularAnimeParse(response)
     }
 
@@ -159,7 +157,6 @@ abstract class NewGrounds :
     override fun searchAnimeNextPageSelector(): String = "#results-load-more"
 
     override fun searchAnimeParse(response: Response): AnimesPage {
-        checkAdultContentFiltered(response.headers)
         return super.searchAnimeParse(response)
     }
 
@@ -425,13 +422,6 @@ abstract class NewGrounds :
                 true
             }
         }.also(screen::addPreference)
-
-        CheckBoxPreference(screen.context).apply {
-            key = "PROMPT_CONTENT_FILTERED"
-            title = "Prompt to log in"
-            setDefaultValue(true)
-            summary = "Show toast when user is not logged in and therefore adult content is not accessible"
-        }.also(screen::addPreference)
     }
 
     // ========================== Helper Functions ==========================
@@ -485,22 +475,6 @@ abstract class NewGrounds :
         "a.item-portalsubmission"
     } else {
         "a.inline-card-portalsubmission"
-    }
-
-    /**
-     * Checks if cookie with username is present in response headers.
-     * If cookie is missing: displays a toast with information.
-     */
-    private fun checkAdultContentFiltered(headers: Headers) {
-        val usernameCookie: Boolean = headers.values("Set-Cookie").any { it.startsWith("NG_GG_username=") }
-        if (usernameCookie) return // user already logged in
-
-        val shouldPrompt = preferences.getBoolean("PROMPT_CONTENT_FILTERED", true)
-        if (shouldPrompt) {
-            handler.post {
-                Toast.makeText(applicationContext, "Log in via WebView to include adult content", Toast.LENGTH_SHORT).show()
-            }
-        }
     }
 
     private inline fun <reified T> Iterable<*>.findInstance() = find { it is T } as? T
