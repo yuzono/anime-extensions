@@ -33,6 +33,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -214,11 +215,14 @@ abstract class WcoTheme :
 
         // Details and episodes live on the same page, so one request serves
         // both halves of a combined update.
-        val animeUrl = getAnimeUrl(anime)
+        val animeUrl = sourceUrl(anime.url)
         val document = client.newCall(GET(animeUrl, headers)).awaitSuccess().use { it.asJsoup() }
 
         return SAnimeUpdate(
-            anime = if (fetchDetails) animeDetailsParse(document) else anime,
+            // Keep the stored entry's URL: the app updates the library row by
+            // id, but other callers may rely on the returned object pointing
+            // back at the same entry.
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
             episodes = if (fetchEpisodes) parseEpisodeList(document, animeUrl) else episodes,
         )
     }
@@ -319,7 +323,7 @@ abstract class WcoTheme :
     open val useOldIframeExtractor = false
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val episodeUrl = getEpisodeUrl(episode)
+        val episodeUrl = sourceUrl(episode.url)
         val document = client.newCall(GET(episodeUrl, headers)).awaitSuccess().use { it.asJsoup() }
 
         val pageText = document.text().lowercase()
@@ -590,6 +594,18 @@ abstract class WcoTheme :
     }
 
     // ============================= Utilities ==============================
+
+    // Imported library entries can carry an absolute URL. Requesting it as-is
+    // would let a crafted backup make the source contact an arbitrary or
+    // local-network host, so keep every request on the configured base URL.
+    private fun sourceUrl(url: String): String {
+        val parsed = url.toHttpUrlOrNull()
+        return when {
+            parsed != null -> baseUrl + parsed.encodedPath + (parsed.query?.let { "?$it" } ?: "")
+            url.startsWith("/") -> baseUrl + url
+            else -> "$baseUrl/$url"
+        }
+    }
 
     companion object {
         const val PREF_QUALITY_KEY = "preferred_quality"
