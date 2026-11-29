@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.multisrc.wcotheme
 
 import android.util.Base64
-import android.util.Log
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -21,15 +20,11 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.post
 import keiyoushi.utils.toHex
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -44,15 +39,12 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import uy.kohesive.injekt.injectLazy
-import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.milliseconds
 
-/**
- * Raised when WCO refuses to serve a free player because every free server is
- * at capacity. The message is shown to the user, so it must stay readable.
- */
+// A dedicated type lets the parallel iframe helper tell "all free servers are
+// busy" apart from ordinary extraction failures. The latter are swallowed so
+// one broken iframe cannot hide videos that another iframe still provides.
 private class WcoCapacityException(message: String) : Exception(message)
 
 abstract class WcoTheme :
@@ -288,8 +280,12 @@ abstract class WcoTheme :
 
     override fun videoListParse(response: Response): List<Video> {
         val document = response.asJsoup()
+        val pageText = document.text().lowercase()
 
-        if (document.isPremiumOnly()) {
+        // WCO replaces the player with a paywall block for premium-only titles,
+        // so the episode page is the last point where the reason can be told
+        // apart from a generic "no videos" failure.
+        if (PREMIUM_MARKERS.any(pageText::contains)) {
             throw Exception("This video is only available to WCO Premium subscribers.")
         }
 
@@ -297,55 +293,29 @@ abstract class WcoTheme :
         return if (useOldIframeExtractor) iframeOldExtractor(document, episodeReferer) else iframeExtractor(document, episodeReferer)
     }
 
-    /**
-     * WCO replaces the player with a paywall block for premium-only titles.
-     * The wording differs between wcostream and the other WCO domains, so
-     * match both variants. None of these markers appear on free episode pages.
-     */
-    private fun Document.isPremiumOnly(): Boolean {
-        val pageText = text()
-        return PREMIUM_MARKERS.any { pageText.contains(it, ignoreCase = true) }
-    }
+    // Runs every iframe in parallel but keeps the failure reason: a working
+    // iframe must still provide videos when another reports the capacity page,
+    // and the capacity message only makes sense when nothing is playable.
+    private fun List<String>.extractIframes(episodeReferer: String): List<Video> {
+        var capacityError: WcoCapacityException? = null
 
-    /**
-     * A rejected free player request returns a "Servers Busy" page. Throwing
-     * here lets the message reach the user instead of an empty video list.
-     */
-    private fun throwIfCapacityLimited(body: String) {
-        if (CAPACITY_MARKERS.any { body.contains(it, ignoreCase = true) }) {
-            throw WcoCapacityException("WCO's free servers are full. Try again later or use WCO Premium.")
-        }
-    }
-
-    open fun iframeExtractor(document: Document, episodeReferer: String = "$baseUrl/") = runBlocking {
-        withContext(Dispatchers.IO) {
-            val capacity = AtomicReference<WcoCapacityException?>(null)
-            val videos = document.select("iframe")
-                .ifEmpty { throw Exception("No iframe found in the episode page") }
-                .map { element ->
-                    async {
-                        try {
-                            iframeParse(element.attr("abs:src"), episodeReferer)
-                        } catch (e: WcoCapacityException) {
-                            capacity.compareAndSet(null, e)
-                            emptyList()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Log.e("WcoTheme", "iframe parse failed", e)
-                            emptyList()
-                        }
-                    }
-                }
-                .awaitAll()
-                .flatten()
-
-            if (videos.isEmpty()) {
-                capacity.get()?.let { throw it }
+        return parallelCatchingFlatMapBlocking { iframeLink ->
+            try {
+                iframeParse(iframeLink, episodeReferer)
+            } catch (e: WcoCapacityException) {
+                capacityError = e
+                emptyList()
             }
-            videos
+        }.ifEmpty {
+            capacityError?.let { throw it }
+            emptyList()
         }
     }
+
+    open fun iframeExtractor(document: Document, episodeReferer: String = "$baseUrl/") = document.select("iframe")
+        .map { it.attr("abs:src") }
+        .ifEmpty { throw Exception("No iframe found in the episode page") }
+        .extractIframes(episodeReferer)
 
     open fun iframeOldExtractor(document: Document, episodeReferer: String = "$baseUrl/"): List<Video> {
         val script = document.selectFirst("script:containsData(decodeURIComponent)")?.data()
@@ -366,18 +336,7 @@ abstract class WcoTheme :
             .selectFirst("iframe")?.attr("src")
             ?: throw Exception("No iframe found in the episode page")
 
-        return runBlocking {
-            try {
-                iframeParse(iframeUrl, episodeReferer)
-            } catch (e: WcoCapacityException) {
-                throw e
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("WcoTheme", "iframe parse failed", e)
-                emptyList()
-            }
-        }
+        return listOf(iframeUrl).extractIframes(episodeReferer)
     }
 
     private fun generateNonce(): String = ByteArray(16).also(Random::nextBytes).toHex()
@@ -466,7 +425,6 @@ abstract class WcoTheme :
             .encodedPath("/inc/embed/video-js-old.php")
             .addQueryParameter("n", nonce)
             .build()
-            .toString()
 
         val oldPlayerResponse = client.newCall(GET(videoJsOldUrl, embedHeaders)).await()
         val oldPlayerBody = oldPlayerResponse.bodyString()
@@ -479,21 +437,18 @@ abstract class WcoTheme :
                 .encodedPath("/inc/embed/video-js.php")
                 .addQueryParameter("n", nonce)
                 .build()
-                .toString()
         }
 
-        val iframeSoup = if (useOldPlayer) {
-            throwIfCapacityLimited(oldPlayerBody)
-            Jsoup.parse(oldPlayerBody, iframeDomain)
-        } else {
-            val playerResponse = client.newCall(GET(videoJsUrl, embedHeaders)).await()
-            val playerBody = playerResponse.bodyString()
-            throwIfCapacityLimited(playerBody)
-            if (!playerResponse.isSuccessful) {
-                throw Exception("Player request failed: HTTP ${playerResponse.code}")
-            }
-            Jsoup.parse(playerBody, iframeDomain)
+        // Check only the body that is actually parsed. video-js-old.php is a
+        // 403 announcement page by design, so checking the probe body would
+        // report capacity for a page that is never used.
+        val playerBody = if (useOldPlayer) oldPlayerBody else client.newCall(GET(videoJsUrl, embedHeaders)).await().bodyString()
+
+        if (CAPACITY_MARKERS.any(playerBody.lowercase()::contains)) {
+            throw WcoCapacityException("WCO's free servers are full. Try again later or use WCO Premium.")
         }
+
+        val iframeSoup = Jsoup.parse(playerBody, iframeDomain)
 
         val getVideoLinkScript =
             iframeSoup.selectFirst("script:containsData(getJSON)")?.data()
@@ -599,25 +554,23 @@ abstract class WcoTheme :
 
         const val DESKTOP_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
 
-        /**
-         * Paywall text used by the two WCO page templates:
-         * - wco.tv / wcoflix / wcoforever / wcoanimedub / wcoanimesub
-         * - wcostream
-         * Verified against live premium pages; none appear on free episode pages.
-         */
+        // Matched against lowercased page text. The strings cover the two
+        // paywall templates the six WCO domains have served and none of them
+        // appear on free episode pages.
         private val PREMIUM_MARKERS = listOf(
-            "This Video Is for Premium Users",
-            "Premium Users Only",
-            "Become a Premium User Now!",
-            "Start your premium journey",
+            "this video is for premium users",
+            "premium users only",
+            "become a premium user now!",
+            "start your premium journey",
         )
 
-        /** Body of the page returned when every free server is at capacity. */
+        // The capacity page repeats the wording in its title, meta description,
+        // heading and body, so match every variant a parser may retain.
         private val CAPACITY_MARKERS = listOf(
-            "Servers Busy",
+            "servers busy",
             "servers are currently at full capacity",
             "servers are currently running at full capacity",
-            "All Servers Are At Full Capacity",
+            "all servers are at full capacity",
         )
     }
 }
