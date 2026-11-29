@@ -8,7 +8,7 @@ yuzono {
     name = "WcoAnimeSub"
     versionCode = 3
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "wcotheme"
 
     source {
