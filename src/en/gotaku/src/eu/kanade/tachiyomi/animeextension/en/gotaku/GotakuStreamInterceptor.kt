@@ -116,7 +116,7 @@ class GotakuStreamInterceptor(
         return try {
             when {
                 url.toString() in keyUrls -> passthrough(request, headers)
-                url.toString() in playlistUrls || url.encodedPath.contains(".m3u8") -> fetchPlaylist(request, headers, state)
+                url.toString() in playlistUrls -> fetchPlaylist(request, headers, state)
                 state?.nonce != null -> fetchCaption(request, headers, state.nonce)
                 state?.keySeed == null || state.segmentBytes <= 0 -> passthrough(request, headers)
                 else -> fetchSegment(request, headers, state)
@@ -325,6 +325,7 @@ class GotakuStreamInterceptor(
             }
             source.readUtf8().trim()
         } catch (e: SocketTimeoutException) {
+            response.close()
             throw e
         } catch (_: Exception) {
             response.close()
