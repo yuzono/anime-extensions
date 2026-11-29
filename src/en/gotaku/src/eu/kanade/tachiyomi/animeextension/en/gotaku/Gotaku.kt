@@ -274,6 +274,7 @@ abstract class Gotaku :
     private val filterFetchQueued = AtomicBoolean(false)
 
     override fun getFilterList(): AnimeFilterList {
+        val filterList = Filters.getFilterList()
         if (!Filters.hasCache() && filterFetchQueued.compareAndSet(false, true)) {
             filterFetchExecutor.execute {
                 try {
@@ -283,7 +284,7 @@ abstract class Gotaku :
                 }
             }
         }
-        return Filters.getFilterList()
+        return filterList
     }
 
     private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
