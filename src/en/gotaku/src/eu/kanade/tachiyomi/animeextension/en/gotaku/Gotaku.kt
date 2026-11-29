@@ -470,11 +470,11 @@ abstract class Gotaku :
         // Seasons first (same series, different season)
         val seasons = data.seasons.mapNotNull { season ->
             val id = season.id.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            if (!seen.add(id)) return@mapNotNull null // skip current season / duplicates
             // Prefer full_name ("Cyberpunk: Edgerunners 2") over name ("Season 2")
             val name = season.fullName?.takeIf { it.isNotBlank() }
                 ?: season.name?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
+            if (!seen.add(id)) return@mapNotNull null // skip current season / duplicates
 
             SAnime.create().apply {
                 url = id
@@ -502,8 +502,8 @@ abstract class Gotaku :
 
     private fun relatedEntry(rel: RelatedTitleDto, seen: MutableSet<String>): SAnime? {
         val relId = rel.id?.takeIf { it.isNotBlank() } ?: return null
-        if (!seen.add(relId)) return null
         val relTitle = rel.displayTitle(preferRomajiTitles)?.takeIf { it.isNotBlank() } ?: return null
+        if (!seen.add(relId)) return null
         return SAnime.create().apply {
             url = relId
             title = relTitle
