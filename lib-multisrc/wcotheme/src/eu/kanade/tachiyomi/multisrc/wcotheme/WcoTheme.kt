@@ -601,7 +601,7 @@ abstract class WcoTheme :
     private fun sourceUrl(url: String): String {
         val parsed = url.toHttpUrlOrNull()
         return when {
-            parsed != null -> baseUrl + parsed.encodedPath + (parsed.query?.let { "?$it" } ?: "")
+            parsed != null -> baseUrl + parsed.encodedPath + (parsed.encodedQuery?.let { "?$it" } ?: "")
             url.startsWith("/") -> baseUrl + url
             else -> "$baseUrl/$url"
         }
