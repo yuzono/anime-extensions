@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.en.anihq
 
-import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.pixeldrainextractor.PixelDrainExtractor
 import aniyomi.lib.uqloadextractor.UqloadExtractor
@@ -24,7 +23,9 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -37,6 +38,8 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Source
@@ -48,7 +51,11 @@ abstract class AniHQ :
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(5) { it.host == baseHost }
 
-    private val preferences: SharedPreferences by getPreferencesLazy()
+    // Episode lists the previous version cached in the preferences
+    private val preferences by getPreferencesLazy {
+        val keys = all.keys.filter { it.startsWith("episode_cache_") }
+        if (keys.isNotEmpty()) edit().apply { keys.forEach(::remove) }.apply()
+    }
 
     private val filters by lazy { Filters(baseUrl, client, preferences) }
 
@@ -137,12 +144,7 @@ abstract class AniHQ :
                 "watch" -> queryUrl.pathSegments.getOrNull(1)?.let { toAnimeShowSlug(it) }
                 else -> null
             } ?: throw Exception("Unsupported url")
-            return getSearchAnime(page, "${PREFIX_SEARCH}$id", filters)
-        }
-
-        if (query.startsWith(PREFIX_SEARCH)) {
-            val id = query.removePrefix(PREFIX_SEARCH)
-            val details = getAnimeDetails(SAnime.create().apply { url = id })
+            val details = getAnimeDetails(SAnime.create().apply { url = "$id/" })
             return AnimesPage(listOf(details), false)
         }
 
@@ -212,11 +214,6 @@ abstract class AniHQ :
         val h1Spans = realDoc.select("h1 span").map { it.text() }
         val browseTitle = h1Spans.firstOrNull().orEmpty()
 
-        fun alternativeTitles(title: String): List<String> = (h1Spans + listOfNotNull(infoValue("English"), infoValue("Native")))
-            .plus(infoValue("Synonyms")?.split(INFO_SEPARATOR_REGEX).orEmpty())
-            .filter { it.isNotBlank() && it != title }
-            .distinct()
-
         return SAnime.create().apply {
             url = realDoc.location().substringAfterLast("/anime-show/")
             title = when (preferredTitleLanguage) {
@@ -253,7 +250,11 @@ abstract class AniHQ :
                     listOfNotNull(infoValue("Season"), infoValue("Released Year")).joinToString(" ").ifEmpty { null }?.let { "**Season:** $it" },
                     infoValue("Producers")?.let { "**Producers:** $it" },
                     infoValue("Licensors")?.let { "**Licensors:** $it" },
-                    alternativeTitles(title).ifEmpty { null }?.let { "**Alternative Titles:** ${it.joinToString()}" },
+                    (h1Spans + listOfNotNull(infoValue("English"), infoValue("Native")) + infoValue("Synonyms")?.split(INFO_SEPARATOR_REGEX).orEmpty())
+                        .filter { it.isNotBlank() && it != title }
+                        .distinct()
+                        .ifEmpty { null }
+                        ?.let { "**Alternative Titles:** ${it.joinToString()}" },
                 )
                     .joinToString("\n")
                     .ifEmpty { null },
@@ -307,25 +308,39 @@ abstract class AniHQ :
         // Newest first; a title with a single episode has no list on its watch page
         val watchLinks = document.select("a[href*='/watch/'][title]")
         val latest = watchLinks.firstOrNull() ?: return emptyList()
+        val animeId = document.findAnimeId()
 
-        val latestUrl = latest.absUrl("href").toHttpUrlOrNull()?.takeIf { it.host == baseHost }
-            ?: throw Exception("Episode list not found")
-        val items = client.get(latestUrl).useAsJsoup().select("a.episode-list-item")
-        if (items.isEmpty()) {
+        val (items, dates) = coroutineScope {
+            val itemsAsync = async { client.get(latest.absUrl("href")).useAsJsoup().select("a.episode-list-item") }
+            // Release dates of the newest 20
+            val datesAsync = animeId?.let { id -> async { fetchReleases(id) } }
+            itemsAsync.await() to datesAsync?.await().orEmpty()
+                .associate { it.url.substringAfter("/watch/").trimEnd('/') to DATE_FORMAT.tryParse(it.released) }
+        }
+
+        val episodes = if (items.isEmpty()) {
             if (watchLinks.size > 1) throw Exception("Episode list not found")
-            return watchLinks.map { link ->
-                val number = EPISODE_NUMBER_REGEX.find(link.attr("title"))?.groupValues?.get(1)
-                episode(link.absUrl("href"), number, null)
+            val number = EPISODE_NUMBER_REGEX.find(latest.attr("title"))?.groupValues?.get(1)
+            listOf(episode(latest.absUrl("href"), number, null))
+        } else {
+            items.reversed().map { item ->
+                episode(
+                    item.absUrl("href"),
+                    item.attr("data-episode-search-query"),
+                    item.selectFirst(".episode-list-item-title")?.text(),
+                )
             }
         }
+        return episodes.onEach { it.date_upload = dates[it.url] ?: 0L }
+    }
 
-        return items.reversed().map { item ->
-            episode(
-                item.absUrl("href"),
-                item.attr("data-episode-search-query"),
-                item.selectFirst(".episode-list-item-title")?.text(),
-            )
-        }
+    private suspend fun fetchReleases(animeId: String): List<EpisodeItemDto> = try {
+        client.get("$ajaxUrl?action=get_episodes&anime_id=$animeId&page=1&order=desc")
+            .parseAs<EpisodeResponseDto>().data.episodes
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
     }
 
     private fun episode(href: String, number: String?, title: String?) = SEpisode.create().apply {
@@ -395,12 +410,14 @@ abstract class AniHQ :
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val url = hoster.hosterUrl
-        val quality = PIXELDRAIN_QUALITY_REGEX.find(hoster.hosterName)?.value
 
         val videos = when (serverName(url)) {
             "Voe" -> voeExtractor.videosFromUrl(url)
             "Uqload" -> uqloadExtractor.videosFromUrl(url)
-            "PixelDrain" -> pixelDrainExtractor.videosFromUrl(url, quality?.let { "$it " }.orEmpty())
+            "PixelDrain" -> {
+                val quality = PIXELDRAIN_QUALITY_REGEX.find(hoster.hosterName)?.value
+                pixelDrainExtractor.videosFromUrl(url, quality?.let { "$it " }.orEmpty())
+            }
             else -> emptyList()
         }
 
@@ -418,8 +435,7 @@ abstract class AniHQ :
 
     // The site's download page links to the file host through a redirect
     private suspend fun downloadHoster(url: String, label: String, resolution: String?): Hoster? {
-        val goUrl = url.toHttpUrlOrNull()?.takeIf { it.host == baseHost }
-            ?.newBuilder()?.setQueryParameter("go", "1")?.build() ?: return null
+        val goUrl = url.toHttpUrlOrNull()?.newBuilder()?.setQueryParameter("go", "1")?.build() ?: return null
         val fileUrl = try {
             noRedirectClient.get(goUrl, ensureSuccess = false).use { response ->
                 response.header("Location")?.let { response.request.url.resolve(it)?.toString() }
@@ -489,7 +505,6 @@ abstract class AniHQ :
     }
 
     companion object {
-        const val PREFIX_SEARCH = "id:"
         private const val PREF_TITLE_KEY = "preferred_title_language"
         private const val PREF_TITLE_DEFAULT = "english"
         private val PREF_TITLE_ENTRIES = listOf("English", "Japanese", "Native")
@@ -525,6 +540,8 @@ abstract class AniHQ :
         private val INFO_SEPARATOR_REGEX = Regex("""\s*,\s*""")
 
         private val EPISODE_NUMBER_REGEX = Regex("""Episode\s+([\d.]+)$""")
+
+        private val DATE_FORMAT = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
 
         private val PIXELDRAIN_QUALITY_REGEX = Regex("""\d+p""")
 

@@ -17,3 +17,15 @@ class SearchDataDto(
 class RecommendedResponseDto(
     @SerialName("result") val html: String,
 )
+
+@Serializable
+class EpisodeResponseDto(val data: EpisodeDataDto)
+
+@Serializable
+class EpisodeDataDto(val episodes: List<EpisodeItemDto>)
+
+@Serializable
+class EpisodeItemDto(
+    val url: String,
+    val released: String,
+)
