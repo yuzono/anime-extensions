@@ -184,6 +184,7 @@ class ManifestDto(
     @SerialName("expiresAt") val expiresAt: Long? = null,
     val obf: ObfDto? = null,
     @SerialName("captions") val subtitles: List<ManifestSubtitleDto>? = null,
+    val thumbnails: String? = null, // WebVTT seek-preview track on the CDN
 )
 
 @Serializable

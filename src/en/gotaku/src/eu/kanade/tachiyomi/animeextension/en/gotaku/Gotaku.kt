@@ -17,12 +17,16 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.model.VideoThumbnails
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.get
@@ -30,12 +34,15 @@ import keiyoushi.utils.getListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
-import org.nanohttpd.protocols.http.NanoHTTPD
 import java.lang.ref.WeakReference
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -50,7 +57,7 @@ import kotlin.math.roundToInt
 
 @Source
 abstract class Gotaku :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -83,11 +90,13 @@ abstract class Gotaku :
     private val hideNsfw: Boolean
         get() = preferences.getBoolean(PREF_HIDE_NSFW_KEY, PREF_HIDE_NSFW_DEFAULT)
 
-    override val client = network.client.newBuilder()
-        .rateLimit(5)
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(5) { it.host == baseUrl.toHttpUrl().host }
 
-    private val playlistUtils by lazy { PlaylistUtils(network.client, headers) }
+    private val gotakuStream = GotakuStreamInterceptor({ headers }, { baseUrl })
+
+    override val streamInterceptors: List<StreamInterceptor> = listOf(gotakuStream)
+
+    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     private val detailCache by lazy { LruCache<String, DetailsDataDto>(8) }
 
@@ -244,27 +253,13 @@ abstract class Gotaku :
         return GET(url, apiHeaders(referer))
     }
 
-    override fun popularAnimeRequest(page: Int): Request = titlesRequest(page, "trending_week")
+    private fun popularRequest(page: Int): Request = titlesRequest(page, "trending_week")
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchTitlesSkippingNsfw(page) { popularAnimeRequest(it) }
+    private fun latestRequest(page: Int): Request = titlesRequest(page, "latest", latestTrack)
 
-    override fun latestUpdatesRequest(page: Int): Request = titlesRequest(page, "latest", latestTrack)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchTitlesSkippingNsfw(page) { popularRequest(it) }
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = fetchTitlesSkippingNsfw(page) { latestUpdatesRequest(it) }
-
-    private fun parseTitles(response: Response): AnimesPage {
-        if (!Filters.hasCache()) {
-            Filters.fetchAndCacheFilters(client, apiHeaders("$baseUrl/browse"), apiUrl)
-        }
-        val dto = response.parseAs<TitlesResponseDto>()
-        val animes = dto.data
-            .filter { !hideNsfw || it.isAdult != true }
-            .map { it.toSAnime() }
-        return AnimesPage(animes, dto.meta?.hasMore ?: false)
-    }
-
-    override fun popularAnimeParse(response: Response): AnimesPage = parseTitles(response)
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseTitles(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = fetchTitlesSkippingNsfw(page) { latestRequest(it) }
 
     // =============================== Search ===============================
     override fun getFilterList(): AnimeFilterList {
@@ -276,7 +271,7 @@ abstract class Gotaku :
         return Filters.getFilterList()
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = mutableListOf<Pair<String, String>>()
 
         if (query.isNotBlank()) params += "q" to query
@@ -320,7 +315,7 @@ abstract class Gotaku :
         return GET(url, apiHeaders(referer))
     }
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = fetchTitlesSkippingNsfw(page) { searchAnimeRequest(it, query, filters) }
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = fetchTitlesSkippingNsfw(page) { searchRequest(it, query, filters) }
 
     private suspend fun fetchTitlesSkippingNsfw(
         page: Int,
@@ -359,17 +354,30 @@ abstract class Gotaku :
         return AnimesPage(emptyList(), false)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = parseTitles(response)
-
     // =============================== Details ==============================
     override fun getAnimeUrl(anime: SAnime): String = "$baseUrl/title/${anime.url}"
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET("$apiUrl/titles/${anime.url}", apiHeaders("$baseUrl/title/${anime.url}"))
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = coroutineScope {
+        val details = if (fetchDetails) {
+            async {
+                fetchDetails(anime.url)
+                    ?: throw Exception("Failed to load title details. Try refreshing or check the site in WebView.")
+            }
+        } else {
+            null
+        }
+        val eps = if (fetchEpisodes) async { fetchEpisodeList(anime) } else null
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val data = response.parseAs<DetailsResponseDto>().data
-        detailCache.put(data.title.id, data)
-        return data.title.toSAnime().apply { description = buildDescription(data.title) }
+        val updated = details?.await()?.let { data ->
+            data.title.toSAnime().apply { description = buildDescription(data.title) }
+        } ?: anime
+
+        SAnimeUpdate(updated, eps?.await() ?: episodes)
     }
 
     private suspend fun fetchDetails(slug: String): DetailsDataDto? {
@@ -438,9 +446,9 @@ abstract class Gotaku :
     }
 
     // ============================== Related ===============================
-    override val disableRelatedAnimesBySearch = true
+    override val hasRelatedAnime = true
 
-    override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val data = fetchDetails(anime.url) ?: return emptyList()
 
         // Seasons first (same series, different season)
@@ -472,15 +480,14 @@ abstract class Gotaku :
             }
         }
 
-        return (seasons + related).distinctBy { it.url }
+        return buildList {
+            if (seasons.isNotEmpty()) add(Related("Seasons", seasons))
+            if (related.isNotEmpty()) add(Related("Related", related))
+        }
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
     // ========================= Episodes (encrypted) =======================
-    override fun episodeListRequest(anime: SAnime): Request = GET("$apiUrl/titles/${anime.url}/episodes?k=${credentials.version}", apiHeaders("$baseUrl/title/${anime.url}"))
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
         val json = decryptApiCall("$apiUrl/titles/${anime.url}/episodes?k=${credentials.version}", "$baseUrl/title/${anime.url}")
             ?: throw Exception("Failed to load or decrypt episode list. Please try refreshing or check the site in WebView.")
 
@@ -521,11 +528,8 @@ abstract class Gotaku :
         return "$baseUrl/title/$slug?ep=$epId"
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-    override fun seasonListParse(response: Response) = throw UnsupportedOperationException()
-
     // =================== Hosters (one encrypted fetch) ====================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val bits = episode.url.split("/", limit = 2)
         val slug = bits.getOrNull(0).orEmpty()
         val epId = bits.getOrNull(1).orEmpty()
@@ -564,8 +568,6 @@ abstract class Gotaku :
         }.filterNot { it.internalData.substringAfterLast("::") in excluded }
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
     // ============================ Hoster Sorting ==========================
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val preferredLabel = HOSTER_LABELS[preferredAudio] ?: "Soft Sub"
@@ -587,7 +589,7 @@ abstract class Gotaku :
     }
 
     // ============================== Videos ================================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val parts = hoster.internalData.split("::", limit = 4)
         if (parts.size < 4) return emptyList()
         val (kind, slug, epId, type) = parts
@@ -692,23 +694,25 @@ abstract class Gotaku :
 
         val streamUrl = manifest.source?.takeIf { it.isNotBlank() } ?: return emptyList()
         val keySeed = manifest.keySeed.orEmpty()
-        val segmentBytes = manifest.obf?.segmentBytes ?: 0 // 0 => proxy passthrough
+        val segmentBytes = manifest.obf?.segmentBytes ?: 0 // 0 => passthrough
 
-        val server = getProxyServer()
-        val localManifest = server.createProxyUrl(streamUrl, keySeed, segmentBytes, isManifest = true)
+        val manifestUrl = streamUrl.toHttpUrlOrNull() ?: return emptyList()
+        gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes)
+        val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
+        thumbsUrl?.let { gotakuStream.registerPlain(listOf(it)) }
 
         val numericId = EMBED_ID_REGEX.find(html)?.groupValues?.get(1)
         val capBase = attrs.captionsBase ?: "$baseUrl/embed/$numericId/captions"
+        val captionUrls = mutableListOf<String>()
         val subtitleTracks = manifest.subtitles.orEmpty().mapNotNull { s ->
             val subtitleLang = s.lang ?: return@mapNotNull null
             val subUrl = s.url ?: s.file ?: handshake.requestPath()?.let { "$capBase/$it/$subtitleLang" }
-            subUrl?.takeIf { it.isNotBlank() }?.let {
-                Track(
-                    server.createSubtitleProxyUrl(it, handshake.nonce),
-                    s.label ?: s.name ?: s.language ?: s.lang,
-                )
+            subUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                captionUrls += url
+                Track(url, s.label ?: s.name ?: s.language ?: s.lang)
             }
         }
+        gotakuStream.registerCaptions(captionUrls, handshake.nonce)
 
         val timestamps = buildList {
             embedDto.skip?.let { skip ->
@@ -722,13 +726,16 @@ abstract class Gotaku :
         }
 
         val videos = playlistUtils.extractFromHls(
-            playlistUrl = localManifest,
+            playlistUrl = streamUrl,
             referer = baseUrl,
             masterHeaders = headers,
             videoHeaders = headers,
             videoNameGen = { it },
             subtitleList = subtitleTracks,
-        ).map { v -> if (timestamps.isNotEmpty()) v.copy(timestamps = timestamps) else v }
+        ).map { v ->
+            (if (timestamps.isNotEmpty()) v.copy(timestamps = timestamps) else v)
+                .copy(internalData = thumbsUrl?.let { THUMBNAILS_PREFIX + it } ?: v.internalData)
+        }
 
         val preferredLabel = HOSTER_LABELS[preferredAudio] ?: "Soft Sub"
         val isDownloadHoster = hoster.internalData.startsWith("download")
@@ -817,34 +824,29 @@ abstract class Gotaku :
         val keySeed = manifest.keySeed.orEmpty()
         val segmentBytes = manifest.obf?.segmentBytes ?: 0
 
-        // 7. Proxy URL for the master m3u8
-        val server = getProxyServer()
+        // 7. Register the download manifest: its requests need the CDN root as Referer/Origin
         val downloadReferer = dlBase.toHttpUrl().let { "${it.scheme}://${it.host}/" }
-
-        val localManifest = server.createProxyUrl(
-            streamUrl,
-            keySeed,
-            segmentBytes,
-            isManifest = true,
-            referer = downloadReferer,
-        )
+        val manifestUrl = streamUrl.toHttpUrlOrNull() ?: return emptyList()
+        gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes, referer = downloadReferer)
+        val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
+        thumbsUrl?.let { gotakuStream.registerPlain(listOf(it)) }
 
         val numericId = EMBED_ID_REGEX.find(downloadHtml)?.groupValues?.get(1)
         val capBase = attrs.captionsBase ?: "$baseUrl/embed/$numericId/captions"
+        val captionUrls = mutableListOf<String>()
         val subtitleTracks = manifest.subtitles.orEmpty().mapNotNull { s ->
             val subtitleLang = s.lang ?: return@mapNotNull null
             val subUrl = s.url ?: s.file ?: handshake.requestPath()?.let { "$capBase/$it/$subtitleLang" }
-            subUrl?.takeIf { it.isNotBlank() }?.let {
-                Track(
-                    server.createSubtitleProxyUrl(it, handshake.nonce),
-                    s.label ?: s.name ?: s.language ?: s.lang,
-                )
+            subUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                captionUrls += url
+                Track(url, s.label ?: s.name ?: s.language ?: s.lang)
             }
         }
+        gotakuStream.registerCaptions(captionUrls, handshake.nonce)
 
         // 8. Extract HLS variants, labeling each with its file size
         val videos = playlistUtils.extractFromHls(
-            playlistUrl = localManifest,
+            playlistUrl = streamUrl,
             referer = baseUrl,
             masterHeaders = headers,
             videoHeaders = headers,
@@ -858,7 +860,7 @@ abstract class Gotaku :
                 }
             },
             subtitleList = subtitleTracks,
-        )
+        ).map { v -> v.copy(internalData = thumbsUrl?.let { THUMBNAILS_PREFIX + it } ?: v.internalData) }
 
         val preferredLabel = HOSTER_LABELS[preferredAudio] ?: "Soft Sub"
         val isDownloadHoster = hoster.internalData.startsWith("download")
@@ -898,20 +900,14 @@ abstract class Gotaku :
         }
     }
 
-    // ================================ Proxy ===============================
-    @Volatile private var proxyServer: ProxyServer? = null
-
-    @Volatile private var proxyServerDomain: String? = null
-
-    @Synchronized
-    private fun getProxyServer(): ProxyServer {
-        if (proxyServer == null || !proxyServer!!.isAlive || proxyServerDomain != baseUrl) {
-            proxyServer?.stop()
-            proxyServer = ProxyServer(headers, baseUrl)
-            proxyServerDomain = baseUrl
-            proxyServer!!.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+    // ============================ Seek previews ===========================
+    override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
+        val internal = video.internalData
+        if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
+        val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return null
+        return VideoThumbnails.fromVtt(client.get(vttUrl, headers).body.string(), vttUrl)?.also {
+            gotakuStream.registerPlain(it.imageUrls)
         }
-        return proxyServer!!
     }
 
     // ============================== Settings ==============================
@@ -1016,6 +1012,8 @@ abstract class Gotaku :
         private const val CREDENTIAL_REFRESH_INTERVAL_MS = 30L * 60 * 1000
 
         private const val TAG = "Gotaku"
+
+        private const val THUMBNAILS_PREFIX = "gotaku_thumbs::"
 
         /**
          * Release of a dropped instance's refresh loop — companion (static)
