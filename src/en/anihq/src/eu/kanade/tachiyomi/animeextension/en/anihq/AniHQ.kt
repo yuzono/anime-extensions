@@ -198,6 +198,7 @@ abstract class AniHQ :
                 ?: realDoc.select("h1 span").lastOrNull()?.text()
             )
             ?.cleanTitle()
+            ?.takeIf(String::isNotBlank)
             ?: throw Exception("Could not find title")
 
         val aired = infoValue("Aired")
@@ -289,6 +290,7 @@ abstract class AniHQ :
             thumbnail_url = card.selectFirst("img")?.attr("abs:src")
             title = (element.attr("title").ifBlank { element.selectFirst("span")?.text() ?: element.text() })
                 .cleanTitle()
+                .ifBlank { return@mapNotNull null }
             status = (
                 card.selectFirst("div.absolute.top-2.right-2 span")
                     ?: card.selectFirst("[class*='-status']")
@@ -306,7 +308,9 @@ abstract class AniHQ :
         val watchLinks = document.select("a[href*='/watch/'][title]")
         val latest = watchLinks.firstOrNull() ?: return emptyList()
 
-        val items = client.get(latest.absUrl("href")).useAsJsoup().select("a.episode-list-item")
+        val latestUrl = latest.absUrl("href").toHttpUrlOrNull()?.takeIf { it.host == baseHost }
+            ?: throw Exception("Episode list not found")
+        val items = client.get(latestUrl).useAsJsoup().select("a.episode-list-item")
         if (items.isEmpty()) {
             if (watchLinks.size > 1) throw Exception("Episode list not found")
             return watchLinks.map { link ->
@@ -378,8 +382,8 @@ abstract class AniHQ :
     private fun Hoster.isPreferredServer() = hosterName.startsWith(preferredServer, ignoreCase = true)
 
     private fun serverName(url: String): String? {
-        val host = url.toHttpUrlOrNull()?.host ?: return null
-        return SERVERS.firstOrNull { host.contains(it, ignoreCase = true) }
+        val domain = url.toHttpUrlOrNull()?.host?.split('.')?.dropLast(1)?.lastOrNull() ?: return null
+        return SERVERS.firstOrNull { it.equals(domain, ignoreCase = true) }
     }
 
     // =============================== Videos ===============================
@@ -414,9 +418,12 @@ abstract class AniHQ :
 
     // The site's download page links to the file host through a redirect
     private suspend fun downloadHoster(url: String, label: String, resolution: String?): Hoster? {
-        val goUrl = url.toHttpUrlOrNull()?.newBuilder()?.setQueryParameter("go", "1")?.build() ?: return null
+        val goUrl = url.toHttpUrlOrNull()?.takeIf { it.host == baseHost }
+            ?.newBuilder()?.setQueryParameter("go", "1")?.build() ?: return null
         val fileUrl = try {
-            noRedirectClient.get(goUrl, ensureSuccess = false).use { it.header("Location") }
+            noRedirectClient.get(goUrl, ensureSuccess = false).use { response ->
+                response.header("Location")?.let { response.request.url.resolve(it)?.toString() }
+            }
         } catch (_: IOException) {
             null
         } ?: return null
