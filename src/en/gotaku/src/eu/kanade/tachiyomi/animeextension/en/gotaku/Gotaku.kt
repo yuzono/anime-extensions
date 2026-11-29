@@ -52,6 +52,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
@@ -68,6 +69,9 @@ abstract class Gotaku :
 
     private val latestTrack: String
         get() = preferences.getString(PREF_LATEST_TRACK_KEY, PREF_LATEST_TRACK_DEFAULT) ?: PREF_LATEST_TRACK_DEFAULT
+
+    private val preferRomajiTitles: Boolean
+        get() = preferences.getString(PREF_TITLE_LANG_KEY, PREF_TITLE_LANG_DEFAULT) == PREF_TITLE_LANG_ROMAJI
 
     private val preferredQuality: String
         get() = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
@@ -262,10 +266,21 @@ abstract class Gotaku :
     override suspend fun getLatestUpdates(page: Int): AnimesPage = fetchTitlesSkippingNsfw(page) { latestRequest(it) }
 
     // =============================== Search ===============================
+    private val filterFetchExecutor by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "GotakuFilterFetch").apply { isDaemon = true }
+        }
+    }
+    private val filterFetchQueued = AtomicBoolean(false)
+
     override fun getFilterList(): AnimeFilterList {
-        if (!Filters.hasCache()) {
-            Executors.newSingleThreadExecutor().execute {
-                runCatching { Filters.fetchAndCacheFilters(client, apiHeaders("$baseUrl/browse"), apiUrl) }
+        if (!Filters.hasCache() && filterFetchQueued.compareAndSet(false, true)) {
+            filterFetchExecutor.execute {
+                try {
+                    Filters.fetchAndCacheFilters(client, apiHeaders("$baseUrl/browse"), apiUrl)
+                } finally {
+                    filterFetchQueued.set(false)
+                }
             }
         }
         return Filters.getFilterList()
@@ -332,10 +347,10 @@ abstract class Gotaku :
             val dto = response.parseAs<TitlesResponseDto>()
 
             if (!hideNsfw) {
-                return AnimesPage(dto.data.map { it.toSAnime() }, dto.meta?.hasMore ?: false)
+                return AnimesPage(dto.data.map { it.toSAnime(preferRomajiTitles) }, dto.meta?.hasMore ?: false)
             }
 
-            val safeTitles = dto.data.filter { it.isAdult != true }.map { it.toSAnime() }
+            val safeTitles = dto.data.filter { it.isAdult != true }.map { it.toSAnime(preferRomajiTitles) }
             val hasMore = dto.meta?.hasMore ?: false
 
             if (safeTitles.isNotEmpty() || !hasMore) {
@@ -374,7 +389,7 @@ abstract class Gotaku :
         val eps = if (fetchEpisodes) async { fetchEpisodeList(anime) } else null
 
         val updated = details?.await()?.let { data ->
-            data.title.toSAnime().apply { description = buildDescription(data.title) }
+            data.title.toSAnime(preferRomajiTitles).apply { description = buildDescription(data.title) }
         } ?: anime
 
         SAnimeUpdate(updated, eps?.await() ?: episodes)
@@ -450,11 +465,12 @@ abstract class Gotaku :
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val data = fetchDetails(anime.url) ?: return emptyList()
+        val seen = mutableSetOf(anime.url)
 
         // Seasons first (same series, different season)
         val seasons = data.seasons.mapNotNull { season ->
             val id = season.id.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            if (id == anime.url) return@mapNotNull null // skip current season
+            if (!seen.add(id)) return@mapNotNull null // skip current season / duplicates
             // Prefer full_name ("Cyberpunk: Edgerunners 2") over name ("Season 2")
             val name = season.fullName?.takeIf { it.isNotBlank() }
                 ?: season.name?.takeIf { it.isNotBlank() }
@@ -467,22 +483,31 @@ abstract class Gotaku :
             }
         }
 
-        // Relations and recommendations
-        val related = (data.relations + data.recommendations).mapNotNull { rel ->
-            val relId = rel.id?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val relName = rel.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            if (relId == anime.url) return@mapNotNull null
-
-            SAnime.create().apply {
-                url = relId
-                title = relName
-                thumbnail_url = rel.posterUrl?.takeIf { it.isNotBlank() }
-            }
+        val byRelation = LinkedHashMap<String, MutableList<SAnime>>()
+        for (rel in data.relations) {
+            val entry = relatedEntry(rel, seen) ?: continue
+            val group = rel.relation?.takeIf(String::isNotBlank) ?: "Related"
+            byRelation.getOrPut(group) { mutableListOf() }.add(entry)
         }
+
+        // Site recommendations get their own section
+        val recommended = data.recommendations.mapNotNull { relatedEntry(it, seen) }
 
         return buildList {
             if (seasons.isNotEmpty()) add(Related("Seasons", seasons))
-            if (related.isNotEmpty()) add(Related("Related", related))
+            byRelation.forEach { (label, animes) -> add(Related(label, animes)) }
+            if (recommended.isNotEmpty()) add(Related("Recommended", recommended))
+        }
+    }
+
+    private fun relatedEntry(rel: RelatedTitleDto, seen: MutableSet<String>): SAnime? {
+        val relId = rel.id?.takeIf { it.isNotBlank() } ?: return null
+        if (!seen.add(relId)) return null
+        val relTitle = rel.displayTitle(preferRomajiTitles)?.takeIf { it.isNotBlank() } ?: return null
+        return SAnime.create().apply {
+            url = relId
+            title = relTitle
+            thumbnail_url = rel.posterUrl?.takeIf { it.isNotBlank() }
         }
     }
 
@@ -702,14 +727,13 @@ abstract class Gotaku :
         thumbsUrl?.let { gotakuStream.registerPlain(listOf(it)) }
 
         val numericId = EMBED_ID_REGEX.find(html)?.groupValues?.get(1)
-        val capBase = attrs.captionsBase ?: "$baseUrl/embed/$numericId/captions"
+        val capBase = attrs.captionsBase ?: numericId?.let { "$baseUrl/embed/$it/captions" }
         val captionUrls = mutableListOf<String>()
         val subtitleTracks = manifest.subtitles.orEmpty().mapNotNull { s ->
-            val subtitleLang = s.lang ?: return@mapNotNull null
-            val subUrl = s.url ?: s.file ?: handshake.requestPath()?.let { "$capBase/$it/$subtitleLang" }
+            val subUrl = s.url ?: s.file ?: generatedCaptionUrl(capBase, handshake, s.lang)
             subUrl?.takeIf { it.isNotBlank() }?.let { url ->
                 captionUrls += url
-                Track(url, s.label ?: s.name ?: s.language ?: s.lang)
+                Track(url, s.label ?: s.name ?: s.language ?: s.lang ?: "Unknown")
             }
         }
         gotakuStream.registerCaptions(captionUrls, handshake.nonce)
@@ -832,14 +856,13 @@ abstract class Gotaku :
         thumbsUrl?.let { gotakuStream.registerPlain(listOf(it)) }
 
         val numericId = EMBED_ID_REGEX.find(downloadHtml)?.groupValues?.get(1)
-        val capBase = attrs.captionsBase ?: "$baseUrl/embed/$numericId/captions"
+        val capBase = attrs.captionsBase ?: numericId?.let { "$baseUrl/embed/$it/captions" }
         val captionUrls = mutableListOf<String>()
         val subtitleTracks = manifest.subtitles.orEmpty().mapNotNull { s ->
-            val subtitleLang = s.lang ?: return@mapNotNull null
-            val subUrl = s.url ?: s.file ?: handshake.requestPath()?.let { "$capBase/$it/$subtitleLang" }
+            val subUrl = s.url ?: s.file ?: generatedCaptionUrl(capBase, handshake, s.lang)
             subUrl?.takeIf { it.isNotBlank() }?.let { url ->
                 captionUrls += url
-                Track(url, s.label ?: s.name ?: s.language ?: s.lang)
+                Track(url, s.label ?: s.name ?: s.language ?: s.lang ?: "Unknown")
             }
         }
         gotakuStream.registerCaptions(captionUrls, handshake.nonce)
@@ -900,12 +923,20 @@ abstract class Gotaku :
         }
     }
 
+    /** Generated captions url — needs both the captions base and the entry's lang. */
+    private fun generatedCaptionUrl(capBase: String?, handshake: Crypto.ManifestHandshake, lang: String?): String? {
+        val base = capBase ?: return null
+        val code = lang ?: return null
+        return handshake.requestPath()?.let { "$base/$it/$code" }
+    }
+
     // ============================ Seek previews ===========================
     override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
         val internal = video.internalData
         if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
         val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return null
-        return VideoThumbnails.fromVtt(client.get(vttUrl, headers).body.string(), vttUrl)?.also {
+        // Response overload: sprite urls resolve against the FINAL url if the CDN redirects.
+        return VideoThumbnails.fromVtt(client.get(vttUrl, headers))?.also {
             gotakuStream.registerPlain(it.imageUrls)
         }
     }
@@ -919,6 +950,14 @@ abstract class Gotaku :
             entries = listOf("All", "Sub", "Dub"),
             entryValues = listOf("", "sub", "dub"),
             default = PREF_LATEST_TRACK_DEFAULT,
+            summary = "%s",
+        )
+        screen.addListPreference(
+            key = PREF_TITLE_LANG_KEY,
+            title = "Preferred Title Language",
+            entries = listOf("English", "Romaji"),
+            entryValues = listOf("english", "romaji"),
+            default = PREF_TITLE_LANG_DEFAULT,
             summary = "%s",
         )
         screen.addListPreference(
@@ -984,6 +1023,10 @@ abstract class Gotaku :
 
         private const val PREF_LATEST_TRACK_KEY = "preferred_latest_track"
         private const val PREF_LATEST_TRACK_DEFAULT = ""
+
+        private const val PREF_TITLE_LANG_KEY = "preferred_title_language"
+        private const val PREF_TITLE_LANG_DEFAULT = "english"
+        private const val PREF_TITLE_LANG_ROMAJI = "romaji"
 
         private const val PREF_AUDIO_EXCLUDE_KEY = "excluded_audio_types"
 

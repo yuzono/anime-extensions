@@ -43,7 +43,6 @@ class GotakuStreamInterceptor(
         val referer: String?, // set => overrides Referer/Origin (download path)
     )
 
-    /** Directory -> state, LRU to bound memory across episodes. */
     private val streams: MutableMap<String, StreamState> = Collections.synchronizedMap(
         object : LinkedHashMap<String, StreamState>(16, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StreamState>) = size > MAX_STREAMS
@@ -92,7 +91,9 @@ class GotakuStreamInterceptor(
 
     /** Registers unencrypted asset urls (seek-preview VTT + sprites) that share the segments' directory. */
     fun registerPlain(urls: List<String>) {
-        plainUrls += urls.filter { it.isNotBlank() }
+        urls.forEach { url ->
+            url.toHttpUrlOrNull()?.let { plainUrls += it.toString() }
+        }
     }
 
     override fun handles(url: HttpUrl): Boolean {
@@ -110,6 +111,8 @@ class GotakuStreamInterceptor(
         if (state == null && url.toString() !in keyUrls) return chain.proceed(request)
 
         val headers = cdnHeaders(state?.referer)
+        // HEAD carries no body: skip decrypt/rewrite and answer with the upstream metadata.
+        if (request.method.equals("HEAD", ignoreCase = true)) return passthrough(request, headers)
         return try {
             when {
                 url.toString() in keyUrls -> passthrough(request, headers)
@@ -158,6 +161,7 @@ class GotakuStreamInterceptor(
 
         val rewritten = rewritePlaylistText(rawText, request.url, state, childrenArePlaylists = rawText.contains("#EXT-X-STREAM-INF"))
         return response.newBuilder()
+            .header("Content-Type", PLAYLIST_TYPE.toString())
             .removeHeader("Content-Length")
             .removeHeader("Content-Encoding")
             .body(rewritten.toResponseBody(PLAYLIST_TYPE))
@@ -214,13 +218,17 @@ class GotakuStreamInterceptor(
 
         when {
             line.startsWith("#EXT-X-KEY") || line.startsWith("#EXT-X-SESSION-KEY") -> keyUrls += resolved
-            else -> {
+            line.startsWith("#EXT-X-MEDIA") || line.startsWith("#EXT-X-I-FRAME-STREAM-INF") -> {
+                // Rendition playlists; subtitles pass through unencrypted.
                 val isSubtitles = line.startsWith("#EXT-X-MEDIA") && line.contains("TYPE=SUBTITLES")
                 registerChild(
                     resolved,
                     if (isSubtitles) StreamState(null, 0, null, state?.referer) else state,
                     isPlaylist = true,
                 )
+            }
+            else -> {
+                registerChild(resolved, state, isPlaylist = false)
             }
         }
         // Lambda form: $ characters in URLs must not be read as group refs.
@@ -306,7 +314,18 @@ class GotakuStreamInterceptor(
         if (!response.isSuccessful) return response
 
         val bodyString = try {
-            response.body.string().trim()
+            // Bounded read: buffer up to MAX_CAPTION_BYTES + 1, reject oversize
+            // (works for chunked responses too — counts bytes, not Content-Length)
+            val source = response.body.source()
+            source.request(MAX_CAPTION_BYTES + 1L)
+            if (source.buffer.size > MAX_CAPTION_BYTES) {
+                response.close()
+                Log.w(TAG, "Caption too large (${source.buffer.size}B): ${request.url}")
+                return internalError(request, "Caption too large")
+            }
+            source.readUtf8().trim()
+        } catch (e: SocketTimeoutException) {
+            throw e
         } catch (_: Exception) {
             response.close()
             throw SocketTimeoutException("Caption read error")
@@ -328,6 +347,14 @@ class GotakuStreamInterceptor(
     }
 
     // ============================= Headers ================================
+    private fun internalError(request: Request, message: String): Response = Response.Builder()
+        .request(request)
+        .protocol(Protocol.HTTP_1_1)
+        .code(500)
+        .message("Internal Error")
+        .body(message.toResponseBody(null))
+        .build()
+
     private fun cdnHeaders(refererOverride: String?): Headers {
         val root = rootUrl()
         return siteHeaders().newBuilder()
@@ -353,7 +380,8 @@ class GotakuStreamInterceptor(
 
     companion object {
         private const val TAG = "GotakuProxy"
-        private const val MAX_STREAMS = 64
+        private const val MAX_STREAMS = 512
+        private const val MAX_CAPTION_BYTES = 512 * 1024
 
         private val URI_REGEX = Regex("URI=\"(.*?)\"")
         private val RANGE_START_REGEX = Regex("""bytes=(\d+)-""")

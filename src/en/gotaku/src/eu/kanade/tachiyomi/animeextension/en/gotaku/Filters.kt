@@ -15,7 +15,15 @@ object Filters {
     private const val GENRE_PARAM = "genre"
     private const val THEME_PARAM = "tag"
 
-    private val cacheFile = File(applicationContext.filesDir, "gotaku_filters.json")
+    private const val CACHE_SCHEMA = 2
+
+    private val cacheDir = applicationContext.filesDir
+    private val cacheFile = File(cacheDir, "gotaku_filters_v$CACHE_SCHEMA.json")
+
+    init {
+        // Drop caches written before schema versioning; the next fetch repopulates.
+        File(cacheDir, "gotaku_filters.json").delete()
+    }
 
     class FilterData(
         val genres: List<Pair<String, String>>, // label -> numeric id
@@ -48,9 +56,20 @@ object Filters {
                     return
                 }
                 val jsonString = response.body.string()
-                runCatching { jsonString.parseAs<FiltersResponseDto>() }.getOrNull()?.data ?: return
+                runCatching { jsonString.parseAs<FiltersResponseDto>() }
+                    .onFailure { Log.w("Gotaku", "Undecodable filter response (${jsonString.length}B)", it) }
+                    .getOrNull()?.data ?: return
                 if (!cacheFile.exists() || cacheFile.readText() != jsonString) {
-                    cacheFile.writeText(jsonString)
+                    val tmp = File.createTempFile("filters", ".tmp", cacheDir)
+                    try {
+                        tmp.writeText(jsonString)
+                        if (!tmp.renameTo(cacheFile)) {
+                            cacheFile.delete()
+                            check(tmp.renameTo(cacheFile)) { "Failed to move filter cache into place" }
+                        }
+                    } finally {
+                        tmp.delete()
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -87,6 +106,7 @@ object Filters {
                 "Recently updated",
                 "Trending",
                 "Highest rated",
+                "MAL score",
                 "Most viewed",
                 "Newest",
                 "Name A–Z",
@@ -95,6 +115,7 @@ object Filters {
                 "latest",
                 "trending_week",
                 "score",
+                "mal_score",
                 "views",
                 "new_releases",
                 "name",
