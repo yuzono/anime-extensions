@@ -8,10 +8,12 @@ yuzono {
     name = "Newgrounds"
     versionCode = 3
     contentWarning = ContentWarning.MIXED
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "all"
         baseUrl = "https://www.newgrounds.com"
     }
+
+//    TODO deeplink https://www.newgrounds.com/portal/view/1064505
 }

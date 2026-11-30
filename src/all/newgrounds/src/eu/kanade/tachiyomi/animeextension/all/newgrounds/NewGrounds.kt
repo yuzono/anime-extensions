@@ -1,9 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.all.newgrounds
 
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
-import androidx.preference.CheckBoxPreference
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
@@ -11,18 +7,20 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
-import keiyoushi.utils.applicationContext
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.tryParse
 import okhttp3.FormBody
-import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
@@ -36,7 +34,7 @@ private const val PAGE_SIZE = 20
 
 @Source
 abstract class NewGrounds :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -44,8 +42,6 @@ abstract class NewGrounds :
     private val dateFormat = SimpleDateFormat("MMM dd, yyyy", Locale.ENGLISH)
 
     private val preferences by getPreferencesLazy()
-
-    private val handler by lazy { Handler(Looper.getMainLooper()) }
 
     private val videoListHeaders by lazy {
         headers.newBuilder()
@@ -57,87 +53,73 @@ abstract class NewGrounds :
 
     // Latest
 
+    private suspend fun getListing(page: Int, section: String): AnimesPage {
+        val offset = (page - 1) * PAGE_SIZE
+
+        val response = client.get("$baseUrl/$section?offset=$offset") // TODO &inner=1
+        val document = response.asJsoup()
+        val selector = animeSelector(section)
+        val anime = document.select(selector).map { animeFromElement(it, section) }
+
+        val hasNextPage = document.selectFirst("#load-more-items a") != null
+        return AnimesPage(anime, hasNextPage)
+    }
+
     private fun getLatestSection(): String = preferences.getString("LATEST", PREF_SECTIONS["Latest"])!!
 
-    override fun latestUpdatesRequest(page: Int): Request {
-        val offset = (page - 1) * PAGE_SIZE
-        return GET("$baseUrl/${getLatestSection()}?offset=$offset", headers)
-    }
-
-    override fun latestUpdatesNextPageSelector(): String = "#load-more-items a"
-
-    override fun latestUpdatesParse(response: Response): AnimesPage {
-        return super.latestUpdatesParse(response)
-    }
-
-    override fun latestUpdatesSelector(): String = animeSelector(getLatestSection())
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = animeFromElement(element, getLatestSection())
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getListing(page, getLatestSection())
 
     // Browse
 
     private fun getPopularSection(): String = preferences.getString("POPULAR", PREF_SECTIONS["Popular"])!!
 
-    override fun popularAnimeRequest(page: Int): Request {
-        val offset = (page - 1) * PAGE_SIZE
-        return GET("$baseUrl/${getPopularSection()}?offset=$offset", headers)
-    }
-
-    override fun popularAnimeNextPageSelector(): String = "#load-more-items a"
-
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        return super.popularAnimeParse(response)
-    }
-
-    override fun popularAnimeSelector(): String = animeSelector(getPopularSection())
-
-    override fun popularAnimeFromElement(element: Element): SAnime = animeFromElement(element, getPopularSection())
+    override suspend fun getPopularAnime(page: Int): AnimesPage = getListing(page, getPopularSection())
 
     // Search
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val searchUrl = "$baseUrl/search/conduct/movies".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
 
         if (query.isNotEmpty()) searchUrl.addQueryParameter("terms", query)
 
-        filters.findInstance<MatchAgainstFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<MatchAgainstFilter>().ifFilterSet {
             searchUrl.addQueryParameter("match", MATCH_AGAINST.values.elementAt(it.state))
         }
-        filters.findInstance<TuningFilterGroup>()?.state
-            ?.findInstance<TuningExactFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<TuningFilterGroup>()?.state?.let { group ->
+            group.firstInstanceOrNull<TuningExactFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("exact", "1")
             }
-        filters.findInstance<TuningFilterGroup>()?.state
-            ?.findInstance<TuningAnyFilter>().ifFilterSet {
+            group.firstInstanceOrNull<TuningAnyFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("any", "1")
             }
-        filters.findInstance<AuthorFilter>().ifFilterSet {
+        }
+        filters.firstInstanceOrNull<AuthorFilter>().ifFilterSet {
             searchUrl.addQueryParameter("user", it.state)
         }
-        filters.findInstance<GenreFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<GenreFilter>().ifFilterSet {
             searchUrl.addQueryParameter("genre", GENRE.values.elementAt(it.state))
         }
-        filters.findInstance<LengthFilterGroup>()?.state
-            ?.findInstance<MinLengthFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<LengthFilterGroup>()?.state?.let { group ->
+            group.firstInstanceOrNull<MinLengthFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("min_length", it.state)
             }
-        filters.findInstance<LengthFilterGroup>()?.state
-            ?.findInstance<MaxLengthFilter>().ifFilterSet {
+            group.firstInstanceOrNull<MaxLengthFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("max_length", it.state)
             }
-        filters.findInstance<FrontpagedFilter>().ifFilterSet {
+        }
+        filters.firstInstanceOrNull<FrontpagedFilter>().ifFilterSet {
             searchUrl.addQueryParameter("frontpaged", "1")
         }
-        filters.findInstance<DateFilterGroup>()?.state
-            ?.findInstance<AfterDateFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<DateFilterGroup>()?.state?.let { group ->
+            group.firstInstanceOrNull<AfterDateFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("after", it.state)
             }
-        filters.findInstance<DateFilterGroup>()?.state
-            ?.findInstance<BeforeDateFilter>().ifFilterSet {
+            group.firstInstanceOrNull<BeforeDateFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("before", it.state)
             }
-        filters.findInstance<SortingFilter>().ifFilterSet {
+        }
+        filters.firstInstanceOrNull<SortingFilter>().ifFilterSet {
             if (it.state?.index != 0) {
                 val sortOption = SORTING.values.elementAt(it.state?.index ?: return@ifFilterSet)
                 val direction = if (it.state?.ascending == true) "asc" else "desc"
@@ -147,26 +129,55 @@ abstract class NewGrounds :
                 )
             }
         }
-        filters.findInstance<TagsFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<TagsFilter>().ifFilterSet {
             searchUrl.addQueryParameter("tags", it.state)
         }
 
-        return GET(searchUrl.build(), headers)
+        val document = client.get(searchUrl.build()).asJsoup()
+        val anime = document.select("ul.itemlist li:not(#results-load-more) a").map(
+            ::animeFromListElement,
+        )
+        val hasNextPage = document.selectFirst("#results-load-more") != null
+
+        return AnimesPage(anime, hasNextPage)
     }
 
-    override fun searchAnimeNextPageSelector(): String = "#results-load-more"
+    // Details
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        return super.searchAnimeParse(response)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val document = client.get("$baseUrl/${anime.url}").asJsoup()
+        val relatedPlaylistUrl = document.selectFirst("div[id^=\"related_playlists\"] a:not([id^=\"related_playlists\"])")?.absUrl("href")
+        val isPartOfSeries = relatedPlaylistUrl?.startsWith("$baseUrl/series") ?: false
+
+        val newEpisodes = when {
+            !fetchEpisodes -> episodes
+            isPartOfSeries -> {
+                val response2 = client.get(relatedPlaylistUrl, headers)
+                val document2 = response2.asJsoup()
+                parseEpisodeList(document2)
+            }
+            else -> listOf(
+                SEpisode.create().apply {
+                    episode_number = 1f
+                    date_upload = dateFormat.tryParse(document.selectFirst("#sidestats  > dl:nth-of-type(2) > dd:first-of-type")?.text())
+                    name = document.selectFirst("meta[name=\"title\"]")!!.attr("content")
+                    setUrlWithoutDomain("$baseUrl${anime.url.replace("/view/","/video/")}")
+                },
+            )
+        }
+
+        return SAnimeUpdate(
+            anime = parseAnimeDetails(document),
+            episodes = newEpisodes,
+        )
     }
 
-    override fun searchAnimeSelector(): String = "ul.itemlist li:not(#results-load-more) a"
-
-    override fun searchAnimeFromElement(element: Element): SAnime = animeFromListElement(element)
-
-    // Etc.
-
-    override fun animeDetailsParse(document: Document): SAnime {
+    private fun parseAnimeDetails(document: Document): SAnime {
         fun getStarRating(): String {
             val score: Double = document.selectFirst("#score_number")?.text()?.toDouble() ?: 0.0
             val fullStars = score.toInt()
@@ -212,7 +223,7 @@ abstract class NewGrounds :
             }
 
             if (descriptionElements.contains("long")) {
-                description.append("\n\n" + longDescription)
+                description.append("\n\n" + longDescription?.trimStart())
             }
 
             if (descriptionElements.contains("stats") || preferences.getBoolean("STATS_SUMMARY", false)) {
@@ -240,41 +251,6 @@ abstract class NewGrounds :
             status = SAnime.ONGOING.takeIf { isPartOfSeries } ?: SAnime.COMPLETED
         }
     }
-
-    override fun episodeListSelector(): String = throw UnsupportedOperationException("Not Used")
-
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException("Not Used")
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val response = client.newCall(GET("${baseUrl}${anime.url}", headers)).execute()
-        val document = response.asJsoup()
-
-        val relatedPlaylistUrl = document.selectFirst("div[id^=\"related_playlists\"] a:not([id^=\"related_playlists\"])")?.absUrl("href")
-        val isPartOfSeries = relatedPlaylistUrl?.startsWith("$baseUrl/series") ?: false
-
-        val episodes = if (isPartOfSeries) {
-            val response2 = client.newCall(GET(relatedPlaylistUrl, headers)).execute()
-            val document2 = response2.asJsoup()
-            parseEpisodeList(document2)
-        } else {
-            val dateString = document.selectFirst("#sidestats  > dl:nth-of-type(2) > dd:first-of-type")?.text()
-
-            return listOf(
-                SEpisode.create().apply {
-                    episode_number = 1f
-                    date_upload = dateFormat.tryParse(dateString)
-                    name = document.selectFirst("meta[name=\"title\"]")!!.attr("content")
-                    setUrlWithoutDomain("$baseUrl${anime.url.replace("/view/","/video/")}")
-                },
-            )
-        }
-
-        return episodes
-    }
-
-    override fun episodeListRequest(anime: SAnime): Request = throw UnsupportedOperationException()
-
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
 
     private fun parseEpisodeList(document: Document): List<SEpisode> {
         val ids = document.select("li.visual-link-container").map { it.attr("data-visual-link") }
@@ -320,9 +296,14 @@ abstract class NewGrounds :
         return episodes.reversed()
     }
 
-    override fun videoListRequest(episode: SEpisode): Request = GET("$baseUrl${episode.url}", videoListHeaders)
+    // Video
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val response = client.get("$baseUrl${episode.url}", videoListHeaders)
+        return videoListParse(response).toHosterList()
+    }
+
+    private fun videoListParse(response: Response): List<Video> {
         val responseBody = response.body.string()
         val json = JSONObject(responseBody)
         val sources = json.getJSONObject("sources")
@@ -337,8 +318,7 @@ abstract class NewGrounds :
 
                 videos.add(
                     Video(
-                        url = videoUrl,
-                        quality = quality,
+                        videoTitle = quality,
                         videoUrl = videoUrl,
                         headers = headers,
                     ),
@@ -348,10 +328,6 @@ abstract class NewGrounds :
 
         return videos
     }
-
-    override fun videoListSelector(): String = throw UnsupportedOperationException("Not Used")
-
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException("Not Used")
 
     // ============================== Filters ===============================
 
@@ -476,8 +452,6 @@ abstract class NewGrounds :
     } else {
         "a.inline-card-portalsubmission"
     }
-
-    private inline fun <reified T> Iterable<*>.findInstance() = find { it is T } as? T
 
     /**
      * Executes the given [action] if the filter is set to a meaningful value.
