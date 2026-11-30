@@ -20,7 +20,10 @@ object AnimesFHDFilters {
         val value get() = if (state == 0) "" else values[state]
     }
 
-    /** The first option keeps the default order: popularity when browsing, relevance when searching. */
+    /**
+     * "Padrão" keeps the default order (popularity when browsing, relevance when searching) and sends no "sort";
+     * every other option, "Mais acessados" included, is sent explicitly.
+     */
     class Sort : AnimeFilter.Select<String>("Ordenar por", SORTS.map { it.first }.toTypedArray()) {
         val value get() = SORTS[state].second
         val isDefault get() = state == 0
@@ -42,6 +45,7 @@ object AnimesFHDFilters {
     )
 
     private val SORTS = listOf(
+        "Padrão" to "",
         "Mais acessados" to "popular",
         "Novos episódios" to "new_episodes",
         "Melhores avaliações" to "rating",
