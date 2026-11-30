@@ -242,7 +242,7 @@ abstract class NewGrounds :
         }
 
         return SAnimeUpdate(
-            anime = parseAnimeDetails(document),
+            anime = if (fetchDetails) parseAnimeDetails(document) else anime,
             episodes = newEpisodes,
         )
     }
