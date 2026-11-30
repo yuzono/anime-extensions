@@ -19,6 +19,7 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -45,9 +46,9 @@ abstract class NewGrounds :
 
     private val videoListHeaders by lazy {
         headers.newBuilder()
-            .add("Accept", "application/json, text/javascript, */*; q=0.01")
-            .add("X-Requested-With", "XMLHttpRequest")
-            .add("Referer", baseUrl)
+            .set("Accept", "application/json, text/javascript, */*; q=0.01")
+            .set("X-Requested-With", "XMLHttpRequest")
+            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0")
             .build()
     }
 
@@ -304,29 +305,17 @@ abstract class NewGrounds :
     }
 
     private fun videoListParse(response: Response): List<Video> {
-        val responseBody = response.body.string()
-        val json = JSONObject(responseBody)
-        val sources = json.getJSONObject("sources")
+        val dto = response.parseAs<VideoDto>()
 
-        val videos = mutableListOf<Video>()
-
-        for (quality in sources.keys()) {
-            val qualityArray = sources.getJSONArray(quality)
-            for (i in 0 until qualityArray.length()) {
-                val videoObject = qualityArray.getJSONObject(i)
-                val videoUrl = videoObject.getString("src")
-
-                videos.add(
-                    Video(
-                        videoTitle = quality,
-                        videoUrl = videoUrl,
-                        headers = headers,
-                    ),
+        return dto.sources.flatMap { (quality, sources) ->
+            sources.map { source ->
+                Video(
+                    videoTitle = quality,
+                    videoUrl = source.src,
+                    headers = headers,
                 )
             }
         }
-
-        return videos
     }
 
     // ============================== Filters ===============================
