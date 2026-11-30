@@ -275,7 +275,7 @@ abstract class Gotaku :
 
     override fun getFilterList(): AnimeFilterList {
         val filterList = Filters.getFilterList()
-        if (!Filters.hasCache() && filterFetchQueued.compareAndSet(false, true)) {
+        if (Filters.shouldFetch() && filterFetchQueued.compareAndSet(false, true)) {
             filterFetchExecutor.execute {
                 try {
                     Filters.fetchAndCacheFilters(client, apiHeaders("$baseUrl/browse"), apiUrl)
@@ -337,7 +337,7 @@ abstract class Gotaku :
         page: Int,
         requestFn: (Int) -> Request,
     ): AnimesPage {
-        if (!Filters.hasCache()) {
+        if (Filters.shouldFetch()) {
             Filters.fetchAndCacheFilters(client, apiHeaders("$baseUrl/browse"), apiUrl)
         }
         var currentPage = page

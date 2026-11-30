@@ -20,8 +20,13 @@ object Filters {
     /** Filters change rarely; a cache older than this refetches (bounded retry). */
     private const val CACHE_TTL_MS = 3 * 24 * 60 * 60 * 1000L
 
+    private const val FETCH_BACKOFF_MS = 60 * 1000L
+
     private val cacheDir = applicationContext.filesDir
     private val cacheFile = File(cacheDir, "gotaku_filters_v$CACHE_SCHEMA.json")
+
+    /** Deadline for the next fetch attempt after a failure; 0 = no backoff. */
+    @Volatile private var retryAfter = 0L
 
     init {
         // Drop caches written before schema versioning; the next fetch repopulates.
@@ -43,6 +48,8 @@ object Filters {
     fun hasCache(): Boolean = cacheFile.exists() &&
         System.currentTimeMillis() - cacheFile.lastModified() <= CACHE_TTL_MS
 
+    fun shouldFetch(): Boolean = System.currentTimeMillis() >= retryAfter && !hasCache()
+
     fun getFilterList(): AnimeFilterList {
         val data = loadCachedFilters() ?: return AnimeFilterList(SortFilter(), TrackFilter())
         return buildList(data)
@@ -58,12 +65,18 @@ object Filters {
             filterClient.newCall(Request.Builder().url("$apiUrl/filters").headers(headers).build()).execute().use { response ->
                 if (!response.isSuccessful) {
                     Log.w("Gotaku", "Failed to fetch filters: ${response.code}")
+                    retryAfter = System.currentTimeMillis() + FETCH_BACKOFF_MS
                     return
                 }
                 val jsonString = response.body.string()
-                runCatching { jsonString.parseAs<FiltersResponseDto>() }
+                val data = runCatching { jsonString.parseAs<FiltersResponseDto>() }
                     .onFailure { Log.w("Gotaku", "Undecodable filter response (${jsonString.length}B)", it) }
-                    .getOrNull()?.data ?: return
+                    .getOrNull()?.data
+                if (data == null) {
+                    retryAfter = System.currentTimeMillis() + FETCH_BACKOFF_MS
+                    return
+                }
+                retryAfter = 0
                 val tmp = File.createTempFile("filters", ".tmp", cacheDir)
                 try {
                     tmp.writeText(jsonString)
@@ -77,6 +90,7 @@ object Filters {
             }
         } catch (e: Exception) {
             Log.e("Gotaku", "Error fetching filters", e)
+            retryAfter = System.currentTimeMillis() + FETCH_BACKOFF_MS
         }
     }
 
