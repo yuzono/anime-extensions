@@ -725,7 +725,6 @@ abstract class Gotaku :
         val manifestUrl = streamUrl.toHttpUrlOrNull() ?: return emptyList()
         gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes)
         val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
-        thumbsUrl?.let { gotakuStream.registerPlain(listOf(it)) }
 
         val numericId = EMBED_ID_REGEX.find(html)?.groupValues?.get(1)
         val capBase = attrs.captionsBase ?: numericId?.let { "$baseUrl/embed/$it/captions" }
@@ -854,7 +853,6 @@ abstract class Gotaku :
         val manifestUrl = streamUrl.toHttpUrlOrNull() ?: return emptyList()
         gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes, referer = downloadReferer)
         val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
-        thumbsUrl?.let { gotakuStream.registerPlain(listOf(it)) }
 
         val numericId = EMBED_ID_REGEX.find(downloadHtml)?.groupValues?.get(1)
         val capBase = attrs.captionsBase ?: numericId?.let { "$baseUrl/embed/$it/captions" }
@@ -937,9 +935,7 @@ abstract class Gotaku :
         if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
         val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return null
         // Response overload: sprite urls resolve against the FINAL url if the CDN redirects.
-        return VideoThumbnails.fromVtt(client.get(vttUrl, headers))?.also {
-            gotakuStream.registerPlain(it.imageUrls)
-        }
+        return VideoThumbnails.fromVtt(client.get(vttUrl, headers))
     }
 
     // ============================== Settings ==============================

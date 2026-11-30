@@ -39,24 +39,31 @@ class GotakuStreamInterceptor(
     private class StreamState(
         val keySeed: ByteArray?, // null => playlists are plaintext
         val segmentBytes: Int, // 0 => segments pass through
-        val nonce: ByteArray?, // set => captions are sealed with this nonce
         val referer: String?, // set => overrides Referer/Origin (download path)
     )
 
+    // Exact-url keyed: every registered playlist, segment and key url maps to
+    // its stream's state — no directory inference, so sibling urls (plain
+    // assets, other streams' playlists) can never inherit another stream's
+    // crypto params. Access-ordered: the first key is the least recently used;
+    // eviction is manual, see [evictIfNeeded].
     private val streams: MutableMap<String, StreamState> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, StreamState>(16, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StreamState>) = size > MAX_STREAMS
-        },
+        LinkedHashMap(16, 0.75f, true),
     )
 
     /** HLS key urls, registered exactly: they must pass through byte-exact. */
     private val keyUrls: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
-    /** Playlist urls, registered exactly: dispatch before the segment branch. */
+    /** Playlist urls, registered exactly: dispatch before the segment branch,
+     *  and eviction must not drop their state. */
     private val playlistUrls: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
-    /** Unencrypted asset urls (seek-preview VTT + sprites) that share the segments' directory. */
-    private val plainUrls: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+    /**
+     * Caption urls registered exactly -> their seal nonce. Kept apart from
+     * stream state: captions decrypt with the handshake nonce, not the stream
+     * seed, whatever directory they share with playlists or segments.
+     */
+    private val captionNonces: MutableMap<String, ByteArray?> = Collections.synchronizedMap(mutableMapOf())
 
     private val proxyClient by lazy {
         OkHttpClient.Builder()
@@ -73,42 +80,41 @@ class GotakuStreamInterceptor(
 
     /** Registers a manifest and its crypto params; call once per extracted video. */
     fun registerStream(manifestUrl: HttpUrl, keySeed: String, segmentBytes: Int, referer: String? = null) {
-        streams[keyOf(manifestUrl)] = StreamState(
+        streams[manifestUrl.toString()] = StreamState(
             keySeed.takeIf { it.isNotBlank() }?.let { Crypto.b64UrlDecode(it) },
             segmentBytes,
-            nonce = null,
             referer = referer,
         )
         playlistUrls += manifestUrl.toString()
+        evictIfNeeded()
     }
 
     /** Registers caption urls, decrypted with the manifest handshake's nonce. */
     fun registerCaptions(urls: List<String>, nonce: ByteArray?) {
         urls.forEach { url ->
-            url.toHttpUrlOrNull()?.let { streams[keyOf(it)] = StreamState(null, 0, nonce, null) }
-        }
-    }
-
-    /** Registers unencrypted asset urls (seek-preview VTT + sprites) that share the segments' directory. */
-    fun registerPlain(urls: List<String>) {
-        urls.forEach { url ->
-            url.toHttpUrlOrNull()?.let { plainUrls += it.toString() }
+            url.toHttpUrlOrNull()?.let { captionNonces[it.toString()] = nonce }
         }
     }
 
     override fun handles(url: HttpUrl): Boolean {
-        if (url.toString() in plainUrls) return false
-        return url.toString() in keyUrls ||
-            url.toString() in playlistUrls ||
-            keyOf(url) in streams
+        val key = url.toString()
+        return key in keyUrls ||
+            key in playlistUrls ||
+            key in captionNonces ||
+            key in streams
     }
 
     // ============================== Dispatch ==============================
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val url = request.url
-        val state = streams[keyOf(url)]
-        if (state == null && url.toString() !in keyUrls) return chain.proceed(request)
+        val state = streams[url.toString()]
+        if (state == null &&
+            url.toString() !in keyUrls &&
+            url.toString() !in captionNonces
+        ) {
+            return chain.proceed(request)
+        }
 
         val headers = cdnHeaders(state?.referer)
         // HEAD carries no body: skip decrypt/rewrite and answer with the upstream metadata.
@@ -117,7 +123,7 @@ class GotakuStreamInterceptor(
             when {
                 url.toString() in keyUrls -> passthrough(request, headers)
                 url.toString() in playlistUrls -> fetchPlaylist(request, headers, state)
-                state?.nonce != null -> fetchCaption(request, headers, state.nonce)
+                url.toString() in captionNonces -> fetchCaption(request, headers, captionNonces.getValue(url.toString()))
                 state?.keySeed == null || state.segmentBytes <= 0 -> passthrough(request, headers)
                 else -> fetchSegment(request, headers, state)
             }
@@ -223,7 +229,7 @@ class GotakuStreamInterceptor(
                 val isSubtitles = line.startsWith("#EXT-X-MEDIA") && line.contains("TYPE=SUBTITLES")
                 registerChild(
                     resolved,
-                    if (isSubtitles) StreamState(null, 0, null, state?.referer) else state,
+                    if (isSubtitles) StreamState(null, 0, state?.referer) else state,
                     isPlaylist = true,
                 )
             }
@@ -236,9 +242,19 @@ class GotakuStreamInterceptor(
     }
 
     private fun registerChild(url: String, state: StreamState?, isPlaylist: Boolean) {
-        val httpUrl = url.toHttpUrlOrNull() ?: return
-        streams[keyOf(httpUrl)] = state ?: StreamState(null, 0, null, null)
+        streams[url] = state ?: StreamState(null, 0, null)
         if (isPlaylist) playlistUrls += url
+        evictIfNeeded()
+    }
+
+    private fun evictIfNeeded() {
+        synchronized(streams) {
+            while (streams.size > MAX_ENTRIES) {
+                val victim = streams.keys.firstOrNull { it !in playlistUrls }
+                    ?: streams.keys.firstOrNull() ?: return
+                streams.remove(victim)
+            }
+        }
     }
 
     // ============================== Segments ==============================
@@ -306,7 +322,7 @@ class GotakuStreamInterceptor(
     // ====================== Passthrough & Subtitles =======================
     private fun passthrough(request: Request, headers: Headers): Response = proxyClient.newCall(request.newBuilder().headers(headers).build()).execute()
 
-    private fun fetchCaption(request: Request, headers: Headers, nonce: ByteArray): Response {
+    private fun fetchCaption(request: Request, headers: Headers, nonce: ByteArray?): Response {
         val reqHeaders = headers.newBuilder()
             .set("Accept", "text/plain, */*")
             .build()
@@ -331,9 +347,9 @@ class GotakuStreamInterceptor(
             response.close()
             throw SocketTimeoutException("Caption read error")
         }
-        val plaintext = Crypto.decryptCaption(bodyString, nonce)
-            ?: Crypto.decryptManifest(bodyString, nonce)
-            ?: bodyString
+        val plaintext = nonce?.let {
+            Crypto.decryptCaption(bodyString, it) ?: Crypto.decryptManifest(bodyString, it)
+        } ?: bodyString
         val bytes = plaintext.toByteArray(Charsets.UTF_8)
         val contentType = when {
             request.url.encodedPath.endsWith(".ass", true) -> "text/x-ass"
@@ -375,13 +391,11 @@ class GotakuStreamInterceptor(
             .build()
     }
 
-    // Directory of [url]: one registry entry covers every playlist/segment/key
-    // a stream places in the same folder, decrypting with the url's own token.
-    private fun keyOf(url: HttpUrl): String = url.host + url.encodedPath.substringBeforeLast('/') + "/"
-
     companion object {
         private const val TAG = "GotakuProxy"
-        private const val MAX_STREAMS = 512
+
+        private const val MAX_ENTRIES = 16384
+
         private const val MAX_CAPTION_BYTES = 512 * 1024
 
         private val URI_REGEX = Regex("URI=\"(.*?)\"")

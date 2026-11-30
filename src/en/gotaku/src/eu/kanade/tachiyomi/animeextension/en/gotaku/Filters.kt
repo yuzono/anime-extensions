@@ -17,6 +17,9 @@ object Filters {
 
     private const val CACHE_SCHEMA = 2
 
+    /** Filters change rarely; a cache older than this refetches (bounded retry). */
+    private const val CACHE_TTL_MS = 3 * 24 * 60 * 60 * 1000L
+
     private val cacheDir = applicationContext.filesDir
     private val cacheFile = File(cacheDir, "gotaku_filters_v$CACHE_SCHEMA.json")
 
@@ -36,7 +39,9 @@ object Filters {
         val countries: List<Pair<String, String>>,
     )
 
-    fun hasCache(): Boolean = cacheFile.exists()
+    /** True when a cache exists AND is recent enough to trust. */
+    fun hasCache(): Boolean = cacheFile.exists() &&
+        System.currentTimeMillis() - cacheFile.lastModified() <= CACHE_TTL_MS
 
     fun getFilterList(): AnimeFilterList {
         val data = loadCachedFilters() ?: return AnimeFilterList(SortFilter(), TrackFilter())
@@ -59,17 +64,15 @@ object Filters {
                 runCatching { jsonString.parseAs<FiltersResponseDto>() }
                     .onFailure { Log.w("Gotaku", "Undecodable filter response (${jsonString.length}B)", it) }
                     .getOrNull()?.data ?: return
-                if (!cacheFile.exists() || cacheFile.readText() != jsonString) {
-                    val tmp = File.createTempFile("filters", ".tmp", cacheDir)
-                    try {
-                        tmp.writeText(jsonString)
-                        if (!tmp.renameTo(cacheFile)) {
-                            cacheFile.delete()
-                            check(tmp.renameTo(cacheFile)) { "Failed to move filter cache into place" }
-                        }
-                    } finally {
-                        tmp.delete()
+                val tmp = File.createTempFile("filters", ".tmp", cacheDir)
+                try {
+                    tmp.writeText(jsonString)
+                    if (!tmp.renameTo(cacheFile)) {
+                        cacheFile.delete()
+                        check(tmp.renameTo(cacheFile)) { "Failed to move filter cache into place" }
                     }
+                } finally {
+                    tmp.delete()
                 }
             }
         } catch (e: Exception) {
