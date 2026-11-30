@@ -144,7 +144,7 @@ abstract class NewGrounds :
             client.post(
                 url = "$baseUrl/suitabilities",
                 body = body,
-            )
+            ).use { }
         }
 
         // prepare search request
