@@ -15,6 +15,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
@@ -53,6 +54,20 @@ abstract class NewGrounds :
             .build()
     }
 
+    private var csrfToken: String? = null
+
+    private suspend fun getCsrfToken(): String {
+        csrfToken?.let { return it }
+
+        val document = client.get(baseUrl).asJsoup()
+
+        return document
+            .selectFirst("meta[name=csrf-token]")
+            ?.attr("content")
+            ?.also { csrfToken = it }
+            ?: throw Exception("CSRF token not found")
+    }
+
     // Latest
 
     private suspend fun getListing(page: Int, section: String): AnimesPage {
@@ -60,6 +75,11 @@ abstract class NewGrounds :
 
         val response = client.get("$baseUrl/$section?offset=$offset") // TODO &inner=1
         val document = response.asJsoup()
+
+        csrfToken = document
+            .selectFirst("meta[name=csrf-token]")
+            ?.attr("content")
+
         val selector = animeSelector(section)
         val anime = document.select(selector).map { animeFromElement(it, section) }
 
@@ -101,6 +121,33 @@ abstract class NewGrounds :
         }
 
         // Handle search
+
+        // prepare and apply age rating
+        val ageRatingGroup = filters.firstInstanceOrNull<AgeRatingGroup>()
+
+        if (ageRatingGroup?.state?.any { it.state } == true) {
+            val body = FormBody.Builder()
+                .add("_token", getCsrfToken())
+                .apply {
+                    ageRatingGroup.state
+                        .filter { it.state }
+                        .forEach { checkbox ->
+                            val rating = ageRatings.entries
+                                .firstOrNull { it.value == checkbox.name }
+                                ?.key ?: return@forEach
+
+                            add("suitabilities[]", rating)
+                        }
+                }
+                .build()
+
+            client.post(
+                url = "$baseUrl/suitabilities",
+                body = body,
+            )
+        }
+
+        // prepare search request
         val searchUrl = "$baseUrl/search/conduct/movies".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
 
@@ -213,13 +260,7 @@ abstract class NewGrounds :
 
         fun getAdultRating(): String {
             val rating = document.selectFirst("#embed_header h2")!!.className().substringAfter("rated-")
-            return when (rating) {
-                "e" -> "🟩 Everyone"
-                "t" -> "🟦 Ages 13+"
-                "m" -> "🟪 Ages 17+"
-                "a" -> "🟥 Adults Only"
-                else -> "❓"
-            }
+            return ageRatings[rating] ?: "❓"
         }
 
         fun getStats(): String {
@@ -352,8 +393,7 @@ abstract class NewGrounds :
         LengthFilterGroup(),
         DateFilterGroup(),
         FrontpagedFilter(),
-        AnimeFilter.Separator(),
-        AnimeFilter.Header("Age rating: to change age rating open WebView and in Movies tab click on 🟩🟦🟪🟥 icons on the right. Then refresh search."), // uses ng_user0 cookie
+        AgeRatingGroup(),
     )
 
     // ============================ Preferences =============================
@@ -482,6 +522,13 @@ abstract class NewGrounds :
             "Latest" to "movies/browse",
             "Popular" to "movies/popular",
             "Your Feed" to "social/feeds/show/favorite-artists-movies",
+        )
+
+        val ageRatings = mapOf(
+            "e" to "🟩 Everyone",
+            "t" to "🟦 Ages 13+",
+            "m" to "🟪 Ages 17+",
+            "a" to "🟥 Adults Only",
         )
     }
 }
