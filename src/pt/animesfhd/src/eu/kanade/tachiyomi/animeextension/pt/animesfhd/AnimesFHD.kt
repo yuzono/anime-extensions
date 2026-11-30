@@ -10,9 +10,11 @@ import aniyomi.lib.playlistutils.parseHlsMasterPlaylist
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.ChapterType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.annotation.Source
@@ -22,10 +24,13 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import java.text.SimpleDateFormat
@@ -69,15 +74,32 @@ abstract class AnimesFHD :
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = seriesList(page, "new_episodes")
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = seriesList(page, "popular", query.trim())
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = seriesList(page, "popular", query.trim(), filters)
 
-    private suspend fun seriesList(page: Int, sort: String, query: String = ""): AnimesPage {
+    override fun getFilterList(): AnimeFilterList = AnimesFHDFilters.list()
+
+    private suspend fun seriesList(page: Int, sort: String, query: String = "", filters: AnimeFilterList = AnimeFilterList()): AnimesPage {
         val url = "$baseUrl/api/series".toHttpUrl().newBuilder()
             .addQueryParameter("pagination", "1")
             .addQueryParameter("page", page.toString())
             .addQueryParameter("per_page", PAGE_SIZE.toString())
-        // Searches send no "sort", so the API ranks results by relevance (as the site search does).
-        if (query.isNotBlank()) url.addQueryParameter("q", query) else url.addQueryParameter("sort", sort)
+        // Searches send no "sort", so the API ranks results by relevance (as the site search does),
+        // unless another order is picked in the filters.
+        val order = filters.firstInstanceOrNull<AnimesFHDFilters.Sort>()?.takeUnless { it.isDefault }?.value
+        if (query.isNotBlank()) {
+            url.addQueryParameter("q", query)
+            order?.let { url.addQueryParameter("sort", it) }
+        } else {
+            url.addQueryParameter("sort", order ?: sort)
+        }
+        when (filters.firstInstanceOrNull<AnimesFHDFilters.Catalog>()?.state) {
+            1 -> url.addQueryParameter("cat", "filme")
+            0 -> if (query.isBlank()) url.addQueryParameter("format", "series")
+        }
+        filters.firstInstanceOrNull<AnimesFHDFilters.Audio>()?.value?.takeIf { it.isNotEmpty() }?.let { url.addQueryParameter("audio", it) }
+        filters.firstInstanceOrNull<AnimesFHDFilters.Genre>()?.value?.takeIf { it.isNotEmpty() }?.let { url.addQueryParameter("gen", it) }
+        filters.firstInstanceOrNull<AnimesFHDFilters.Status>()?.value?.takeIf { it.isNotEmpty() }?.let { url.addQueryParameter("status", it) }
+        filters.firstInstanceOrNull<AnimesFHDFilters.Year>()?.value?.takeIf { it.isNotEmpty() }?.let { url.addQueryParameter("year", it) }
         val dto = client.get(url.build().toString(), headers).parseAs<SeriesPageDto>()
         return AnimesPage(dto.series.map { it.toSAnime() }, dto.hasMore)
     }
@@ -148,9 +170,12 @@ abstract class AnimesFHD :
                     url = ep.id.toString()
                     episode_number = ep.episodeNumber
                     val number = ep.episodeNumber.toString().removeSuffix(".0")
-                    name = ep.title?.takeIf { it.isNotBlank() }
-                        ?.let { "Episódio $number - $it" }
+                    name = listOf(ep.tmdbTitle, ep.title).firstOrNull { !it.isNullOrBlank() && !PLACEHOLDER_TITLE.matches(it.trim()) }
+                        ?.let { "Episódio $number - ${it.trim()}" }
                         ?: "Episódio $number"
+                    // A small TMDB still is enough for the list; the original size is several megabytes.
+                    preview_url = ep.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { absolute(it).replace("/t/p/original/", "/t/p/w300/") }
+                    summary = ep.description?.trim()?.takeIf { it.isNotEmpty() && !PLACEHOLDER_SUMMARY.equals(it, ignoreCase = true) }
                     date_upload = parseDate(ep.airedAt, dateFormats).takeIf { it != 0L }
                         ?: parseDate(ep.createdAt, dateFormats)
                 }
@@ -197,9 +222,17 @@ abstract class AnimesFHD :
             .parseAs<EpisodeDetailDto>()
 
         val episodeSubtitle = dto.episode.subtitleUrl?.takeIf { it.isNotBlank() }
+        val playable = dto.sources.filter { it.nativeVideo && it.url.isNotBlank() }
+        val (extra, timestamps) = coroutineScope {
+            val extra = async { extraSource(dto) }
+            val skip = async { skipTimestamps(episode.url) }
+            extra.await() to skip.await()
+        }
+        val sources = playable + listOfNotNull(
+            extra?.let { SourceDto(label = "Player ${playable.size + 1}", url = it.url, audio = "legendado", nativeVideo = true, subtitleUrl = it.subtitleUrl) },
+        )
 
-        val videos = dto.sources
-            .filter { it.nativeVideo && it.url.isNotBlank() }
+        val videos = sources
             .parallelMap { source ->
                 // The player's own subtitle first; otherwise the episode subtitle.
                 val subtitles = (source.subtitleUrl?.takeIf { it.isNotBlank() } ?: episodeSubtitle)
@@ -212,14 +245,37 @@ abstract class AnimesFHD :
                 val url = absolute(source.url)
                 val qualities = if (".m3u8" in url) qualityVariants(url) else null
                 qualities?.map { (label, variant) ->
-                    Video(videoUrl = variant.url, videoTitle = "$title - $label", headers = headers, subtitleTracks = subtitles)
-                } ?: listOf(Video(videoUrl = url, videoTitle = title, headers = headers, subtitleTracks = subtitles))
+                    Video(videoUrl = variant.url, videoTitle = "$title - $label", headers = headers, subtitleTracks = subtitles, timestamps = timestamps)
+                } ?: listOf(Video(videoUrl = url, videoTitle = title, headers = headers, subtitleTracks = subtitles, timestamps = timestamps))
             }
             .flatten()
 
         if (videos.isEmpty()) return emptyList()
         return listOf(Hoster(hosterUrl = "", hosterName = "AnimesFHD", videoList = videos))
     }
+
+    /**
+     * The site's extra subtitled player, asked on demand like the episode page does: only for
+     * subtitled episodes with a MyAnimeList identity, and only when it has a Brazilian Portuguese track.
+     */
+    private suspend fun extraSource(dto: EpisodeDetailDto): ExtraSourceDto? {
+        val mal = dto.episode.mal?.takeIf { it.id > 0 && it.episode > 0 } ?: return null
+        val subtitled = dto.sources.any { (it.audio ?: "legendado") == "legendado" } ||
+            (dto.sources.isEmpty() && dto.episode.seriesCategory != "dublado")
+        if (!subtitled) return null
+        return runCatching {
+            client.get("$baseUrl/api/v/s18?mal=${mal.id}&ep=${mal.episode}", headers).parseAs<ExtraSourceDto>()
+        }.getOrNull()?.takeIf { it.available && it.url.startsWith("/api/v/s18?") }
+    }
+
+    /** Opening and ending as video chapters, so the player offers to skip them. */
+    private suspend fun skipTimestamps(episodeId: String): List<TimeStamp> = runCatching {
+        val skip = client.get("$baseUrl/api/episodes/$episodeId/skip", headers).parseAs<SkipDto>()
+        listOfNotNull(
+            skip.intro?.takeIf { it.end > it.start }?.let { TimeStamp(it.start, it.end, "Abertura", ChapterType.Opening) },
+            skip.outro?.takeIf { it.end > it.start }?.let { TimeStamp(it.start, it.end, "Encerramento", ChapterType.Ending) },
+        )
+    }.getOrDefault(emptyList())
 
     /**
      * Splits an HLS master playlist into its qualities, labelled like "1080p". Returns null when it
@@ -291,6 +347,10 @@ abstract class AnimesFHD :
         private const val PAGE_SIZE = 24
         private const val EPISODES_PAGE_SIZE = 200
         private const val MAX_LISTING_ATTEMPTS = 2
+
+        /** Titles and synopses the catalog shows while the real ones are not known yet. */
+        private val PLACEHOLDER_TITLE = Regex("""^Epis[oó]dio\s*\d+(?:[.,]\d+)?$""", RegexOption.IGNORE_CASE)
+        private const val PLACEHOLDER_SUMMARY = "Sem sinopse até o momento"
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "auto"

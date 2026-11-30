@@ -90,6 +90,9 @@ class EpisodeDto(
     val id: Long,
     @SerialName("episode_number") private val number: Float? = null,
     val title: String? = null,
+    @SerialName("tmdb_title") val tmdbTitle: String? = null,
+    val description: String? = null,
+    @SerialName("thumbnail_url") val thumbnailUrl: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("aired_at") val airedAt: String? = null,
 ) {
@@ -105,6 +108,34 @@ class EpisodeDetailDto(
 @Serializable
 class EpisodeInfoDto(
     @SerialName("subtitle_url") val subtitleUrl: String? = null,
+    val mal: MalDto? = null,
+    @SerialName("series_category") val seriesCategory: String? = null,
+)
+
+@Serializable
+class MalDto(
+    val id: Long = 0,
+    val episode: Int = 0,
+)
+
+/** Answer of the extra subtitled player (/api/v/s18). */
+@Serializable
+class ExtraSourceDto(
+    val available: Boolean = false,
+    val url: String = "",
+    @SerialName("subtitle_url") val subtitleUrl: String? = null,
+)
+
+@Serializable
+class SkipDto(
+    val intro: SkipRangeDto? = null,
+    val outro: SkipRangeDto? = null,
+)
+
+@Serializable
+class SkipRangeDto(
+    val start: Double = 0.0,
+    val end: Double = 0.0,
 )
 
 @Serializable
