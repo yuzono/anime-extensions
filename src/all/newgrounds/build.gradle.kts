@@ -15,5 +15,8 @@ yuzono {
         baseUrl = "https://www.newgrounds.com"
     }
 
-//    TODO deeplink https://www.newgrounds.com/portal/view/1064505
+    deeplink {
+        host("www.newgrounds.com")
+        path("/portal/view/..*")
+    }
 }

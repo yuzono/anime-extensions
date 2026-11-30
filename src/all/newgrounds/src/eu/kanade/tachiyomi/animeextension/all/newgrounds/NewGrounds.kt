@@ -23,6 +23,7 @@ import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONObject
@@ -79,6 +80,27 @@ abstract class NewGrounds :
     // Search
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        // Handle deeplink
+        val url = query.toHttpUrlOrNull()
+        if (url != null && url.host == baseUrl.toHttpUrl().host) {
+            val segments = url.pathSegments
+            if (segments.getOrNull(0) == "portal" && segments.getOrNull(1) == "view") {
+                val anime = getAnimeDetails(
+                    SAnime.create().apply {
+                        setUrlWithoutDomain(url.toString())
+                    },
+                ).apply {
+                    setUrlWithoutDomain(url.toString())
+                    initialized = true
+                }
+
+                return AnimesPage(listOf(anime), false)
+            }
+
+            throw Exception("Unsupported url")
+        }
+
+        // Handle search
         val searchUrl = "$baseUrl/search/conduct/movies".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
 
