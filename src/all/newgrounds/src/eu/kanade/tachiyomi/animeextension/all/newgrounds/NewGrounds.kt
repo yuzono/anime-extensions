@@ -28,6 +28,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONObject
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
@@ -45,6 +46,10 @@ abstract class NewGrounds :
     private val dateFormat = SimpleDateFormat("MMM dd, yyyy", Locale.ENGLISH)
 
     private val preferences by getPreferencesLazy()
+
+    private val jsonHeaders = headers.newBuilder()
+        .set("X-Requested-With", "XMLHttpRequest")
+        .build()
 
     private val videoListHeaders by lazy {
         headers.newBuilder()
@@ -73,7 +78,8 @@ abstract class NewGrounds :
     private suspend fun getListing(page: Int, section: String, filters: AnimeFilterList = AnimeFilterList()): AnimesPage {
         val offset = (page - 1) * PAGE_SIZE
 
-        val url = "$baseUrl/$section".toHttpUrl().newBuilder() // TODO &inner=1
+        val url = "$baseUrl/$section".toHttpUrl().newBuilder()
+            .addQueryParameter("inner", "1")
             .addQueryParameter("offset", offset.toString())
 
         if (filters.isNotEmpty()) {
@@ -92,17 +98,14 @@ abstract class NewGrounds :
             }
         }
 
-        val response = client.get(url.build())
-        val document = response.asJsoup()
-
-        csrfToken = document
-            .selectFirst("meta[name=csrf-token]")
-            ?.attr("content")
+        val requestUrl = url.build()
+        val html = client.get(requestUrl, jsonHeaders).parseAs<ResponseDto>().content
+        val fragment = Jsoup.parseBodyFragment(html, requestUrl.toString())
 
         val selector = animeSelector(section)
-        val anime = document.select(selector).map { animeFromElement(it, section) }
+        val anime = fragment.select(selector).map { animeFromElement(it, section) }
+        val hasNextPage = fragment.selectFirst("#load-more-items a") != null
 
-        val hasNextPage = document.selectFirst("#load-more-items a") != null
         return AnimesPage(anime, hasNextPage)
     }
 
@@ -171,6 +174,7 @@ abstract class NewGrounds :
 
     private suspend fun searchWithFilters(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val searchUrl = "$baseUrl/search/conduct/movies".toHttpUrl().newBuilder()
+            .addQueryParameter("inner", "1")
             .addQueryParameter("page", page.toString())
 
         if (query.isNotEmpty()) searchUrl.addQueryParameter("terms", query)
@@ -225,11 +229,13 @@ abstract class NewGrounds :
             searchUrl.addQueryParameter("tags", it.state)
         }
 
-        val document = client.get(searchUrl.build()).asJsoup()
-        val anime = document.select("ul.itemlist li:not(#results-load-more) a").map(
+        val requestUrl = searchUrl.build()
+        val html = client.get(requestUrl, jsonHeaders).parseAs<ResponseDto>().content
+        val fragment = Jsoup.parseBodyFragment(html, requestUrl.toString())
+        val anime = fragment.select("li:not(#results-load-more) a").map(
             ::animeFromListElement,
         )
-        val hasNextPage = document.selectFirst("#results-load-more") != null
+        val hasNextPage = fragment.selectFirst("#results-load-more") != null
 
         return AnimesPage(anime, hasNextPage)
     }
