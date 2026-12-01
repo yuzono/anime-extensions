@@ -25,9 +25,7 @@ import keiyoushi.utils.tryParse
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
 import okhttp3.Response
-import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -51,9 +49,9 @@ abstract class NewGrounds :
         .set("X-Requested-With", "XMLHttpRequest")
         .build()
 
+    // requires desktop UA to return all video qualities
     private val videoListHeaders by lazy {
         headers.newBuilder()
-            .set("Accept", "application/json, text/javascript, */*; q=0.01")
             .set("X-Requested-With", "XMLHttpRequest")
             .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0")
             .build()
@@ -344,46 +342,29 @@ abstract class NewGrounds :
         }
     }
 
-    private fun parseEpisodeList(document: Document): List<SEpisode> {
+    private suspend fun parseEpisodeList(document: Document): List<SEpisode> {
         val ids = document.select("li.visual-link-container").map { it.attr("data-visual-link") }
         val formBody = FormBody.Builder()
             .add("ids", ids.toString())
             .add("component_params[include_author]", "1")
-            .add("include_all_suitabilities", "0")
+            .add("include_all_suitabilities", "1")
             .add("isAjaxRequest", "1")
             .build()
 
-        val request = Request.Builder()
-            .url("$baseUrl/visual-links-fetch")
-            .post(formBody)
-            .headers(headers)
-            .build()
+        val response = client.post("$baseUrl/visual-links-fetch", formBody)
 
-        val response = client.newCall(request).execute()
+        val simples = response.parseAs<VisualLinksResponseDto>().simples
 
-        val jsonObject = JSONObject(response.body.string())
-        val episodes = mutableListOf<SEpisode>()
-
-        val simples = jsonObject.getJSONObject("simples")
-        var index = 1
-        for (key in simples.keys()) {
-            val subObject = simples.getJSONObject(key)
-
-            for (episodeKey in subObject.keys()) {
-                val episodeData = subObject.getJSONObject(episodeKey)
-                val uploaderData = episodeData.getJSONObject("user")
-
-                val episode = SEpisode.create().apply {
-                    episode_number = index.toFloat()
-                    name = episodeData.getString("title")
-                    scanlator = uploaderData.getString("user_name")
-                    setUrlWithoutDomain("$baseUrl/portal/video/${episodeData.getString("id")}")
+        val episodes = simples.values
+            .flatMap { it.values }
+            .mapIndexed { index, ep ->
+                SEpisode.create().apply {
+                    episode_number = (index + 1).toFloat()
+                    name = ep.title
+                    scanlator = ep.user.userName
+                    setUrlWithoutDomain("$baseUrl/portal/video/${ep.id}")
                 }
-
-                episodes.add(episode)
-                index++
             }
-        }
 
         return episodes.reversed()
     }
