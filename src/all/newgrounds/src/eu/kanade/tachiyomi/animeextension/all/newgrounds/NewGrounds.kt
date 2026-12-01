@@ -70,10 +70,29 @@ abstract class NewGrounds :
 
     // Latest
 
-    private suspend fun getListing(page: Int, section: String): AnimesPage {
+    private suspend fun getListing(page: Int, section: String, filters: AnimeFilterList = AnimeFilterList()): AnimesPage {
         val offset = (page - 1) * PAGE_SIZE
 
-        val response = client.get("$baseUrl/$section?offset=$offset") // TODO &inner=1
+        val url = "$baseUrl/$section".toHttpUrl().newBuilder() // TODO &inner=1
+            .addQueryParameter("offset", offset.toString())
+
+        if (filters.isNotEmpty()) {
+            filters.firstInstanceOrNull<GenreFilter>().ifFilterSet {
+                url.addQueryParameter("genre", GENRE.values.elementAt(it.state))
+            }
+            filters.firstInstanceOrNull<SortingFilter>().ifFilterSet {
+                if (it.state?.index != 0) {
+                    val sortOption = SORTING.values.elementAt(it.state?.index ?: return@ifFilterSet)
+                    val direction = if (it.state?.ascending == true) "asc" else "desc"
+                    url.addQueryParameter(
+                        "sort",
+                        "$sortOption-$direction",
+                    )
+                }
+            }
+        }
+
+        val response = client.get(url.build())
         val document = response.asJsoup()
 
         csrfToken = document
@@ -147,7 +166,10 @@ abstract class NewGrounds :
             ).use { }
         }
 
-        // prepare search request
+        return if (query.isNotEmpty()) searchWithFilters(page, query, filters) else getListing(page, getPopularSection(), filters)
+    }
+
+    private suspend fun searchWithFilters(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val searchUrl = "$baseUrl/search/conduct/movies".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
 
@@ -384,15 +406,18 @@ abstract class NewGrounds :
     // ============================== Filters ===============================
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
+        AnimeFilter.Header("Common filters"),
         SortingFilter(),
+        GenreFilter(),
+        AnimeFilter.Header("Search filters"),
         MatchAgainstFilter(),
         TuningFilterGroup(),
-        GenreFilter(),
         AuthorFilter(),
         TagsFilter(),
         LengthFilterGroup(),
         DateFilterGroup(),
         FrontpagedFilter(),
+        AnimeFilter.Header("Persistent filters"),
         AgeRatingGroup(),
     )
 
