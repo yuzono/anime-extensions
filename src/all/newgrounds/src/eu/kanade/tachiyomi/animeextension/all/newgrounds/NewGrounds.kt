@@ -167,7 +167,18 @@ abstract class NewGrounds :
             ).use { }
         }
 
-        return if (query.isNotEmpty()) searchWithFilters(page, query, filters) else getListing(page, getPopularSection(), filters)
+        val hasSearchFilters =
+            filters.firstInstanceOrNull<AuthorFilter>()?.state?.isNotEmpty() == true ||
+                filters.firstInstanceOrNull<TagsFilter>()?.state?.isNotEmpty() == true ||
+                filters.firstInstanceOrNull<LengthFilterGroup>()?.state?.any { it.state.isNotEmpty() } == true ||
+                filters.firstInstanceOrNull<DateFilterGroup>()?.state?.any { it.state.isNotEmpty() } == true ||
+                filters.firstInstanceOrNull<FrontpagedFilter>()?.state == true
+
+        return if (query.isNotEmpty() || hasSearchFilters) {
+            searchWithFilters(page, query, filters)
+        } else {
+            getListing(page, getPopularSection(), filters)
+        }
     }
 
     private suspend fun searchWithFilters(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
