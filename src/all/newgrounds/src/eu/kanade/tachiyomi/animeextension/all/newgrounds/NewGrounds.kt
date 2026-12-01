@@ -71,9 +71,8 @@ abstract class NewGrounds :
             ?: throw Exception("CSRF token not found")
     }
 
-    // Latest
-
     private suspend fun getListing(page: Int, section: String, filters: AnimeFilterList = AnimeFilterList()): AnimesPage {
+        if (section == PREF_SECTIONS["Your Feed"]) return getUserFeed(section)
         val offset = (page - 1) * PAGE_SIZE
 
         val url = "$baseUrl/$section".toHttpUrl().newBuilder()
@@ -106,6 +105,18 @@ abstract class NewGrounds :
 
         return AnimesPage(anime, hasNextPage)
     }
+
+    private suspend fun getUserFeed(section: String): AnimesPage {
+        val response = client.get("$baseUrl/$section")
+        val document = response.asJsoup()
+
+        val selector = animeSelector(section)
+        val anime = document.select(selector).map { animeFromElement(it, section) }
+
+        return AnimesPage(anime, false)
+    }
+
+    // Latest
 
     private fun getLatestSection(): String = preferences.getString("LATEST", PREF_SECTIONS["Latest"])!!
 
