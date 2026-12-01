@@ -15,7 +15,6 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.AniSource
@@ -26,6 +25,7 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toHex
+import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.delay
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -33,7 +33,6 @@ import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -67,15 +66,13 @@ abstract class WcoTheme :
 
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val document = client.newCall(GET(baseUrl, headers)).awaitSuccess().use { it.asJsoup() }
+        val document = client.newCall(GET(baseUrl, headers)).awaitSuccess().useAsJsoup()
         return parsePopular(document)
     }
 
     private fun parsePopular(document: Document): AnimesPage {
         val animes = document.select(popularAnimeSelector())
             .map { popularAnimeFromElement(it) }
-            // wco.tv renders an unlinked card in the grid; dropping it keeps the
-            // list from carrying an entry that can never be opened.
             .filterNot { excludeRootUrlEntries && it.url == "/" }
 
         return AnimesPage(animes, false)
@@ -89,7 +86,7 @@ abstract class WcoTheme :
 
     // =============================== Latest ===============================
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val document = client.newCall(GET(baseUrl, headers)).awaitSuccess().use { it.asJsoup() }
+        val document = client.newCall(GET(baseUrl, headers)).awaitSuccess().useAsJsoup()
 
         return if (page == 1) {
             AnimesPage(
@@ -137,25 +134,23 @@ abstract class WcoTheme :
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val request = searchRequest(page, query, filters)
+        val response = client.newCall(request).awaitSuccess()
+        val searchUrl = response.request.url.toString()
+        val document = response.useAsJsoup()
 
-        return client.newCall(request).awaitSuccess().use { response ->
-            val document = response.asJsoup()
-            val searchUrl = response.request.url.toString()
-
-            when {
-                searchUrl.contains("/search-by-genre/") -> {
-                    val animes = document.select(genreAnimeSelector())
-                        .mapNotNull { runCatching { genreAnimeFromElement(it) }.getOrNull() }
-                    AnimesPage(animes, false)
-                }
-                searchUrl.contains("/search") -> {
-                    val animes = document.select(searchAnimeSelector())
-                        .mapNotNull { runCatching { searchAnimeFromElement(it) }.getOrNull() }
-                    AnimesPage(animes, false)
-                }
-                // Blank query with no genre falls back to the homepage grid.
-                else -> parsePopular(document)
+        return when {
+            searchUrl.contains("/search-by-genre/") -> {
+                val animes = document.select(genreAnimeSelector())
+                    .mapNotNull { runCatching { genreAnimeFromElement(it) }.getOrNull() }
+                AnimesPage(animes, false)
             }
+            searchUrl.contains("/search") -> {
+                val animes = document.select(searchAnimeSelector())
+                    .mapNotNull { runCatching { searchAnimeFromElement(it) }.getOrNull() }
+                AnimesPage(animes, false)
+            }
+            // Blank query with no genre falls back to the homepage grid.
+            else -> parsePopular(document)
         }
     }
 
@@ -215,13 +210,10 @@ abstract class WcoTheme :
 
         // Details and episodes live on the same page, so one request serves
         // both halves of a combined update.
-        val animeUrl = sourceUrl(anime.url)
-        val document = client.newCall(GET(animeUrl, headers)).awaitSuccess().use { it.asJsoup() }
+        val animeUrl = getAnimeUrl(anime)
+        val document = client.newCall(GET(animeUrl, headers)).awaitSuccess().useAsJsoup()
 
         return SAnimeUpdate(
-            // Keep the stored entry's URL: the app updates the library row by
-            // id, but other callers may rely on the returned object pointing
-            // back at the same entry.
             anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
             episodes = if (fetchEpisodes) parseEpisodeList(document, animeUrl) else episodes,
         )
@@ -323,8 +315,8 @@ abstract class WcoTheme :
     open val useOldIframeExtractor = false
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val episodeUrl = sourceUrl(episode.url)
-        val document = client.newCall(GET(episodeUrl, headers)).awaitSuccess().use { it.asJsoup() }
+        val episodeUrl = getEpisodeUrl(episode)
+        val document = client.newCall(GET(episodeUrl, headers)).awaitSuccess().useAsJsoup()
 
         val pageText = document.text().lowercase()
 
@@ -341,9 +333,7 @@ abstract class WcoTheme :
             iframeExtractor(document, episodeUrl)
         }
 
-        // Resolved eagerly: the app turns fetchVideoList failures into a
-        // message-less hoster error, so the capacity message has to be thrown
-        // while the hoster list is being built.
+        // Resolve eagerly: the app drops fetchVideoList error messages.
         return videos.toHosterList()
     }
 
@@ -594,18 +584,6 @@ abstract class WcoTheme :
     }
 
     // ============================= Utilities ==============================
-
-    // Imported library entries can carry an absolute URL. Requesting it as-is
-    // would let a crafted backup make the source contact an arbitrary or
-    // local-network host, so keep every request on the configured base URL.
-    private fun sourceUrl(url: String): String {
-        val parsed = url.toHttpUrlOrNull()
-        return when {
-            parsed != null -> baseUrl + parsed.encodedPath + (parsed.encodedQuery?.let { "?$it" } ?: "")
-            url.startsWith("/") -> baseUrl + url
-            else -> "$baseUrl/$url"
-        }
-    }
 
     companion object {
         const val PREF_QUALITY_KEY = "preferred_quality"
