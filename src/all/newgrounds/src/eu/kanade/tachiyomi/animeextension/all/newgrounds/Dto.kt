@@ -9,19 +9,19 @@ class ResponseDto(
 )
 
 @Serializable
-data class VisualLinksResponseDto(
+class VisualLinksResponseDto(
     val simples: Map<String, Map<String, EpisodeDataDto>>,
 )
 
 @Serializable
-data class EpisodeDataDto(
+class EpisodeDataDto(
     val id: Int,
     val title: String,
     val user: UploaderDto,
 )
 
 @Serializable
-data class UploaderDto(
+class UploaderDto(
     @SerialName("user_name")
     val userName: String,
 )

@@ -268,7 +268,7 @@ abstract class NewGrounds :
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
-        val document = client.get("$baseUrl/${anime.url}").asJsoup()
+        val document = client.get("$baseUrl${anime.url}").asJsoup()
         val relatedPlaylistUrl = document.selectFirst("div[id^=\"related_playlists\"] a:not([id^=\"related_playlists\"])")?.absUrl("href")
         val isPartOfSeries = relatedPlaylistUrl?.startsWith("$baseUrl/series") ?: false
 
