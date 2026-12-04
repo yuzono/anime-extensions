@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.gotaku
 
 import eu.kanade.tachiyomi.animesource.model.SAnime
+import keiyoushi.annotation.AnimiruOnly
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -17,6 +18,7 @@ class FiltersDataDto(
     val seasons: List<ValueLabelDto> = emptyList(),
     val ratings: List<ValueLabelDto> = emptyList(),
     val years: List<ValueLabelDto> = emptyList(),
+    val countries: List<ValueLabelDto> = emptyList(),
 )
 
 @Serializable
@@ -44,14 +46,15 @@ class MetaDto(
 class TitleDto(
     val id: String = "",
     val name: String = "",
+    @SerialName("name_romaji") val nameRomaji: String? = null,
     @SerialName("poster_url") val posterUrl: String? = null,
     val format: String? = null,
     @SerialName("is_adult") val isAdult: Boolean? = null,
     val episodes: EpisodesInfoDto? = null,
 ) {
-    fun toSAnime(): SAnime = SAnime.create().apply {
+    fun toSAnime(preferRomaji: Boolean): SAnime = SAnime.create().apply {
         url = this@TitleDto.id
-        title = this@TitleDto.name
+        title = if (preferRomaji) nameRomaji?.takeIf(String::isNotBlank) ?: name else name
         thumbnail_url = posterUrl?.takeIf { it.isNotBlank() }
     }
 }
@@ -89,6 +92,7 @@ class DetailsDataDto(
 class TitleDetailDto(
     val id: String = "",
     val name: String = "",
+    @SerialName("name_romaji") val nameRomaji: String? = null,
     @SerialName("poster_url") val posterUrl: String? = null,
     @SerialName("backdrop_url") val backdropUrl: String? = null,
     val synopsis: String? = null,
@@ -113,9 +117,9 @@ class TitleDetailDto(
     val studios: List<IdNameDto> = emptyList(),
     val producers: List<IdNameDto> = emptyList(),
 ) {
-    fun toSAnime(): SAnime = SAnime.create().apply {
+    fun toSAnime(preferRomaji: Boolean): SAnime = SAnime.create().apply {
         url = id
-        title = name
+        title = if (preferRomaji) nameRomaji?.takeIf(String::isNotBlank) ?: name else name
         thumbnail_url = posterUrl?.takeIf { it.isNotBlank() }
         status = parseStatus(this@TitleDetailDto.status)
         background_url = this@TitleDetailDto.backdropUrl?.takeIf { it.isNotBlank() }
@@ -130,10 +134,13 @@ class TitleDetailDto(
 class RelatedTitleDto(
     val id: String? = null,
     val name: String? = null,
+    @SerialName("name_romaji") val nameRomaji: String? = null,
     @SerialName("poster_url") val posterUrl: String? = null,
     val format: String? = null,
     val relation: String? = null,
-)
+) {
+    fun displayTitle(preferRomaji: Boolean): String? = if (preferRomaji) nameRomaji?.takeIf(String::isNotBlank) ?: name else name
+}
 
 // ======================= Decrypted (?k=N) payloads ========================
 // INFO decrypts are wrapped in a "data" envelope. The MANIFEST decrypt
@@ -182,7 +189,8 @@ class ManifestDto(
     val token: String? = null,
     @SerialName("expiresAt") val expiresAt: Long? = null,
     val obf: ObfDto? = null,
-    val subtitles: List<ManifestSubtitleDto>? = null,
+    @SerialName("captions") val subtitles: List<ManifestSubtitleDto>? = null,
+    val thumbnails: String? = null, // WebVTT seek-preview track on the CDN
 )
 
 @Serializable
@@ -194,10 +202,16 @@ class ObfDto(
 @Serializable
 class ManifestSubtitleDto(
     val url: String? = null,
+    val file: String? = null,
     val language: String? = null,
     val lang: String? = null,
     val label: String? = null,
     val name: String? = null,
+)
+
+@Serializable
+class CaptionEnvelopeDto(
+    val vtt: String? = null,
 )
 
 // ========================= WebHook Resolution DTO =========================
@@ -256,9 +270,11 @@ class WebKeyDto(val method: String? = null, val uri: String? = null, val iv: Str
 @Serializable
 class WebFragDto(val url: String = "", val dur: Double = 0.0, val head: String? = null)
 
+@OptIn(AnimiruOnly::class)
 internal fun parseStatus(status: String?): Int = when (status?.uppercase()) {
     "RELEASING", "ONGOING" -> SAnime.ONGOING
     "FINISHED", "COMPLETED" -> SAnime.COMPLETED
+    "NOT YET RELEASED", "UPCOMING" -> SAnime.UPCOMING
     "CANCELLED" -> SAnime.CANCELLED
     "HIATUS" -> SAnime.ON_HIATUS
     else -> SAnime.UNKNOWN
