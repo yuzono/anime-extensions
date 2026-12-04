@@ -70,7 +70,8 @@ abstract class Latanime :
             val slug = segments.getOrNull(1)
                 ?.let { EPISODE_SUFFIX_REGEX.replace(it, "") }
                 ?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            val heading = element.selectFirst(LATEST_TITLE_SELECTOR)!!.text()
+            val heading = element.selectFirst(LATEST_TITLE_SELECTOR)?.text()
+                ?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val animeTitle = EPISODE_PREFIX_REGEX.replace(heading, "")
                 .takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             SAnime.create().apply {
@@ -252,7 +253,7 @@ abstract class Latanime :
     }
 
     private fun serverFamily(host: String): String? {
-        val value = host.lowercase()
+        val value = host.lowercase().removePrefix("www.")
         return SERVER_FAMILIES.firstOrNull { (_, tokens) -> tokens.any { it in value } }?.first
     }
 
@@ -299,11 +300,9 @@ abstract class Latanime :
         private const val PREF_SERVER_KEY = "preferred_server"
         private const val PREF_SERVER_DEFAULT = "Voe"
         private val SERVER_NAMES = listOf(
-            "DoodStream", "Hexload", "Savefiles", "Mega", "MixDrop", "Voe", "Mp4upload",
+            "DoodStream", "Savefiles", "Mega", "MixDrop", "Voe", "Mp4upload",
             "FileMoon", "Okru", "StreamWish", "VidGuard", "Uqload", "YourUpload",
         )
-        private val SERVER_ENTRIES = listOf("Default") + SERVER_NAMES
-        private val SERVER_VALUES = listOf("") + SERVER_NAMES
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
