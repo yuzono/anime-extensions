@@ -358,4 +358,4 @@ abstract class Latanime :
             "mega" to listOf("mega.nz", "mega.co.nz"),
         )
     }
-    }
+}
