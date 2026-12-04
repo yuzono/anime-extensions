@@ -335,7 +335,9 @@ abstract class NewGrounds :
             }
 
             if (descriptionElements.contains("long")) {
-                description.append("\n\n" + longDescription?.trimStart())
+                longDescription?.trimStart()?.takeIf { it.isNotEmpty() }?.let {
+                    description.append("\n\n").append(it)
+                }
             }
 
             if (descriptionElements.contains("stats") || preferences.getBoolean("STATS_SUMMARY", false)) {
