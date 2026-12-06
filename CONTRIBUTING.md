@@ -1093,7 +1093,8 @@ overrides only the hoster flow.
 ### Anikku and Animiru (AniSource)
 
 `extensions-lib` also declares the extensions-lib 17 API that only Animiru implements (combined
-updates, related anime groups, seek previews, `createHttpServer`), marked `@AnimiruOnly`. Komikku's
+updates, related anime groups, seek previews, `createHttpServer`) and the extensions-lib 18
+`createMPVStreamFactory`, marked `@AnimiruOnly`. Komikku's
 related anime API, which only Anikku implements, is marked `@AnikkuOnly`. Every new or migrated
 extension extends `keiyoushi.source.AniSource`, which implements both apps from one set of methods;
 don't override the app-specific members directly.
@@ -1145,11 +1146,13 @@ override val streamInterceptors = listOf(
 )
 ```
 
-Return the real urls. Videos, tracks and HLS/DASH playlist entries it `handles` are played through a
-local proxy: Animiru's own server when it can start one, otherwise one the extension starts itself.
-The proxy only serves urls `handles` accepts, so it must also cover the segments and keys of a handled
-playlist, and a master playlist that lists handled urls must be handled itself. Match only stream
-urls (a CDN host, not the whole site): any app on the device can read what the proxy serves.
+Return the real urls. Videos, tracks and HLS/DASH playlist entries it `handles` are played through
+`client`: on an Animiru whose mpv opens `okhttp://` urls (extensions-lib 18), `AniSource` hands them
+out as such urls and serves them itself; elsewhere through a local proxy, Animiru's own server when it
+can start one, otherwise one the extension starts itself. Never write `okhttp://` or proxy urls
+yourself. The proxy only serves urls `handles` accepts, so it must also cover the segments and keys of
+a handled playlist, and a master playlist that lists handled urls must be handled itself. Match only
+stream urls (a CDN host, not the whole site): any app on the device can read what the proxy serves.
 
 `client` is built from `configureClient()` and `streamInterceptors` on first use, so don't read it
 from a property initializer or `init` block of the class or a theme: the overrides aren't set yet.
