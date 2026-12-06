@@ -24,10 +24,12 @@ import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeSeasonUpdate
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
+import keiyoushi.source.stream.MpvStreamUrl
 import keiyoushi.source.stream.ProxyUrl
 import keiyoushi.source.stream.ProxyUrlInterceptor
 import keiyoushi.source.stream.SelfProxy
 import keiyoushi.source.stream.StreamDispatchInterceptor
+import keiyoushi.source.stream.StreamHeaders
 import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.source.stream.StreamSources
 import okhttp3.Headers
@@ -47,7 +49,10 @@ abstract class AniSource : AniSourceBase() {
 
     protected open fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
 
-    /** Videos with a url one of these handles are played through a local proxy. */
+    /**
+     * Videos with a url one of these handles are played through it: by Animiru's mpv itself where
+     * it supports `okhttp://` urls, otherwise through a local proxy.
+     */
     protected open val streamInterceptors: List<StreamInterceptor> = emptyList()
 
     final override val client: OkHttpClient by lazy {
@@ -63,6 +68,8 @@ abstract class AniSource : AniSourceBase() {
     }
 
     internal fun handlesStream(url: HttpUrl): Boolean = streamInterceptors.any { it.handles(url) }
+
+    internal val streamHeaders = StreamHeaders()
 
     abstract override suspend fun getPopularAnime(page: Int): AnimesPage
 
@@ -191,17 +198,29 @@ abstract class AniSource : AniSourceBase() {
         "http://127.0.0.1:${SelfProxy.ensureStarted()}/".toHttpUrl()
     }
 
-    private fun proxied(url: String, base: Lazy<HttpUrl>): String {
-        val httpUrl = url.toHttpUrlOrNull() ?: return url
-        // Already proxied, e.g. a resolved video: re-encode, the proxy may have restarted elsewhere
-        val target = ProxyUrl.decode(httpUrl)?.takeIf { it.first == id }?.second ?: httpUrl
-        if (ProxyUrl.isProxyUrl(target) || !handlesStream(target)) return url
-        return ProxyUrl.encode(base.value, id, target).toString()
-    }
+    /** Turns the urls of one video into stream urls, requested with [streamHeaders]. */
+    private inner class StreamUrls(private val videoHeaders: Headers) {
+        var changed = false
+            private set
 
-    private fun proxied(track: Track, base: Lazy<HttpUrl>): Track {
-        val url = proxied(track.url, base)
-        return if (url == track.url) track else Track(url, track.lang)
+        private val base by lazy(::proxyBase)
+        private val headersId by lazy { streamHeaders.idOf(videoHeaders) }
+
+        fun of(url: String): String {
+            val httpUrl = url.toHttpUrlOrNull() ?: return url
+            // Already proxied, e.g. a resolved video: re-encode, the proxy may have restarted elsewhere
+            val target = ProxyUrl.decode(httpUrl)?.takeIf { it.first == id }?.second ?: httpUrl
+            if (ProxyUrl.isProxyUrl(target) || !handlesStream(target)) return url
+            changed = true
+            if (AppFeatures.animiruMpvStreams) MpvStreamUrl.encode(target, headersId)?.let { return it }
+            StreamSources.register(this@AniSource)
+            return ProxyUrl.encode(base, id, target).toString()
+        }
+
+        fun of(track: Track): Track {
+            val url = of(track.url)
+            return if (url == track.url) track else Track(url, track.lang)
+        }
     }
 
     // Every argument instead of copy(): both apps have exactly these constructors
@@ -220,13 +239,12 @@ abstract class AniSource : AniSourceBase() {
 
     private fun proxied(video: Video): Video {
         if (streamInterceptors.isEmpty() || video.videoUrl.isEmpty()) return video
-        val base = lazy(::proxyBase)
-        val videoUrl = proxied(video.videoUrl, base)
-        val subtitles = video.subtitleTracks.map { proxied(it, base) }
-        val audios = video.audioTracks.map { proxied(it, base) }
-        if (!base.isInitialized()) return video
+        val urls = StreamUrls(video.headers ?: headers)
+        val videoUrl = urls.of(video.videoUrl)
+        val subtitles = video.subtitleTracks.map(urls::of)
+        val audios = video.audioTracks.map(urls::of)
+        if (!urls.changed) return video
 
-        StreamSources.register(this)
         return Video(
             videoUrl = videoUrl,
             videoTitle = video.videoTitle,

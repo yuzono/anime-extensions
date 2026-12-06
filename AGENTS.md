@@ -64,7 +64,7 @@ See `CONTRIBUTING.md` for full rules. Critical for agents:
 - Use `response.parseAs<T>()`, `response.asJsoup()`, `SimpleDateFormat(...).tryParse()`, `element.absUrl("href")` + `setUrlWithoutDomain()`.
 - No hardcoded `User-Agent`, no `Thread.sleep()`, no manual Cloudflare checks, no `buildJsonObject` for requests.
 - Preserve `id` when renaming `name`/`lang`; keep package name stable.
-- `extensions-lib/` holds the compile-only source API stubs (lib 16 plus the lib 17 API Animiru implements).
+- `extensions-lib/` holds the compile-only source API stubs (lib 16 plus the lib 17/18 API Animiru implements).
   App-specific members are marked `@AnimiruOnly` / `@AnikkuOnly`; extensions reach them through
   `keiyoushi.source.AniSource`, and serve streams that need an interceptor with `StreamInterceptor` instead of
   their own local server. See `CONTRIBUTING.md#anikku-and-animiru-anisource`.

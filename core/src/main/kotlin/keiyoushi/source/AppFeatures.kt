@@ -5,6 +5,11 @@ import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import java.io.InputStream
 
 internal object AppFeatures {
+    /** Animiru's mpv opens `okhttp://` urls through the source (extensions-lib 18). */
+    val animiruMpvStreams: Boolean by lazy {
+        runCatching { AnimeHttpSource::class.java.getMethod("createMPVStreamFactory") }.isSuccess
+    }
+
     private val isLib17: Boolean by lazy {
         runCatching { AnimeHttpSource::class.java.getMethod("createHttpServer") }.isSuccess
     }

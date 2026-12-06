@@ -6,6 +6,7 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.HttpServer
+import eu.kanade.tachiyomi.animesource.model.MPVStreamable
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
@@ -422,6 +423,15 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
 
     @AnimiruOnly
     open fun createHttpServer(): HttpServer? = throw Exception("Stub!")
+
+    /**
+     * Opens the `okhttp://` urls mpv plays: the lambda gets the url and returns its stream.
+     *
+     * @since extensions-lib 18
+     * @return the factory, or null if not supported.
+     */
+    @AnimiruOnly
+    open fun createMPVStreamFactory(): ((String) -> MPVStreamable)? = throw Exception("Stub!")
 
     /**
      * Sorts the hoster list. Override this according to the user's preference.
