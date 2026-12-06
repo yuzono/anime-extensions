@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Animenosub"
-    versionCode = 25
+    versionCode = 26
     contentWarning = ContentWarning.MIXED
     libVersion = "14"
     theme = "animestream"
@@ -18,6 +18,7 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:streamwishextractor"))
     implementation(project(":lib:vidmolyextractor"))
     implementation(project(":lib:playlistutils"))

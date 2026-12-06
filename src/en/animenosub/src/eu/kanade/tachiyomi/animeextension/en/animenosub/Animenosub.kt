@@ -2,9 +2,9 @@ package eu.kanade.tachiyomi.animeextension.en.animenosub
 
 import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.vidmolyextractor.VidMolyExtractor
-import eu.kanade.tachiyomi.animeextension.en.animenosub.extractors.MoonExtractor
 import eu.kanade.tachiyomi.animeextension.en.animenosub.extractors.VtubeExtractor
 import eu.kanade.tachiyomi.animeextension.en.animenosub.extractors.WolfstreamExtractor
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -37,7 +37,10 @@ abstract class Animenosub : AnimeStream() {
                 "fmoon",
                 "moonembed",
             ).any(url::contains) -> {
-                MoonExtractor(client, headers, baseUrl).videosFromUrl(url, prefix)
+                val moonHeaders = headers.newBuilder()
+                    .set("Referer", "$baseUrl/")
+                    .build()
+                FilemoonExtractor(client).videosFromUrl(url, prefix, moonHeaders, referer = "$baseUrl/")
             }
             url.contains("vidmoly") -> {
                 VidMolyExtractor(client, headers).videosFromUrl(url, prefix.trim())
