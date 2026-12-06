@@ -24,7 +24,7 @@ class UniversalExtractor(private val client: OkHttpClient) {
 
     @SuppressLint("SetJavaScriptEnabled")
     @Synchronized
-    fun videosFromUrl(origRequestUrl: String, origRequestHeader: Headers, name: String?): List<Video> {
+    fun videosFromUrl(origRequestUrl: String, origRequestHeader: Headers, name: String?, quality: String? = null): List<Video> {
         val httpUrl = origRequestUrl.toHttpUrlOrNull() ?: return emptyList()
         Log.d(tag, "Fetching videos from: $origRequestUrl")
         val host = httpUrl.host.removePrefix("www.").substringBefore(".").proper()
@@ -79,20 +79,20 @@ class UniversalExtractor(private val client: OkHttpClient) {
 
         val prefix = name ?: host
 
-        return when {
-            "m3u8" in resultUrl -> {
+        return when (VIDEO_REGEX.find(resultUrl)?.groupValues?.get(1)?.lowercase(Locale.ROOT)) {
+            "m3u8" -> {
                 Log.d(tag, "m3u8 URL: $resultUrl")
-                playlistUtils.extractFromHls(resultUrl, origRequestUrl, videoNameGen = { "$prefix: $it" })
+                playlistUtils.extractFromHls(resultUrl, origRequestUrl, videoNameGen = { "$prefix - $it" })
             }
-            "mpd" in resultUrl -> {
+            "mpd" -> {
                 Log.d(tag, "mpd URL: $resultUrl")
-                playlistUtils.extractFromDash(resultUrl, { it -> "$prefix: $it" }, referer = origRequestUrl)
+                playlistUtils.extractFromDash(resultUrl, { it -> "$prefix - $it" }, referer = origRequestUrl)
             }
-            "mp4" in resultUrl -> {
+            "mp4" -> {
                 Log.d(tag, "mp4 URL: $resultUrl")
                 Video(
                     videoUrl = resultUrl,
-                    videoTitle = "$prefix: MP4",
+                    videoTitle = listOfNotNull(prefix, quality).joinToString(" - "),
                     headers = Headers.headersOf("referer", origRequestUrl),
                 ).let(::listOf)
             }
