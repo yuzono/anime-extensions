@@ -47,6 +47,14 @@ class SortingFilter : AnimeFilter.Sort("Sort by", SORTING.keys.toTypedArray(), S
 
 class TagsFilter : AnimeFilter.Text("Tags (comma separated)")
 
+class AgeRatingCheckbox(name: String) : AnimeFilter.CheckBox(name)
+
+class AgeRatingGroup :
+    AnimeFilter.Group<AgeRatingCheckbox>(
+        "Age rating",
+        NewGrounds.ageRatings.map { AgeRatingCheckbox(it.value) },
+    )
+
 // ===================================================================
 val MATCH_AGAINST = mapOf(
     "Default" to "",

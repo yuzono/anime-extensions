@@ -6,12 +6,17 @@ plugins {
 
 yuzono {
     name = "Newgrounds"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.MIXED
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "all"
         baseUrl = "https://www.newgrounds.com"
+    }
+
+    deeplink {
+        host("www.newgrounds.com")
+        path("/portal/view/..*")
     }
 }
