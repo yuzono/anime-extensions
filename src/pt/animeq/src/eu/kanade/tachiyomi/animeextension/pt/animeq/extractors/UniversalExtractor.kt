@@ -90,7 +90,11 @@ class UniversalExtractor(private val client: OkHttpClient) {
             }
             "mp4" in resultUrl -> {
                 Log.d(tag, "mp4 URL: $resultUrl")
-                Video(videoUrl = resultUrl, videoTitle = "$prefix: MP4", headers = Headers.headersOf("referer", origRequestUrl)).let(::listOf)
+                Video(
+                    videoUrl = resultUrl,
+                    videoTitle = "$prefix: MP4",
+                    headers = Headers.headersOf("referer", origRequestUrl),
+                ).let(::listOf)
             }
             else -> emptyList()
         }
@@ -108,7 +112,7 @@ class UniversalExtractor(private val client: OkHttpClient) {
 
     companion object {
         const val TIMEOUT_SEC: Long = 10
-        private val VIDEO_REGEX by lazy { Regex(".*\\.(mp4|m3u8|mpd)(\\?.*)?$") }
+        private val VIDEO_REGEX by lazy { Regex(".*\\.(mp4|m3u8|mpd)(\\?.*)?$", RegexOption.IGNORE_CASE) }
         private val CHECK_SCRIPT by lazy {
             """
             setInterval(() => {
