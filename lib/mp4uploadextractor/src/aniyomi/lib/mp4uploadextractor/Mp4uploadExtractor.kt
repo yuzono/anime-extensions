@@ -4,23 +4,14 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.jsoup.Jsoup
 
 /**
  * Extractor for mp4upload.com videos.
  *
  * Since the vjs10 player (2024+) the video URL is embedded directly in the
- * page HTML as a plain `<video src="...">` tag:
- *
- * ```
- * <video src="https://a4.mp4upload.com:183/d/<token>/video.mp4" ...>
- * ```
- *
- * The player lives at `https://www.mp4upload.com/embed-<code>.html`; the
- * URL `https://www.mp4upload.com/<code>` is the download page and does not
- * contain any `<video>` tag. This extractor always builds the
- * `/embed-<code>.html` URL regardless of the input format, and falls back
- * to the legacy `player.src({src: "..."})` pattern in case a mirror still
- * serves the old player.
+ * page HTML as a plain `<video src="...">` tag. This extractor uses Jsoup
+ * to safely parse the HTML, resolve relative URLs, and decode HTML entities.
  *
  * @param client OkHttp client used to fetch the embed page.
  */
@@ -29,22 +20,16 @@ class Mp4uploadExtractor(private val client: OkHttpClient) {
     /**
      * Returns the available [Video]s for an mp4upload URL.
      *
-     * @param url Any mp4upload URL. Accepted forms:
-     *  `/<code>`, `/<code>.html`, `/embed-<code>.html`,
-     *  `/embed-<code>-<w>x<h>.html`.
-     * @param headers Headers from the calling source. Used both for the
-     *  request and for playback, so the CDN accepts the stream. Required
-     *  by the repo guidelines (never hardcode User-Agent here).
-     * @param prefix Title prefix for the returned [Video], usually the
-     *  server name shown in the source (e.g. `"Mp4Upload"`).
-     * @return A single-element list with the resolved [Video], or an empty
-     *  list if the code could not be extracted or the page could not be
-     *  parsed.
+     * @param url Any mp4upload URL.
+     * @param headers Headers from the calling source.
+     * @param prefix Title prefix for the returned [Video].
+     * @param suffix Title suffix (kept for backward compatibility with existing callers like Kuronime).
      */
     fun videosFromUrl(
         url: String,
         headers: Headers,
         prefix: String = "Mp4Upload",
+        suffix: String = "",
     ): List<Video> {
         val code = extractCode(url) ?: return emptyList()
         val embedUrl = "$BASE_URL/embed-$code.html"
@@ -62,13 +47,31 @@ class Mp4uploadExtractor(private val client: OkHttpClient) {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
                 val body = response.body?.string() ?: return emptyList()
-                val videoUrl = extractVideoUrl(body) ?: return emptyList()
+
+                val document = Jsoup.parse(body, embedUrl)
+                val videoUrl = extractVideoUrl(body, document) ?: return emptyList()
+
+                val resolution = document.selectFirst("video")?.attr("height")?.toIntOrNull()
+
+                val videoTitle = buildString {
+                    append(prefix)
+                    if (prefix != "Mp4Upload") append(" - Mp4Upload")
+                    if (suffix.isNotBlank()) {
+                        if (prefix == "Mp4Upload") {
+                            append(" - ")
+                        } else {
+                            append(" ")
+                        }
+                        append(suffix)
+                    }
+                }
 
                 listOf(
                     Video(
                         videoUrl = videoUrl,
-                        videoTitle = "$prefix - Mp4Upload",
+                        videoTitle = videoTitle,
                         headers = requestHeaders,
+                        resolution = resolution,
                     ),
                 )
             }
@@ -79,9 +82,11 @@ class Mp4uploadExtractor(private val client: OkHttpClient) {
 
     private fun extractCode(url: String): String? = CODE_REGEX.find(url.trimEnd('/'))?.groupValues?.getOrNull(1)
 
-    private fun extractVideoUrl(body: String): String? {
-        VIDEO_TAG_REGEX.find(body)?.groupValues?.getOrNull(1)
-            ?.takeIf { it.isNotBlank() }?.let { return it }
+    private fun extractVideoUrl(body: String, document: org.jsoup.nodes.Document): String? {
+        document.selectFirst("video[src]")?.let { videoTag ->
+            val src = videoTag.absUrl("src")
+            if (src.isNotBlank() && src.startsWith("http")) return src
+        }
 
         OLD_PLAYER_REGEX.find(body)?.groupValues?.getOrNull(1)
             ?.takeIf { it.isNotBlank() }?.let { return it }
@@ -94,9 +99,6 @@ class Mp4uploadExtractor(private val client: OkHttpClient) {
 
         private val CODE_REGEX =
             Regex("""/(?:embed-)?([a-z0-9]{8,})(?:-\d+x\d+)?(?:\.html)?(?:[/?].*)?$""")
-
-        private val VIDEO_TAG_REGEX =
-            Regex("""<video\b[^>]*?\bsrc\s*=\s*"([^"]+)"""")
 
         private val OLD_PLAYER_REGEX =
             Regex("""player\.src\(\s*\{\s*src:\s*"([^"]+)""")
