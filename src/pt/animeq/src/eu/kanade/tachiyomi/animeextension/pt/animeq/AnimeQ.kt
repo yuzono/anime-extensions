@@ -304,7 +304,7 @@ abstract class AnimeQ : DooPlay() {
         val url = getPlayerUrl(player)
         if (url.isEmpty() || !url.startsWith("http")) return emptyList()
 
-        if ("blogger.com" in url) {
+        if (!allowWebView && "blogger.com" in url) {
             val normalizedUrl = url.replace("draft.blogger.com", "www.blogger.com")
             val bloggerVideos = bloggerExtractor.videosFromUrl(normalizedUrl, headers).map { video ->
                 val metrics = extractBloggerMetrics(video.videoUrl)
