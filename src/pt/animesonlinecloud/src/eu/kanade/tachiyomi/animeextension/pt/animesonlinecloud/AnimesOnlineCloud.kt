@@ -235,9 +235,11 @@ abstract class AnimesOnlineCloud : DooPlay() {
     override fun videoListParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val players = document.select("div.animeq-player__source[data-animeq-source]")
-        return players.parallelCatchingFlatMapBlocking { player ->
-            getDirectPlayerVideos(player)
-        }
+        // WebView embeds only as a fallback
+        val videos = players.parallelCatchingFlatMapBlocking { getDirectPlayerVideos(it, allowWebView = false) }
+        if (videos.isNotEmpty()) return videos
+
+        return players.parallelCatchingFlatMapBlocking { getDirectPlayerVideos(it, allowWebView = true) }
     }
 
     private val extractorClient by lazy {
@@ -297,7 +299,7 @@ abstract class AnimesOnlineCloud : DooPlay() {
         return formatBitrateAndSize(bytes, dur, exactDuration = httpUrl.queryParameter("dur") != null)
     }
 
-    private suspend fun getDirectPlayerVideos(player: Element): List<Video> {
+    private suspend fun getDirectPlayerVideos(player: Element, allowWebView: Boolean): List<Video> {
         val label = getPlayerLabel(player)
         val url = getPlayerUrl(player)
         if (url.isEmpty() || !url.startsWith("http")) return emptyList()
@@ -347,6 +349,7 @@ abstract class AnimesOnlineCloud : DooPlay() {
             return listOf(Video(videoTitle = title, videoUrl = url, headers = videoHeaders))
         }
 
+        if (!allowWebView) return emptyList()
         return universalExtractor.videosFromUrl(url, headers, label.displayName)
     }
 
