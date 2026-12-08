@@ -104,4 +104,4 @@ class Mp4uploadExtractor(private val client: OkHttpClient) {
         private val MP4_URL_REGEX =
             Regex("""https?://[^"'\s\\]+\.mp4[^"'\s\\]*""")
     }
-                  }
+}
