@@ -39,13 +39,14 @@ abstract class AnimeQ : DooPlay() {
     override fun latestUpdatesNextPageSelector() = "div.pagination > a.arrow_pag > i.fa-caret-right, div.resppages > a > span.fa-chevron-right"
 
     override fun latestUpdatesFromElement(element: Element): SAnime = SAnime.create().apply {
-        val img = element.selectFirst("div.poster > img, img")!!
+        val img = element.selectFirst("div.poster > img, img")
         val rawUrl = element.selectFirst("div.data h3 a[href], div.poster a[href], a[href]")!!.attr("href")
         setUrlWithoutDomain(rawUrl)
         title = element.selectFirst("div.data span.serie")?.text()
             ?.takeIf { it.isNotEmpty() }
-            ?: img.attr("alt").replace(REGEX_EPISODE_TITLE_SUFFIX, "").trim()
-        thumbnail_url = img.getImageUrl()
+            ?: img?.attr("alt")?.replace(REGEX_EPISODE_TITLE_SUFFIX, "")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: error("Anime title not found")
+        thumbnail_url = img?.getImageUrl()
     }
 
     override fun latestUpdatesParse(response: Response): AnimesPage {
@@ -65,14 +66,11 @@ abstract class AnimeQ : DooPlay() {
         val activeUriFilters = filterList.filterIsInstance<UriPartFilter>().filter { it.state != 0 }
 
         val url = baseUrl.toHttpUrl().newBuilder().apply {
-            if (query.isBlank()) {
-                if (activeUriFilters.isNotEmpty()) {
-                    activeUriFilters.forEach { filter ->
-                        addEncodedPathSegments(filter.toUriPart())
-                    }
-                } else {
-                    addPathSegment("anime")
-                }
+            val uriFilter = activeUriFilters.firstOrNull()
+            if (uriFilter != null) {
+                addEncodedPathSegments(uriFilter.toUriPart())
+            } else if (query.isBlank()) {
+                addPathSegment("anime")
             }
 
             if (page > 1) {
@@ -143,7 +141,7 @@ abstract class AnimeQ : DooPlay() {
                 animeHttpUrl.host == baseHttpUrl.host &&
                 animeHttpUrl.toString() != document.location()
             ) {
-                return client.newCall(GET(animeHttpUrl.toString(), headers)).execute().useAsJsoup()
+                return client.newCall(GET(animeHttpUrl, headers)).execute().useAsJsoup()
             }
         }
         return super.getRealAnimeDoc(document)
