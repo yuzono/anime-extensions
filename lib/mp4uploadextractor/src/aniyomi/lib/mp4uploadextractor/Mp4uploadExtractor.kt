@@ -8,23 +8,9 @@ import org.jsoup.Jsoup
 
 /**
  * Extractor for mp4upload.com videos.
- *
- * Since the vjs10 player (2024+) the video URL is embedded directly in the
- * page HTML as a plain `<video src="...">` tag. This extractor uses Jsoup
- * to safely parse the HTML, resolve relative URLs, and decode HTML entities.
- *
- * @param client OkHttp client used to fetch the embed page.
  */
 class Mp4uploadExtractor(private val client: OkHttpClient) {
 
-    /**
-     * Returns the available [Video]s for an mp4upload URL.
-     *
-     * @param url Any mp4upload URL.
-     * @param headers Headers from the calling source.
-     * @param prefix Title prefix for the returned [Video].
-     * @param suffix Title suffix (kept for backward compatibility with existing callers like Kuronime).
-     */
     fun videosFromUrl(
         url: String,
         headers: Headers,
@@ -50,20 +36,12 @@ class Mp4uploadExtractor(private val client: OkHttpClient) {
 
                 val document = Jsoup.parse(body, embedUrl)
                 val videoUrl = extractVideoUrl(body, document) ?: return emptyList()
-
                 val resolution = document.selectFirst("video")?.attr("height")?.toIntOrNull()
 
                 val videoTitle = buildString {
                     append(prefix)
                     if (prefix != "Mp4Upload") append(" - Mp4Upload")
-                    if (suffix.isNotBlank()) {
-                        if (prefix == "Mp4Upload") {
-                            append(" - ")
-                        } else {
-                            append(" ")
-                        }
-                        append(suffix)
-                    }
+                    if (suffix.isNotBlank()) append(suffix)
                 }
 
                 listOf(
@@ -80,7 +58,8 @@ class Mp4uploadExtractor(private val client: OkHttpClient) {
         }
     }
 
-    private fun extractCode(url: String): String? = CODE_REGEX.find(url.trimEnd('/'))?.groupValues?.getOrNull(1)
+    private fun extractCode(url: String): String? =
+        CODE_REGEX.find(url.trimEnd('/'))?.groupValues?.getOrNull(1)
 
     private fun extractVideoUrl(body: String, document: org.jsoup.nodes.Document): String? {
         document.selectFirst("video[src]")?.let { videoTag ->
