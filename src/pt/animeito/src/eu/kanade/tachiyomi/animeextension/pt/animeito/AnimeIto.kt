@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.HttpException
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.utils.useAsJsoup
@@ -31,9 +32,9 @@ abstract class AnimeIto : AnimeStream() {
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = try {
         super.getSearchAnime(page, query, filters)
-    } catch (e: Exception) {
+    } catch (e: HttpException) {
         // The site answers 404 when a search/filter combination has no results.
-        if (e.message?.contains("404") == true) AnimesPage(emptyList(), false) else throw e
+        if (e.code == 404) AnimesPage(emptyList(), false) else throw e
     }
 
     override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
@@ -68,7 +69,13 @@ abstract class AnimeIto : AnimeStream() {
     override fun searchAnimeNextPageSelector() = "nav.catalog-pagination a.next, nav.catalog-pagination li:has(.current) + li a, div.pagination a.next, div.hpage > a.r"
 
     // ============================== Details ===============================
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    override fun animeDetailsParse(document: Document): SAnime = if (document.selectFirst("dl.clean-anime-facts") == null && document.selectFirst("div.info-content > div.spe") != null) {
+        super.animeDetailsParse(document)
+    } else {
+        parseNewLayoutDetails(document)
+    }
+
+    private fun parseNewLayoutDetails(document: Document): SAnime = SAnime.create().apply {
         setUrlWithoutDomain(document.location())
         title = document.selectFirst(animeTitleSelector)!!.text()
         thumbnail_url = document.selectFirst("div.clean-anime-poster img, div.thumb > img")?.getImageUrl()
@@ -96,6 +103,8 @@ abstract class AnimeIto : AnimeStream() {
     private fun parseStatusText(text: String): Int = when (text.lowercase()) {
         "em lançamento", "lançamento", "em andamento", "ongoing" -> SAnime.ONGOING
         "completo", "completed", "finalizado" -> SAnime.COMPLETED
+        "hiato", "hiatus" -> SAnime.ON_HIATUS
+        "incompleto", "incomplete" -> SAnime.CANCELLED
         else -> SAnime.UNKNOWN
     }
 
