@@ -155,7 +155,8 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
         return null
     }
 
-    private fun extractHlsUrl(script: String): String? = HLS_FILE_REGEX.find(script)
+    private fun extractHlsUrl(script: String): String? = HLS_FILE_REGEX.findAll(script)
+        .firstOrNull { it.groupValues[2] != BOT_DETECTED_LABEL }
         ?.groupValues
         ?.get(1)
         ?.let(::normalizeStreamUrl)
@@ -246,6 +247,9 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
                 continue
             }
             val label = item.label?.takeIf { it.isNotBlank() } ?: "Video"
+            if (label == BOT_DETECTED_LABEL) {
+                continue
+            }
             val type = item.type.orEmpty()
 
             when {
@@ -399,7 +403,7 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
         private val KEY_SEP_REGEX = Regex("""\],\s*"""")
         private val STRINGS_REGEX = Regex("\"([^\"]*?)\"")
         private val SOURCE_ENTRY_REGEX = Regex(""""file":"([^"]+)","label":"([^"]+)"""")
-        private val HLS_FILE_REGEX = Regex(""""file":"((?:https?:)?//[^"]+\.m3u8[^"]*)"""")
+        private val HLS_FILE_REGEX = Regex(""""file":"((?:https?:)?//[^"]+\.m3u8[^"]*)"(?:,"label":"([^"]*)")?""")
 
         private val PLAYER_SCRIPT by lazy {
             """
