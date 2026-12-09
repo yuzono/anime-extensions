@@ -35,7 +35,14 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
         val qualityPrefix = if (serverName.isEmpty()) "Animei.to" else "Animei.to $serverName"
         // AniDrive rejects token embeds that are not requested with the episode page as Referer.
         val playerHeaders = headers.newBuilder().set("Referer", episodeUrl).build()
-        val playerDoc = client.get(url, playerHeaders).useAsJsoup()
+        // It also answers 403 unless the request looks like an iframe navigation (Accept + Sec-Fetch-Dest/Mode).
+        val requestHeaders = playerHeaders.newBuilder()
+            .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+            .set("Sec-Fetch-Dest", "iframe")
+            .set("Sec-Fetch-Mode", "navigate")
+            .set("Sec-Fetch-Site", "cross-site")
+            .build()
+        val playerDoc = client.get(url, requestHeaders).useAsJsoup()
 
         // AniDrive embeds multiple TextDecoder scripts (service-worker first, player config later).
         // Decode each until playable sources are found instead of stopping at the first match.
@@ -109,7 +116,7 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
             .flatMap { match ->
                 val videoUrl = normalizeStreamUrl(match.groupValues[1])
                 val quality = match.groupValues[2]
-                if (!isPlayableUrl(videoUrl)) {
+                if (quality == BOT_DETECTED_LABEL || !isPlayableUrl(videoUrl)) {
                     return@flatMap emptySequence()
                 }
                 Log.d(tag, "Found video: $quality - ${videoUrl.take(80)}...")
@@ -386,6 +393,7 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
     companion object {
         private val WEB_VIEW_LOCK = Any()
         private const val TIMEOUT_SEC: Long = 15
+        private const val BOT_DETECTED_LABEL = "Bot Detected"
         private const val SOURCES_MARKER = "\"sources\":["
         private val ARRAY_SEP_REGEX = Regex("""\],\s*\[""")
         private val KEY_SEP_REGEX = Regex("""\],\s*"""")
