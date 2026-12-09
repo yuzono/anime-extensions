@@ -293,7 +293,7 @@ abstract class Gotaku :
         if (query.isNotBlank()) params += "q" to query
         filters.forEach { f ->
             when (f) {
-                is Filters.SortFilter -> params += "sort" to f.getValue()
+                is Filters.SortFilter -> f.getValue()?.let { params += "sort" to it }
                 is Filters.SelectFilter -> f.getValue()?.let { params += f.param to it }
                 is Filters.TrackFilter -> f.getValue()?.let { params += "track" to it }
                 is Filters.TriStateGroup -> {
