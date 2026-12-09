@@ -120,6 +120,7 @@ object Filters {
 
         companion object {
             private val SORT_ENTRIES = arrayOf(
+                "Relevance",
                 "Recently updated",
                 "Trending",
                 "Highest rated",
@@ -129,6 +130,7 @@ object Filters {
                 "Name A–Z",
             )
             private val SORT_VALUES = arrayOf(
+                null,
                 "latest",
                 "trending_week",
                 "score",
