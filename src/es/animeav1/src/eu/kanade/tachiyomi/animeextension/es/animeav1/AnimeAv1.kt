@@ -248,7 +248,14 @@ abstract class AnimeAv1 :
             "yourupload" -> yourUploadExtractor.videoFromUrl(url, headers = headers, prefix = "$prefix ")
             "player.zilla" -> {
                 val m3u = url.replace("play/", "m3u8/")
-                listOf(Video(videoUrl = m3u, videoTitle = "$prefix HLS"))
+                // Its parts are only served to requests that look like the site's own player
+                val playerHeaders = headers.newBuilder()
+                    .set("Referer", "https://${url.toHttpUrl().host}/")
+                    .set("Sec-Fetch-Site", "same-origin")
+                    .set("Sec-Fetch-Mode", "cors")
+                    .set("Sec-Fetch-Dest", "empty")
+                    .build()
+                listOf(Video(videoUrl = m3u, videoTitle = "$prefix HLS", headers = playerHeaders))
             }
             else -> universalExtractor.videosFromUrl(url, headers, prefix = "$prefix ")
         }
