@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "VVVVID"
-    versionCode = 2
+    versionCode = 3
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "it"
