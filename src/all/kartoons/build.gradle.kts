@@ -6,18 +6,13 @@ plugins {
 
 yuzono {
     name = "Kartoons"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "all"
-        baseUrl {
-            mirrors(
-                "https://kartoons.to",
-                "https://kartoons.me",
-            )
-        }
+        baseUrl = "https://kartoons.to"
     }
 
     deeplink {
