@@ -8,7 +8,7 @@ yuzono {
     name = "PelisPlusPh"
     versionCode = 84
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "pelisplus"
 
     source {

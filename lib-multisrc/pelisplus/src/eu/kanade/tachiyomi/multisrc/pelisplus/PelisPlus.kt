@@ -20,25 +20,100 @@ import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.youruploadextractor.YourUploadExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonString
 import keiyoushi.utils.useAsJsoup
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.Serializable
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import uy.kohesive.injekt.injectLazy
 
 abstract class PelisPlus :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = false
 
-    protected val json: Json by injectLazy()
-
     val preferences by getPreferencesLazy()
+
+    // ============================== Popular ===============================
+    protected abstract fun popularAnimeUrl(page: Int): String
+
+    protected abstract fun popularAnimeSelector(): String
+
+    protected abstract fun popularAnimeFromElement(element: Element): SAnime
+
+    protected abstract fun popularAnimeNextPageSelector(): String
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get(popularAnimeUrl(page)).useAsJsoup().toAnimesPage()
+
+    private fun Document.toAnimesPage() = AnimesPage(
+        select(popularAnimeSelector()).map(::popularAnimeFromElement),
+        selectFirst(popularAnimeNextPageSelector()) != null,
+    )
+
+    // =============================== Search ===============================
+    protected abstract fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.get(searchAnimeUrl(page, query, filters)).useAsJsoup().toAnimesPage()
+
+    // ============================== Details ===============================
+    protected abstract fun animeDetailsParse(document: Document): SAnime
+
+    /** [pageUrl] is the anime page after redirects. */
+    protected abstract fun parseEpisodeList(document: Document, pageUrl: String): List<SEpisode>
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+
+        val response = client.get(getAnimeUrl(anime))
+        val pageUrl = response.request.url.toString()
+        val document = response.useAsJsoup()
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) parseEpisodeList(document, pageUrl) else episodes,
+        )
+    }
+
+    // ============================== Hosters ===============================
+
+    /**
+     * A hoster for one server embed. [prefix] (usually the language) and [serverName] are passed
+     * to [serverVideoResolver] when the hoster is loaded.
+     */
+    protected fun serverHoster(url: String, prefix: String = "", serverName: String = ""): Hoster {
+        val name = listOf(prefix, serverName).filter(String::isNotBlank).joinToString(" ")
+            .ifEmpty { url.toHttpUrlOrNull()?.host ?: url }
+        return Hoster(
+            hosterUrl = url,
+            hosterName = name,
+            internalData = HosterData(prefix, serverName).toJsonString(),
+        )
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val data = hoster.internalData.parseAs<HosterData>()
+        return serverVideoResolver(hoster.hosterUrl, data.prefix, data.serverName)
+    }
+
+    @Serializable
+    private class HosterData(val prefix: String, val serverName: String)
 
     /*--------------------------------Video extractors------------------------------------*/
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
@@ -59,11 +134,8 @@ abstract class PelisPlus :
     private val vidGuardExtractor by lazy { VidGuardExtractor(client) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
-    /**
-     * Don't run this in parallel since [UniversalExtractor] uses Webview doesn't support multi-thread.
-     */
-    suspend fun serverVideoResolver(url: String, prefix: String = "", serverName: String? = ""): List<Video> {
-        val source = serverName?.ifEmpty { url } ?: url
+    protected suspend fun serverVideoResolver(url: String, prefix: String = "", serverName: String = ""): List<Video> {
+        val source = serverName.ifEmpty { url }
         val matched = conventions.firstOrNull { (_, names) -> names.any { it.lowercase() in source.lowercase() } }?.first
         return when (matched) {
             "voe" -> voeExtractor.videosFromUrl(url, "$prefix ")
@@ -73,15 +145,12 @@ abstract class PelisPlus :
             "filemoon" -> filemoonExtractor.videosFromUrl(url, prefix = "$prefix Filemoon:")
 
             "amazon" -> {
-                val body = client.newCall(GET(url)).awaitSuccess().useAsJsoup()
+                val body = client.get(url).useAsJsoup()
                 val shareId = body.selectFirst("script:containsData(var shareId)")?.data()
                     ?.substringAfter("shareId = \"")?.substringBefore("\"")?.takeIf { it.isNotBlank() } ?: return emptyList()
-                val amazonApiJson = client.newCall(GET("https://www.amazon.com/drive/v1/shares/$shareId?resourceVersion=V2&ContentType=JSON&asset=ALL"))
-                    .awaitSuccess().useAsJsoup()
+                val amazonApiJson = client.get("https://www.amazon.com/drive/v1/shares/$shareId?resourceVersion=V2&ContentType=JSON&asset=ALL").useAsJsoup()
                 val epId = amazonApiJson.toString().substringAfter("\"id\":\"").substringBefore("\"")
-                val amazonApi =
-                    client.newCall(GET("https://www.amazon.com/drive/v1/nodes/$epId/children?resourceVersion=V2&ContentType=JSON&limit=200&sort=%5B%22kind+DESC%22%2C+%22modifiedDate+DESC%22%5D&asset=ALL&tempLink=true&shareId=$shareId"))
-                        .awaitSuccess().useAsJsoup()
+                val amazonApi = client.get("https://www.amazon.com/drive/v1/nodes/$epId/children?resourceVersion=V2&ContentType=JSON&limit=200&sort=%5B%22kind+DESC%22%2C+%22modifiedDate+DESC%22%5D&asset=ALL&tempLink=true&shareId=$shareId").useAsJsoup()
                 val videoUrl = amazonApi.toString().substringAfter("\"FOLDER\":").substringAfter("tempLink\":\"").substringBefore("\"")
                 listOf(Video(videoUrl = videoUrl, videoTitle = "$prefix Amazon"))
             }
@@ -135,6 +204,11 @@ abstract class PelisPlus :
         "vidhide" to listOf("ahvsh", "streamhide", "guccihide", "streamvid", "vidhide", "kinoger", "smoothpre", "dhtpre", "peytonepre", "earnvids", "ryderjet"),
         "vidguard" to listOf("vembed", "guard", "listeamed", "bembed", "vgfplay"),
     )
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        return sortedByDescending { it.hosterName.contains(server, true) }
+    }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
@@ -200,19 +274,4 @@ abstract class PelisPlus :
     }
 
     private fun Array<String>.any(url: String): Boolean = this.any { url.contains(it, ignoreCase = true) }
-
-    override fun latestUpdatesNextPageSelector() = throw UnsupportedOperationException()
-    override fun latestUpdatesFromElement(element: Element) = throw UnsupportedOperationException()
-    override fun latestUpdatesRequest(page: Int) = throw UnsupportedOperationException()
-    override fun latestUpdatesSelector() = throw UnsupportedOperationException()
-
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
-    override fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
-    override fun searchAnimeSelector() = popularAnimeSelector()
-
-    override fun episodeListSelector() = throw UnsupportedOperationException()
-    override fun episodeFromElement(element: Element) = throw UnsupportedOperationException()
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
 }

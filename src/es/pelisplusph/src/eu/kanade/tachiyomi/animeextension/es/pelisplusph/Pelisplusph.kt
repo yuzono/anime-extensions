@@ -4,17 +4,15 @@ import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.pelisplus.Filters
 import eu.kanade.tachiyomi.multisrc.pelisplus.PelisPlus
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.catchingFlatMapBlocking
-import okhttp3.Request
-import okhttp3.Response
+import keiyoushi.network.get
+import keiyoushi.utils.useAsJsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -31,7 +29,7 @@ abstract class Pelisplusph : PelisPlus() {
 
     override fun popularAnimeNextPageSelector(): String = "body"
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/peliculas?page=$page")
+    override fun popularAnimeUrl(page: Int): String = "$baseUrl/peliculas?page=$page"
 
     override fun popularAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
@@ -64,18 +62,17 @@ abstract class Pelisplusph : PelisPlus() {
         return anime
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    override fun parseEpisodeList(document: Document, pageUrl: String): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
-        val jsoup = response.asJsoup()
-        if (response.request.url.toString().contains("/pelicula/")) {
+        if (pageUrl.contains("/pelicula/")) {
             val episode = SEpisode.create().apply {
                 episode_number = 1F
                 name = "PELÍCULA"
-                setUrlWithoutDomain(response.request.url.toString())
+                setUrlWithoutDomain(pageUrl)
             }
             episodes.add(episode)
         } else {
-            jsoup.select(".tab-content a").mapIndexed { idx, ep ->
+            document.select(".tab-content a").mapIndexed { idx, ep ->
                 val episode = SEpisode.create().apply {
                     episode_number = (idx + 1).toFloat()
                     name = ep.ownText()
@@ -87,35 +84,39 @@ abstract class Pelisplusph : PelisPlus() {
         return episodes.reversed()
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
         return when {
-            query.isNotBlank() -> GET("$baseUrl/search?s=$query&page=$page", headers)
-            genreFilter.state != 0 -> GET("$baseUrl/${genreFilter.toUriPart()}?page=$page")
+            query.isNotBlank() -> "$baseUrl/search?s=$query&page=$page"
+            genreFilter.state != 0 -> "$baseUrl/${genreFilter.toUriPart()}?page=$page"
             else -> throw IllegalStateException("Invalid query or filters")
         }
     }
 
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        return document.select(".TbVideoNv").flatMap { serverItem ->
-            serverItem.select(".TbVideoNv li")
-                .catchingFlatMapBlocking { videoItem ->
-                    val langItem = videoItem.attr("data-name")
-                    val lang = if (langItem.contains("Subtitulado")) {
-                        "[SUB]"
-                    } else if (langItem.contains("Latino")) {
-                        "[LAT]"
-                    } else {
-                        "[CAST]"
-                    }
-
-                    val url = videoItem.attr("data-url")
-                    val name = videoItem.text()
-                    serverVideoResolver(url, lang, name)
-                }
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(getEpisodeUrl(episode)).useAsJsoup()
+        return document.select(".TbVideoNv li").mapNotNull { videoItem ->
+            val url = videoItem.attr("data-url").ifEmpty { return@mapNotNull null }
+            val langItem = videoItem.attr("data-name")
+            val lang = if (langItem.contains("Subtitulado")) {
+                "[SUB]"
+            } else if (langItem.contains("Latino")) {
+                "[LAT]"
+            } else {
+                "[CAST]"
+            }
+            serverHoster(url, lang, videoItem.text())
         }
+    }
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        val lang = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
+        return sortedWith(
+            compareByDescending<Hoster> { it.hosterName.contains(lang) }
+                .thenByDescending { it.hosterName.contains(server, true) },
+        )
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
