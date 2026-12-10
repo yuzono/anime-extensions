@@ -13,8 +13,8 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -32,21 +32,13 @@ abstract class FmFtp : AniSource() {
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
 
-    // ============================== Popular ===============================
-
     override suspend fun getPopularAnime(page: Int): AnimesPage = fetchListing("movies", "", page)
-
-    // =============================== Search ===============================
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (query.isNotBlank()) return searchByQuery(query)
 
-        val movieLibrary = filters.firstInstanceOrNull<Filters.MovieLibraryFilter>()?.selected.orEmpty()
-        val tvLibrary = filters.firstInstanceOrNull<Filters.TvLibraryFilter>()?.selected.orEmpty()
-        return when {
-            tvLibrary.isNotEmpty() -> fetchListing("tv-shows", tvLibrary, page)
-            else -> fetchListing("movies", movieLibrary, page)
-        }
+        val library = filters.firstInstanceOrNull<Filters.LibraryFilter>()?.selected
+        return fetchListing(library?.contentType ?: "movies", library?.id.orEmpty(), page)
     }
 
     private suspend fun fetchListing(contentType: String, libraryId: String, page: Int): AnimesPage {
@@ -63,13 +55,20 @@ abstract class FmFtp : AniSource() {
     private suspend fun searchByQuery(query: String): AnimesPage {
         // Apostrophes and quotes break the site's search API server side
         val sanitizedQuery = query.replace("'", "").replace("\"", "")
+        if (sanitizedQuery.isBlank()) return AnimesPage(emptyList(), false)
+
         val url = "$apiUrl/search".toHttpUrl().newBuilder()
             .addQueryParameter("search", sanitizedQuery)
             .build()
 
-        // The API answers {"success":false} instead of a list when the search fails
+        // The API answers with an error object instead of a list when the search fails
         val result = client.get(url, headers, ensureSuccess = false).parseAs<JsonElement>()
-        if (result !is JsonArray) return AnimesPage(emptyList(), false)
+        if (result is JsonObject) {
+            val error = result.parseAs<FmFtpError>()
+            // The query is used as a pattern, so characters such as ( or [ make the database reject it
+            if (error.name == DATABASE_ERROR) return AnimesPage(emptyList(), false)
+            throw IOException(error.message ?: "Search failed")
+        }
 
         val lowerQuery = sanitizedQuery.lowercase()
         val animes = result.parseAs<List<FmFtpContent>>()
@@ -85,8 +84,6 @@ abstract class FmFtp : AniSource() {
         return 2.0 * bigrams1.intersect(bigrams2).size / (bigrams1.size + bigrams2.size)
     }
 
-    // =========================== Anime Details ============================
-
     // Everything but the episodes comes with the listing
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
@@ -97,8 +94,6 @@ abstract class FmFtp : AniSource() {
         anime = anime,
         episodes = if (fetchEpisodes) fetchEpisodes(anime) else episodes,
     )
-
-    // ============================== Episodes ==============================
 
     private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
         val animeUrl = watchUrl(anime.url)
@@ -135,8 +130,6 @@ abstract class FmFtp : AniSource() {
             .toString()
     }
 
-    // ============================ Video Links =============================
-
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val episodeUrl = watchUrl(episode.url)
         val streamUrl = "$apiUrl/stream/video/stream".toHttpUrl().newBuilder()
@@ -153,13 +146,13 @@ abstract class FmFtp : AniSource() {
         ).toHosterList()
     }
 
-    // ============================== Filters ===============================
-
     override fun getFilterList() = Filters.getFilterList()
-
-    // ============================== Utilities =============================
 
     private fun watchUrl(path: String): HttpUrl = "$baseUrl$path".toHttpUrl()
 
     private fun HttpUrl.queryParameterOrThrow(name: String): String = queryParameter(name) ?: throw IOException("Missing '$name' in $this")
+
+    companion object {
+        private const val DATABASE_ERROR = "SequelizeDatabaseError"
+    }
 }

@@ -16,6 +16,12 @@ class FmFtpResponse(
 }
 
 @Serializable
+class FmFtpError(
+    val name: String? = null,
+    val message: String? = null,
+)
+
+@Serializable
 class FmFtpContent(
     val id: Int,
     val title: String,
@@ -32,7 +38,8 @@ class FmFtpContent(
         thumbnail_url = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
         genre = this@FmFtpContent.genre
         description = overview
-        status = if (type == TYPE_MOVIE) SAnime.COMPLETED else SAnime.ONGOING
+        // The API has no airing status for TV shows
+        status = if (type == TYPE_MOVIE) SAnime.COMPLETED else SAnime.UNKNOWN
         initialized = true
     }
 
