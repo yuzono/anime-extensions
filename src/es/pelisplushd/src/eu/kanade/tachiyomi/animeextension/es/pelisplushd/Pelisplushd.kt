@@ -172,7 +172,7 @@ abstract class Pelisplushd : PelisPlus() {
     )
 
     @Serializable
-    class DecryptRequestDto(val links: List<String>)
+    private class DecryptRequestDto(private val links: List<String>)
 
     @Serializable
     class Embed69Dto(val links: List<Embed69Links>)

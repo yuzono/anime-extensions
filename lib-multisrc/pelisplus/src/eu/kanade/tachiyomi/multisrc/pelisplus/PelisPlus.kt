@@ -47,7 +47,6 @@ abstract class PelisPlus :
 
     val preferences by getPreferencesLazy()
 
-    // ============================== Popular ===============================
     protected abstract fun popularAnimeUrl(page: Int): String
 
     protected abstract fun popularAnimeSelector(): String
@@ -63,12 +62,10 @@ abstract class PelisPlus :
         selectFirst(popularAnimeNextPageSelector()) != null,
     )
 
-    // =============================== Search ===============================
     protected abstract fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.get(searchAnimeUrl(page, query, filters)).useAsJsoup().toAnimesPage()
 
-    // ============================== Details ===============================
     protected abstract fun animeDetailsParse(document: Document): SAnime
 
     /** [pageUrl] is the anime page after redirects. */
@@ -91,8 +88,6 @@ abstract class PelisPlus :
             episodes = if (fetchEpisodes) parseEpisodeList(document, pageUrl) else episodes,
         )
     }
-
-    // ============================== Hosters ===============================
 
     /**
      * A hoster for one server embed. [prefix] (usually the language) and [serverName] are passed
