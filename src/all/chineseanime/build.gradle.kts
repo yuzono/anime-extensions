@@ -6,14 +6,14 @@ plugins {
 
 yuzono {
     name = "ChineseAnime"
-    versionCode = 29
+    versionCode = 30
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
     theme = "animestream"
 
     source {
         lang = "all"
-        baseUrl = "https://www.chineseanime.in"
+        baseUrl = "https://chineseanime.in"
     }
 }
 
