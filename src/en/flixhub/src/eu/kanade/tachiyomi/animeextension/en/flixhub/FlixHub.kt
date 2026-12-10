@@ -34,17 +34,11 @@ abstract class FlixHub : AniSource() {
             .build()
     }
 
-    // ============================== Popular ===============================
-
     // All Movies is the popular list
     override suspend fun getPopularAnime(page: Int): AnimesPage = parseListPage(client.get("$baseUrl/movies?page=$page", headers))
 
-    // ============================== Latest ================================
-
     // Latest Series is the latest updates
     override suspend fun getLatestUpdates(page: Int): AnimesPage = parseListPage(client.get("$baseUrl/tv-series?sort=latest&page=$page", headers))
-
-    // =============================== Search ===============================
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (query.isNotBlank()) {
@@ -111,8 +105,6 @@ abstract class FlixHub : AniSource() {
         return AnimesPage(animes, hasNextPage)
     }
 
-    // =========================== Anime Details ============================
-
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
         episodes: List<SEpisode>,
@@ -126,7 +118,8 @@ abstract class FlixHub : AniSource() {
     private suspend fun fetchDetails(anime: SAnime): SAnime {
         val document = client.get(baseUrl + anime.url, headers).asJsoup()
 
-        return anime.apply {
+        return SAnime.create().apply {
+            url = anime.url
             title = document.selectFirst("h1.movie-title, h1.player-movie-details-title")?.text()?.takeIf { it.isNotEmpty() } ?: anime.title
             thumbnail_url = document.selectFirst("div.player-movie-details-poster img")?.absUrl("src")?.takeIf { it.isNotEmpty() }
                 ?: document.selectFirst("meta[property=og:image]")?.attr("content")?.takeIf { it.isNotEmpty() }
@@ -135,14 +128,13 @@ abstract class FlixHub : AniSource() {
                 ?: document.selectFirst(".player-movie-description")?.text()
             genre = document.select("a.player-movie-badge--link").joinToString { it.text() }.takeIf { it.isNotEmpty() }
             author = document.selectFirst("span.player-movie-crew-name")?.text()
-            status = SAnime.COMPLETED
+            // The page shows no release status, so only movies are known to be finished
+            status = if (anime.url.contains(MOVIE_PATH)) SAnime.COMPLETED else SAnime.UNKNOWN
         }
     }
 
-    // ============================== Episodes ==============================
-
     private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
-        if (anime.url.contains("/watch/movie/")) {
+        if (anime.url.contains(MOVIE_PATH)) {
             return listOf(
                 SEpisode.create().apply {
                     url = anime.url
@@ -154,8 +146,21 @@ abstract class FlixHub : AniSource() {
 
         val document = client.get(baseUrl + anime.url, headers).asJsoup()
 
-        val elements = document.select("article.player-sidebar-card")
-        if (elements.isEmpty()) {
+        val entries = document.select("article.player-sidebar-card").mapNotNull { element ->
+            val href = element.selectFirst("a.player-sidebar-card-link")?.absUrl("href")
+                ?.takeIf { it.isNotEmpty() }
+                ?: return@mapNotNull null
+            val seasonLabel = element.attr("data-season-number").ifBlank { "1" }
+            val title = element.selectFirst(".player-sidebar-card-title")?.text()?.takeIf { it.isNotEmpty() }
+            SidebarEpisode(
+                url = href,
+                seasonLabel = seasonLabel,
+                season = seasonLabel.toIntOrNull() ?: 1,
+                title = title,
+                number = title?.let { EPISODE_NUMBER_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() },
+            )
+        }
+        if (entries.isEmpty()) {
             // Fallback to single episode if no episodes found in sidebar
             return listOf(
                 SEpisode.create().apply {
@@ -166,23 +171,26 @@ abstract class FlixHub : AniSource() {
             )
         }
 
-        return elements.mapIndexedNotNull { index, element ->
-            val href = element.selectFirst("a.player-sidebar-card-link")?.absUrl("href")
-                ?.takeIf { it.isNotEmpty() }
-                ?: return@mapIndexedNotNull null
-            val season = element.attr("data-season-number").ifBlank { "1" }
-            val episodeTitle = element.selectFirst(".player-sidebar-card-title")?.text() ?: "Episode ${index + 1}"
+        // The sidebar is taken to list the oldest episode first, unless its own episode numbers say otherwise
+        val firstKey = entries.first().sortKey
+        val lastKey = entries.last().sortKey
+        val oldestFirst = if (firstKey != null && lastKey != null && firstKey > lastKey) entries.reversed() else entries
+        val multipleSeasons = entries.distinctBy { it.season }.size > 1
 
+        return oldestFirst.mapIndexed { index, entry ->
+            val number = entry.number ?: (index + 1)
             SEpisode.create().apply {
-                setUrlWithoutDomain(href)
-                name = "S$season $episodeTitle"
-                episode_number = EPISODE_NUMBER_REGEX.find(episodeTitle)?.groupValues?.get(1)?.toFloatOrNull()
-                    ?: (index + 1).toFloat()
+                setUrlWithoutDomain(entry.url)
+                name = "S${entry.seasonLabel} ${entry.title ?: "Episode ${index + 1}"}"
+                // Season and episode share one number, so S1E1 and S2E1 stay distinct and sorted
+                episode_number = if (multipleSeasons) {
+                    "${entry.season}.${number.toString().padStart(3, '0')}".toFloat()
+                } else {
+                    number.toFloat()
+                }
             }
         }.reversed()
     }
-
-    // ============================ Video Links =============================
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
         Hoster(hosterName = "Direct Stream", hosterUrl = baseUrl + episode.url),
@@ -204,7 +212,18 @@ abstract class FlixHub : AniSource() {
         )
     }
 
+    private class SidebarEpisode(
+        val url: String,
+        val seasonLabel: String,
+        val season: Int,
+        val title: String?,
+        val number: Int?,
+    ) {
+        val sortKey: Int? get() = number?.let { season * 100_000 + it }
+    }
+
     companion object {
+        private const val MOVIE_PATH = "/watch/movie/"
         private val EPISODE_NUMBER_REGEX = Regex("""E(\d+)""")
     }
 }
