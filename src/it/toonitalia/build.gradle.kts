@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "Toonitalia"
-    versionCode = 39
+    versionCode = 40
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
     source {
         lang = "it"
-        baseUrl = "https://toonitalia.green"
+        baseUrl = "https://toonitalia.xyz"
     }
 }
 
