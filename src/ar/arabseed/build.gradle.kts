@@ -6,14 +6,14 @@ plugins {
 
 yuzono {
     name = "Arab Seed"
-    versionCode = 33
+    versionCode = 34
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
     source {
         name = "عرب سيد"
         lang = "ar"
-        baseUrl = "https://m.asd.homes"
+        baseUrl = "https://m.myseed.tv"
     }
 }
 
