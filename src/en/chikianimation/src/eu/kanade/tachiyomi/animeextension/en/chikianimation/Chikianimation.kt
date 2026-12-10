@@ -32,6 +32,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -155,9 +156,11 @@ abstract class Chikianimation :
             val start = match.groupValues[1].toFloat()
             val end = match.groupValues[2].toFloat()
             if (start <= end && end - start <= MAX_EPISODE_RANGE) {
-                return generateSequence(start) { (it + 1f).takeIf { next -> next <= end } }
+                val numbers = generateSequence(start) { (it + 1f).takeIf { next -> next <= end } }
                     .take(MAX_EPISODE_RANGE + 1)
                     .toList()
+                // A fractional start or end ("1 to 2.5") is not reached by whole steps, but it is still an episode
+                return if (numbers.last() < end) numbers + end else numbers
             }
         }
         return NUMBER_REGEX.find(value)?.groupValues?.get(1)?.toFloatOrNull()?.let(::listOf).orEmpty()
@@ -178,8 +181,17 @@ abstract class Chikianimation :
             Jsoup.parseBodyFragment(markup, pageUrl).selectFirst("iframe")
         }.ifEmpty { document.select("#embed_holder iframe") }
 
+        // A request that fails only loses its own server; the error is rethrown when no server could be listed at all
+        var failure: IOException? = null
         val counts = mutableMapOf<String, Int>()
-        return frames.mapNotNull { frame -> resolveEmbedUrl(frame, pageUrl) }
+        val hosters = frames.mapNotNull { frame ->
+            try {
+                resolveEmbedUrl(frame, pageUrl)
+            } catch (e: IOException) {
+                failure = failure ?: e
+                null
+            }
+        }
             .distinct()
             .mapNotNull { url ->
                 val server = serverOf(url) ?: return@mapNotNull null
@@ -187,6 +199,8 @@ abstract class Chikianimation :
                 counts[server] = count
                 Hoster(hosterUrl = url, hosterName = if (count == 1) server else "$server $count")
             }
+        if (hosters.isEmpty()) failure?.let { throw it }
+        return hosters
     }
 
     // The player url is not in the markup: the site's script exchanges the iframe's data-csg token for it
@@ -216,10 +230,12 @@ abstract class Chikianimation :
 
     private fun serverOf(url: String): String? {
         val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return null
+        // Only the registrable name counts (any TLD or subdomain), so "galaxydonghua.evil.com" is not trusted
+        val name = host.substringBeforeLast('.').substringAfterLast('.')
         return when {
-            "dailymotion" in host || host == "dai.ly" -> SERVER_DAILYMOTION
-            "galaxydonghua" in host -> SERVER_GALAXYDONGHUA
-            "streamtape" in host -> SERVER_STREAMTAPE
+            name == "dailymotion" || host == "dai.ly" -> SERVER_DAILYMOTION
+            name == "galaxydonghua" -> SERVER_GALAXYDONGHUA
+            name == "streamtape" -> SERVER_STREAMTAPE
             else -> null
         }
     }
