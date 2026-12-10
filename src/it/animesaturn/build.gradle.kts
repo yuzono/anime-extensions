@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Anime Saturn"
-    versionCode = 16
+    versionCode = 17
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
@@ -15,11 +15,8 @@ yuzono {
         lang = "it"
         baseUrl {
             mirrors(
-                "https://animesaturn.net",
-                "https://animesaturn.cx",
-                "https://animesaturn.cc",
-                "https://animesaturn.com",
-                "https://animemars.org",
+                "https://www.animesaturn.net",
+                "https://www.animemars.org",
             )
         }
     }
