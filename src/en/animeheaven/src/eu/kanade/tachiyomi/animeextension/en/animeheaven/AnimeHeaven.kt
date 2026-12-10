@@ -39,10 +39,12 @@ abstract class AnimeHeaven :
 
     private val preferences by getPreferencesLazy()
 
-    // The gate request carries its own "key" cookie, which OkHttp would replace with the jar's cookies
+    // The gate request carries its own "key" cookie, which OkHttp would replace with the jar's cookies.
+    // Redirects aren't followed, so that cookie never reaches another host.
     private val noCookieClient by lazy {
         client.newBuilder()
             .cookieJar(CookieJar.NO_COOKIES)
+            .followRedirects(false)
             .build()
     }
 
@@ -289,7 +291,11 @@ abstract class AnimeHeaven :
 
     override fun List<Video>.sortVideos(): List<Video> {
         val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
-        return sortedByDescending { it.videoTitle.contains(preferredServer, ignoreCase = true) }
+        // Mirrors flagged with &error always stay last, whatever the preferred server is
+        return sortedWith(
+            compareBy<Video> { it.videoUrl.contains("&error") }
+                .thenByDescending { it.videoTitle.contains(preferredServer, ignoreCase = true) },
+        )
     }
 
     // ============================ Recommendations =========================
