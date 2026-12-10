@@ -59,7 +59,8 @@ abstract class FlixHub : AniSource() {
                     SAnime.create().apply {
                         this.title = title
                         setUrlWithoutDomain(watchUrl)
-                        thumbnail_url = result.poster
+                        thumbnail_url = result.poster?.takeIf { it.isNotEmpty() }
+                            ?.let { baseUrl.toHttpUrl().resolve(it)?.toString() }
                     }
                 }
             return AnimesPage(animes, false)
@@ -103,7 +104,7 @@ abstract class FlixHub : AniSource() {
             SAnime.create().apply {
                 setUrlWithoutDomain(href)
                 this.title = title
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnail_url = element.selectFirst("img")?.absUrl("src")?.takeIf { it.isNotEmpty() }
             }
         }
         val hasNextPage = document.selectFirst("#listingLoadMoreBtn") != null
@@ -126,13 +127,13 @@ abstract class FlixHub : AniSource() {
         val document = client.get(baseUrl + anime.url, headers).asJsoup()
 
         return anime.apply {
-            title = document.selectFirst("h1.movie-title, h1.player-movie-details-title")?.text() ?: anime.title
+            title = document.selectFirst("h1.movie-title, h1.player-movie-details-title")?.text()?.takeIf { it.isNotEmpty() } ?: anime.title
             thumbnail_url = document.selectFirst("div.player-movie-details-poster img")?.absUrl("src")?.takeIf { it.isNotEmpty() }
                 ?: document.selectFirst("meta[property=og:image]")?.attr("content")?.takeIf { it.isNotEmpty() }
                 ?: anime.thumbnail_url
             description = document.selectFirst("#playerMovieDescText")?.text()
                 ?: document.selectFirst(".player-movie-description")?.text()
-            genre = document.select("a.player-movie-badge--link").joinToString { it.text() }
+            genre = document.select("a.player-movie-badge--link").joinToString { it.text() }.takeIf { it.isNotEmpty() }
             author = document.selectFirst("span.player-movie-crew-name")?.text()
             status = SAnime.COMPLETED
         }
@@ -189,7 +190,8 @@ abstract class FlixHub : AniSource() {
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val document = client.get(hoster.hosterUrl, headers).asJsoup()
-        val videoUrl = document.selectFirst("source")?.absUrl("src")?.takeIf { it.isNotEmpty() }
+        val videoUrl = (document.selectFirst("video source[src]") ?: document.selectFirst("source[src]"))
+            ?.absUrl("src")?.takeIf { it.isNotEmpty() }
             ?: return emptyList()
 
         val extension = if (videoUrl.contains(".mkv")) "MKV" else "MP4"
