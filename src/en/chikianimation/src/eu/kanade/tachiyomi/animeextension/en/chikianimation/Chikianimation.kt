@@ -132,42 +132,35 @@ abstract class Chikianimation :
         initialized = true
     }
 
-    // A post may cover several episodes ("Episode 73 to 89"), so each one gets its own entry that points at the same page
-    private fun parseEpisodes(document: Document): List<SEpisode> = document.select(EPISODE_SELECTOR).flatMap { item ->
-        val link = item.selectFirst("a") ?: return@flatMap emptyList()
-        val path = link.absUrl("href").toHttpUrlOrNull()?.encodedPath ?: return@flatMap emptyList()
-        val rawNumber = item.selectFirst(".epl-num, .num-epi")?.text().orEmpty()
-        val date = synchronized(dateFormat) { dateFormat.tryParse(item.selectFirst(".epl-date")?.text()) }
-        val audio = item.selectFirst(".epl-sub .status")?.text()?.takeIf { it.isNotEmpty() } ?: "Sub"
-        parseEpisodeNumbers(rawNumber).map { number ->
-            val canonical = number.toString().removeSuffix(".0")
-            SEpisode.create().apply {
-                url = "$path#ep=$canonical"
-                name = "Episode $canonical"
-                episode_number = number
-                date_upload = date
-                scanlator = audio
-            }
+    private fun parseEpisodes(document: Document): List<SEpisode> = document.select(EPISODE_SELECTOR).mapNotNull { item ->
+        val link = item.selectFirst("a") ?: return@mapNotNull null
+        val path = link.absUrl("href").toHttpUrlOrNull()?.encodedPath ?: return@mapNotNull null
+        val (label, number) = parseEpisodeLabel(item.selectFirst(".epl-num, .num-epi")?.text().orEmpty()) ?: return@mapNotNull null
+        SEpisode.create().apply {
+            url = path
+            name = "Episode $label"
+            episode_number = number
+            date_upload = synchronized(dateFormat) { dateFormat.tryParse(item.selectFirst(".epl-date")?.text()) }
+            scanlator = item.selectFirst(".epl-sub .status")?.text()?.takeIf { it.isNotEmpty() } ?: "Sub"
         }
     }.distinctBy { it.url }.sortedByDescending { it.episode_number }
 
-    private fun parseEpisodeNumbers(value: String): List<Float> {
+    // A post can be one video that covers several episodes ("73 to 89"), so it stays a single entry,
+    // numbered by its last episode so that watching it counts as having seen all of them
+    private fun parseEpisodeLabel(value: String): Pair<String, Float>? {
         RANGE_REGEX.find(value)?.let { match ->
-            val start = match.groupValues[1].toFloat()
-            val end = match.groupValues[2].toFloat()
-            if (start <= end && end - start <= MAX_EPISODE_RANGE) {
-                val numbers = generateSequence(start) { (it + 1f).takeIf { next -> next <= end } }
-                    .take(MAX_EPISODE_RANGE + 1)
-                    .toList()
-                // A fractional start or end ("1 to 2.5") is not reached by whole steps, but it is still an episode
-                return if (numbers.last() < end) numbers + end else numbers
-            }
+            val start = match.groupValues[1].toFloatOrNull()
+            val end = match.groupValues[2].toFloatOrNull()
+            if (start != null && end != null && start < end) return "${start.display()}-${end.display()}" to end
         }
-        return NUMBER_REGEX.find(value)?.groupValues?.get(1)?.toFloatOrNull()?.let(::listOf).orEmpty()
+        val number = NUMBER_REGEX.find(value)?.groupValues?.get(1)?.toFloatOrNull() ?: return null
+        return number.display() to number
     }
 
+    private fun Float.display(): String = toString().removeSuffix(".0")
+
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val pageUrl = "$baseUrl${episode.url.substringBefore('#')}"
+        val pageUrl = "$baseUrl${episode.url}"
         val document = client.get(pageUrl, headers).use { it.asJsoup() }
 
         // The server picker holds every player as iframe markup (base64 encoded), the page itself only the first one
@@ -217,13 +210,13 @@ abstract class Chikianimation :
             .add("action", "csg_r")
             .add("t", token)
             .build()
-        // A rejected token only loses its own server, the other players are still listed
         return client.post("$baseUrl/wp-admin/admin-ajax.php", resolverHeaders, body, ensureSuccess = false).use { response ->
-            if (!response.isSuccessful) return@use null
+            // An HTTP error or an unreadable answer is a failure, while a token the site rejects ({"e":1}) just has no url
+            if (!response.isSuccessful) throw IOException("HTTP error ${response.code} from the player resolver")
             try {
                 response.parseAs<EmbedResponse>().u?.takeIf { it.isNotEmpty() }
-            } catch (_: SerializationException) {
-                null
+            } catch (e: SerializationException) {
+                throw IOException("Unexpected answer from the player resolver", e)
             }
         }
     }
@@ -278,8 +271,6 @@ abstract class Chikianimation :
         // The anime list pages with a "Next" link, the search results with a numbered pager
         private const val NEXT_PAGE_SELECTOR = "div.hpage a.r, a.next.page-numbers"
         private const val EPISODE_SELECTOR = "div.eplister ul li, div.episodelist ul li"
-
-        private const val MAX_EPISODE_RANGE = 500
 
         private val RANGE_REGEX = Regex("""(?<!\d)(\d+(?:\.\d+)?)\s*(?:to|through|[-–—])\s*(\d+(?:\.\d+)?)(?!\d)""", RegexOption.IGNORE_CASE)
         private val NUMBER_REGEX = Regex("""(?<![\d.])(\d+(?:\.\d+)?)(?![\d.])""")
