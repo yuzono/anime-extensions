@@ -34,6 +34,7 @@ import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -81,7 +82,7 @@ abstract class PelisPlus :
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-        val response = client.get(getAnimeUrl(anime))
+        val response = client.get(getAnimeUrl(anime), CacheControl.FORCE_NETWORK)
         val pageUrl = response.request.url.toString()
         val document = response.useAsJsoup()
 
@@ -145,12 +146,12 @@ abstract class PelisPlus :
             "filemoon" -> filemoonExtractor.videosFromUrl(url, prefix = "$prefix Filemoon:")
 
             "amazon" -> {
-                val body = client.get(url).useAsJsoup()
+                val body = client.get(url, CacheControl.FORCE_NETWORK).useAsJsoup()
                 val shareId = body.selectFirst("script:containsData(var shareId)")?.data()
                     ?.substringAfter("shareId = \"")?.substringBefore("\"")?.takeIf { it.isNotBlank() } ?: return emptyList()
-                val amazonApiJson = client.get("https://www.amazon.com/drive/v1/shares/$shareId?resourceVersion=V2&ContentType=JSON&asset=ALL").useAsJsoup()
+                val amazonApiJson = client.get("https://www.amazon.com/drive/v1/shares/$shareId?resourceVersion=V2&ContentType=JSON&asset=ALL", CacheControl.FORCE_NETWORK).useAsJsoup()
                 val epId = amazonApiJson.toString().substringAfter("\"id\":\"").substringBefore("\"")
-                val amazonApi = client.get("https://www.amazon.com/drive/v1/nodes/$epId/children?resourceVersion=V2&ContentType=JSON&limit=200&sort=%5B%22kind+DESC%22%2C+%22modifiedDate+DESC%22%5D&asset=ALL&tempLink=true&shareId=$shareId").useAsJsoup()
+                val amazonApi = client.get("https://www.amazon.com/drive/v1/nodes/$epId/children?resourceVersion=V2&ContentType=JSON&limit=200&sort=%5B%22kind+DESC%22%2C+%22modifiedDate+DESC%22%5D&asset=ALL&tempLink=true&shareId=$shareId", CacheControl.FORCE_NETWORK).useAsJsoup()
                 val videoUrl = amazonApi.toString().substringAfter("\"FOLDER\":").substringAfter("tempLink\":\"").substringBefore("\"")
                 listOf(Video(videoUrl = videoUrl, videoTitle = "$prefix Amazon"))
             }

@@ -17,6 +17,7 @@ import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import okhttp3.CacheControl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -62,7 +63,7 @@ abstract class Pelisplushd : PelisPlus() {
     }
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.get(getEpisodeUrl(episode)).useAsJsoup()
+        val document = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
         val data = document.selectFirst("script:containsData(video[1] = )")?.data() ?: return emptyList()
 
         return REGEX_VIDEO_OPTS.findAll(data).map { it.groupValues[1] }
@@ -71,7 +72,7 @@ abstract class Pelisplushd : PelisPlus() {
     }
 
     private suspend fun embed69Hosters(opt: String): List<Hoster> {
-        val docResponse = client.get(opt).useAsJsoup()
+        val docResponse = client.get(opt, CacheControl.FORCE_NETWORK).useAsJsoup()
         val cryptoScript = docResponse.selectFirst("script:containsData(let dataLink)")?.data()
         if (cryptoScript.isNullOrBlank()) {
             return docResponse.select("li[onclick]")

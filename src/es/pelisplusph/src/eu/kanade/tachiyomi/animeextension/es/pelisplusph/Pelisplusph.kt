@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.multisrc.pelisplus.PelisPlus
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.utils.useAsJsoup
+import okhttp3.CacheControl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -95,7 +96,7 @@ abstract class Pelisplusph : PelisPlus() {
     }
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.get(getEpisodeUrl(episode)).useAsJsoup()
+        val document = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
         return document.select(".TbVideoNv li").mapNotNull { videoItem ->
             val url = videoItem.attr("data-url").ifEmpty { return@mapNotNull null }
             val langItem = videoItem.attr("data-name")
