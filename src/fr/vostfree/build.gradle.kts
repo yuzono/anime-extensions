@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "Vostfree"
-    versionCode = 44
+    versionCode = 45
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
     source {
         lang = "fr"
-        baseUrl = "https://vostfree.ws"
+        baseUrl = "https://ipv4.vostfree.ws"
     }
 }
 
