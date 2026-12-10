@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "MhdFlix"
-    versionCode = 27
+    versionCode = 28
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
     source {
         lang = "es"
-        baseUrl = "https://ww1.mhdflix.com"
+        baseUrl = "https://ww2.mhdflix.com"
     }
 }
 
