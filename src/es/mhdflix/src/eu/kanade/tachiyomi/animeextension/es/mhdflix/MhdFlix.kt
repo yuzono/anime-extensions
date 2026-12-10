@@ -66,6 +66,9 @@ abstract class MhdFlix :
     private val mediaDetailCache = mutableMapOf<Int, MediaDto>()
 
     companion object {
+        // core.mhdflix.com answers HTTP 500 to the ww2 origin, so keep sending the ww1 one
+        private const val API_ORIGIN = "https://ww1.mhdflix.com"
+
         private const val PREF_LANGUAGE_KEY = "preferred_language"
         private const val PREF_LANGUAGE_DEFAULT = "[LAT]"
         private val LANGUAGE_LIST = arrayOf("[LAT]", "[SUB]", "[CAST]", "[VOSE]")
@@ -94,8 +97,8 @@ abstract class MhdFlix :
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("Origin", baseUrl)
-        .add("Referer", "$baseUrl/")
+        .add("Origin", API_ORIGIN)
+        .add("Referer", "$API_ORIGIN/")
         .add("Accept", "application/json, text/plain, */*")
 
     override fun popularAnimeRequest(page: Int): Request = apiGet("$apiUrl/api/seo/medias", page)
