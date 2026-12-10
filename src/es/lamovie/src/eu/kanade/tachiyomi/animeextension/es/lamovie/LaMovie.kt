@@ -36,6 +36,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
 import java.text.SimpleDateFormat
@@ -44,6 +45,21 @@ import java.util.TimeZone
 
 @Source
 abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
+
+    // Library entries saved before the move keep absolute la.movie cover urls
+    override val client by lazy {
+        network.client.newBuilder()
+            .addInterceptor(::redirectLegacyHost)
+            .build()
+    }
+
+    private fun redirectLegacyHost(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        if (request.url.host !in LEGACY_HOSTS) return chain.proceed(request)
+
+        val url = request.url.newBuilder().host(baseUrl.toHttpUrl().host).build()
+        return chain.proceed(request.newBuilder().url(url).build())
+    }
 
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
@@ -531,7 +547,7 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
         }
     }
 
-    private fun primaryImageHosts(): List<String> = (STATIC_IMAGE_HOSTS + baseUrl)
+    private fun primaryImageHosts(): List<String> = listOf("$baseUrl/wp-content/uploads/", baseUrl)
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .map { it.trimEnd('/') }
@@ -597,14 +613,12 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
 
     companion object {
         private const val API_PATH = "wp-api/v1"
+        private val LEGACY_HOSTS = setOf("la.movie", "www.la.movie")
         const val DEFAULT_LISTING_TYPE = "movies"
         private val SERIES_POST_TYPES = setOf("tvshows", "animes")
         private const val DEFAULT_POSTS_PER_PAGE = 24
         private const val EPISODES_PER_PAGE = 3000
 
-        private val STATIC_IMAGE_HOSTS = listOf(
-            "https://la.movie/wp-content/uploads/",
-        )
         private const val TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p"
         private val TMDB_POSTER_HOSTS = listOf(
             "$TMDB_IMAGE_BASE/w342",
