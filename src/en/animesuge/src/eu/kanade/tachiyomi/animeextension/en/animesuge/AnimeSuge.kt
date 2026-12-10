@@ -4,19 +4,22 @@ import android.util.Base64
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoTheme
-import eu.kanade.tachiyomi.multisrc.anikototheme.dto.ResultResponse
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.get
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.rc4
 import keiyoushi.utils.useAsJsoup
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Response
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
@@ -113,28 +116,21 @@ abstract class AnimeSuge :
             .filter { it.animes.isNotEmpty() }
     }
 
-    // The seasons endpoint answers with `"result": false` when there are none, which isn't a string
-    private suspend fun fetchSeasons(animeId: String, animeUrl: String, seen: MutableSet<String>): List<SAnime> = try {
-        client.get("$baseUrl/api/seasons/$animeId", ajaxHeaders(baseUrl + animeUrl))
-            .parseAs<ResultResponse>()
-            .toDocument()
-            .select("a.swiper-slide:not(.active)")
-            .mapNotNull { element ->
-                val path = animePath(element.attr("href")) ?: return@mapNotNull null
-                val title = element.selectFirst("span")?.text()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                if (!seen.add(path)) return@mapNotNull null
-                SAnime.create().apply {
-                    url = path
-                    this.title = title
-                    thumbnail_url = element.selectFirst(".swiper-banner")?.attr("style")
-                        ?.let { BANNER_REGEX.find(it)?.groupValues?.get(1) }
-                }
+    private suspend fun fetchSeasons(animeId: String, animeUrl: String, seen: MutableSet<String>): List<SAnime> = client.get("$baseUrl/api/seasons/$animeId", ajaxHeaders(baseUrl + animeUrl))
+        .parseResult()
+        ?.select("a.swiper-slide:not(.active)")
+        ?.mapNotNull { element ->
+            val path = animePath(element.attr("href")) ?: return@mapNotNull null
+            val title = element.selectFirst("span")?.text()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            if (!seen.add(path)) return@mapNotNull null
+            SAnime.create().apply {
+                url = path
+                this.title = title
+                thumbnail_url = element.selectFirst(".swiper-banner")?.attr("style")
+                    ?.let { BANNER_REGEX.find(it)?.groupValues?.get(1) }
             }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        emptyList()
-    }
+        }
+        .orEmpty()
 
     // ============================== Episodes ==============================
 
@@ -168,13 +164,12 @@ abstract class AnimeSuge :
     }
 
     private suspend fun fetchEpisodeList(animeId: String, animeUrl: String): List<SEpisode> {
-        val response = client.get(
+        val document = client.get(
             "$baseUrl/ajax/episode/list/$animeId?vrf=${vrfEncrypt(animeId)}",
             ajaxHeaders(baseUrl + animeUrl),
-        )
+        ).parseResult() ?: return emptyList()
 
-        return response.parseAs<ResultResponse>().toDocument()
-            .select("a[data-ids]")
+        return document.select("a[data-ids]")
             .map { episodeFromElement(it, animeUrl) }
             .reversed()
     }
@@ -206,7 +201,8 @@ abstract class AnimeSuge :
         val servers = Element("div").addClass("servers")
         document.select("div.server-type").forEach { type ->
             val typeElement = servers.appendElement("div").addClass("type").attr("data-type", type.attr("data-type"))
-            type.select("div.server").forEach { server ->
+            // The site only serves opaque link ids, so anything that is a url is skipped rather than fetched
+            type.select("div.server").filter { "://" !in it.attr("data-link-id") }.forEach { server ->
                 typeElement.appendElement("li")
                     .attr("data-link-id", server.attr("data-link-id"))
                     .text(server.text())
@@ -225,6 +221,13 @@ abstract class AnimeSuge :
     private fun animePath(href: String): String? = (href.toHttpUrlOrNull()?.encodedPath ?: href.substringBefore("?"))
         .let { EP_URL_SUFFIX_REGEX.replace(it, "") }
         .takeIf { it.startsWith("/anime/") }
+
+    // The ajax endpoints answer with a `result` that isn't a string (false or null) when there is nothing to list
+    private fun Response.parseResult(): Document? = parseAs<JsonElement>()["result"]
+        ?.jsonPrimitive
+        ?.takeIf { it.isString }
+        ?.content
+        ?.let { Jsoup.parseBodyFragment(it) }
 
     private fun ajaxHeaders(referer: String): Headers = docHeaders.newBuilder()
         .set("Accept", "application/json, text/javascript, */*; q=0.01")
