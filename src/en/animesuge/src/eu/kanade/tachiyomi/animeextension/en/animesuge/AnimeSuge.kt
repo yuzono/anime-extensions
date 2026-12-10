@@ -34,7 +34,7 @@ abstract class AnimeSuge :
     override fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
         val nameLink = element.selectFirst("div.name a")
         val link = nameLink ?: element.selectFirst("a.poster") ?: error("Anime link not found")
-        setUrlWithoutDomain(EP_URL_SUFFIX_REGEX.replace(link.absUrl("href"), ""))
+        setUrlWithoutDomain(EP_URL_SUFFIX_REGEX.replace(link.absUrl("href").substringBefore("?"), ""))
         title = nameLink?.let(::getTitle)?.takeIf { it.isNotEmpty() }
             ?: element.selectFirst("img")?.attr("alt")?.takeIf { it.isNotEmpty() }
             ?: error("Anime title not found")
@@ -58,7 +58,7 @@ abstract class AnimeSuge :
             setUrlWithoutDomain(document.location())
             animeId(document)?.let { url += "#$it" }
             title = getTitle(document.selectFirst("h1.title")!!)
-            thumbnail_url = document.selectFirst("#media-info .poster img")?.absUrl("src")
+            thumbnail_url = document.selectFirst("#media-info .poster img")?.absUrl("src")?.takeIf { it.isNotEmpty() }
             genre = metaLinks("Genre")
             author = studios.ifEmpty { null }
             status = parseStatus(metaText("Status"))
@@ -157,7 +157,7 @@ abstract class AnimeSuge :
         val episodeList = if (fetchEpisodes) {
             async {
                 val id = knownId.ifEmpty { animeId(page!!.await()) }
-                    ?: throw IllegalStateException("Anime ID not found")
+                    ?: error("Anime ID not found")
                 fetchEpisodeList(id, animeUrl)
             }
         } else {
@@ -221,9 +221,10 @@ abstract class AnimeSuge :
     private fun animeId(document: Document): String? = document.selectFirst("[data-id]")?.attr("data-id")
         ?: MANGA_ID_REGEX.find(document.html())?.groupValues?.get(1)
 
-    private fun animePath(href: String): String? = href.toHttpUrlOrNull()?.encodedPath
-        ?.let { EP_URL_SUFFIX_REGEX.replace(it, "") }
-        ?.takeIf { it.startsWith("/anime/") }
+    // The seasons fragment has no base uri, so a relative href is used as it is
+    private fun animePath(href: String): String? = (href.toHttpUrlOrNull()?.encodedPath ?: href.substringBefore("?"))
+        .let { EP_URL_SUFFIX_REGEX.replace(it, "") }
+        .takeIf { it.startsWith("/anime/") }
 
     private fun ajaxHeaders(referer: String): Headers = docHeaders.newBuilder()
         .set("Accept", "application/json, text/javascript, */*; q=0.01")
