@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "KissKH"
-    versionCode = 12
+    versionCode = 13
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
@@ -18,7 +18,6 @@ yuzono {
                 "https://kisskh.do",
                 "https://kisskh.co",
                 "https://kisskh.id",
-                "https://kisskh.la",
                 "https://kisskh.is",
             )
         }
