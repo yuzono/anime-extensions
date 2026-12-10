@@ -314,15 +314,15 @@ abstract class AnimeHeaven :
             title = "Preferred Server",
             default = PREF_SERVER_DEFAULT,
             summary = "%s",
-            entries = listOf("Auto", "Server 1", "Server 2", "Server 3"),
-            entryValues = listOf("auto", "Server 1", "Server 2", "Server 3"),
+            entries = listOf("Auto") + SERVER_NAMES,
+            entryValues = listOf(PREF_SERVER_DEFAULT) + SERVER_NAMES,
         )
         screen.addSetPreference(
             key = PREF_EXCLUDE_SERVERS_KEY,
             title = "Exclude Servers",
             summary = "Select servers to hide",
-            entries = listOf("Server 1", "Server 2", "Server 3"),
-            entryValues = listOf("Server 1", "Server 2", "Server 3"),
+            entries = SERVER_NAMES,
+            entryValues = SERVER_NAMES,
             default = emptySet(),
         )
     }
@@ -331,6 +331,9 @@ abstract class AnimeHeaven :
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "auto"
         private const val PREF_EXCLUDE_SERVERS_KEY = "pref_exclude_servers"
+
+        // The number of mirrors on the gate page varies; offer a few more than seen so none is left out
+        private val SERVER_NAMES = (1..6).map { "Server $it" }
 
         private const val HONEYPOT_HOST = "ax.animeheaven.me"
         private const val DEFAULT_VIDEO_HOST = "ca.animeheaven.me"
