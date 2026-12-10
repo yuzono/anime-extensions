@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "AniPM"
-    versionCode = 9
+    versionCode = 10
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://ani.pm"
+        baseUrl = "https://anipm.pk"
     }
 }
 
