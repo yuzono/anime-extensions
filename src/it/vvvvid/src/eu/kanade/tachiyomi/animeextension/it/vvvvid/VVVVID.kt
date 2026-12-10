@@ -20,8 +20,10 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
-import keiyoushi.utils.toJsonBody
+import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.toJsonString
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -31,11 +33,17 @@ abstract class VVVVID :
     AniSource(),
     ConfigurableAnimeSource {
 
+    @Volatile
     private var connId = ""
+
+    @Volatile
     private var sessionId = ""
 
+    private val loginMutex = Mutex()
+
     private var currentPrimaryPage = "anime"
-    private var currentChannelId = ""
+    private var popularChannelId = ""
+    private var latestChannelId = ""
 
     override val supportsLatest = true
 
@@ -54,7 +62,10 @@ abstract class VVVVID :
             .build()
 
     private suspend fun ensureConnId() {
-        if (connId.isEmpty()) getConnId()
+        if (connId.isNotEmpty()) return
+        loginMutex.withLock {
+            if (connId.isEmpty()) getConnId()
+        }
     }
 
     private suspend fun getConnId() {
@@ -67,26 +78,24 @@ abstract class VVVVID :
             .add("X-Requested-With", "XMLHttpRequest")
             .build()
 
-        val body = """
-            {
-              "action": "login",
-              "email": "",
-              "password": "",
-              "facebookParams": "",
-              "isIframe": false,
-              "mobile": false,
-              "hls": true,
-              "dash": true,
-              "flash": false,
-              "webm": true,
-              "wv+mp4": true,
-              "wv+webm": true,
-              "pr+mp4": false,
-              "pr+webm": false,
-              "fp+mp4": false,
-              "device_id_seed": "${getRandomIntString()}"
-            }
-        """.trimIndent().toJsonBody()
+        val body = LoginRequest(
+            action = "login",
+            email = "",
+            password = "",
+            facebookParams = "",
+            isIframe = false,
+            mobile = false,
+            hls = true,
+            dash = true,
+            flash = false,
+            webm = true,
+            wvMp4 = true,
+            wvWebm = true,
+            prMp4 = false,
+            prWebm = false,
+            fpMp4 = false,
+            deviceIdSeed = getRandomIntString(),
+        ).toJsonRequestBody()
 
         val response = client.post("$baseUrl/user/login", headers, body, ensureSuccess = false)
         if (response.code != 200) {
@@ -95,8 +104,9 @@ abstract class VVVVID :
         }
         val parsed = response.parseAs<LoginResponse>()
 
-        connId = parsed.data.conn_id
+        // sessionId first: connId being set is what tells other callers the login is done
         sessionId = parsed.data.sessionId
+        connId = parsed.data.conn_id
     }
 
     // ============================== Popular ===============================
@@ -105,10 +115,10 @@ abstract class VVVVID :
         ensureConnId()
 
         if (page == 1) {
-            updateFilters("anime", "Popolari")
+            updateFilters("anime", "Popolari")?.let { popularChannelId = it }
         }
 
-        return getAnimePage("$baseUrl/vvvvid/ondemand/anime/channel/${currentChannelId}${if (page == 1) "/last" else ""}?conn_id=$connId")
+        return getAnimePage("$baseUrl/vvvvid/ondemand/anime/channel/${popularChannelId}${if (page == 1) "/last" else ""}?conn_id=$connId")
     }
 
     private suspend fun getAnimePage(pageUrl: String): AnimesPage {
@@ -131,10 +141,10 @@ abstract class VVVVID :
         ensureConnId()
 
         if (page == 1) {
-            updateFilters("anime", "Nuove")
+            updateFilters("anime", "Nuove")?.let { latestChannelId = it }
         }
 
-        return getAnimePage("$baseUrl/vvvvid/ondemand/anime/channel/${currentChannelId}${if (page == 1) "/last" else ""}?conn_id=$connId")
+        return getAnimePage("$baseUrl/vvvvid/ondemand/anime/channel/${latestChannelId}${if (page == 1) "/last" else ""}?conn_id=$connId")
     }
 
     // =============================== Search ===============================
@@ -391,9 +401,12 @@ abstract class VVVVID :
 
     // ============================= Utilities ==============================
 
-    private suspend fun updateFilters(channelName: String, setId: String = "") {
+    /** Refreshes the filter lists and returns the id of the [setId] channel, if found. */
+    private suspend fun updateFilters(channelName: String, setId: String = ""): String? {
         val channelsJson = client.get("$baseUrl/vvvvid/ondemand/$channelName/channels?conn_id=$connId")
             .parseAs<ChannelsResponse>()
+
+        var channelId: String? = null
 
         val subPages = mutableListOf<Pair<String, String>>()
         subPages.add(Pair("Nessuno", ""))
@@ -412,14 +425,14 @@ abstract class VVVVID :
 
                 "Popolari" -> {
                     if (setId == "Popolari") {
-                        currentChannelId = it.id.toString()
+                        channelId = it.id.toString()
                     }
                     subPages.add(Pair(it.name, it.id.toString()))
                 }
 
                 "Nuove uscite" -> {
                     if (setId == "Nuove") {
-                        currentChannelId = it.id.toString()
+                        channelId = it.id.toString()
                     }
                     subPages.add(Pair(it.name, it.id.toString()))
                 }
@@ -445,6 +458,8 @@ abstract class VVVVID :
         subPageList = subPages.toTypedArray()
         genreList = genrePages.toTypedArray()
         azList = azPages.toTypedArray()
+
+        return channelId
     }
 
     private suspend fun videoFromDash(url: String, name: String): Video {
