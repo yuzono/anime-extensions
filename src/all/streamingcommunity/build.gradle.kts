@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "StreamingCommunity"
-    versionCode = 25
+    versionCode = 26
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
@@ -16,7 +16,7 @@ yuzono {
         lang = "en"
         id = 665657603807796138L
         baseUrl {
-            custom("https://streamingunity.fun")
+            custom("https://streamingunity.day")
         }
     }
     source {
@@ -24,7 +24,7 @@ yuzono {
         lang = "it"
         id = 502708102217708509L
         baseUrl {
-            custom("https://streamingunity.fun")
+            custom("https://streamingunity.day")
         }
     }
     source {
@@ -32,7 +32,7 @@ yuzono {
         lang = "en"
         id = 349088835984594821L
         baseUrl {
-            custom("https://streamingunity.fun")
+            custom("https://streamingunity.day")
         }
     }
     source {
@@ -40,7 +40,7 @@ yuzono {
         lang = "it"
         id = 7246470104959245892L
         baseUrl {
-            custom("https://streamingunity.fun")
+            custom("https://streamingunity.day")
         }
     }
 }
