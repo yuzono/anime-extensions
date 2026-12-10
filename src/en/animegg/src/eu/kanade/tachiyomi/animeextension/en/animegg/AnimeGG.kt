@@ -142,7 +142,8 @@ abstract class AnimeGG :
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get("$baseUrl${episode.url}").useAsJsoup()
-        return document.select("iframe").map {
+        return document.select("iframe").mapNotNull {
+            val link = it.attr("abs:src").takeIf(String::isNotEmpty) ?: return@mapNotNull null
             val mode = when (it.closest(".tab-pane")?.attr("id")) {
                 "subbed-Animegg" -> "[SUBBED]"
                 "dubbed-Animegg" -> "[DUBBED]"
@@ -150,7 +151,7 @@ abstract class AnimeGG :
                 else -> ""
             }
             Hoster(
-                hosterUrl = it.attr("abs:src"),
+                hosterUrl = link,
                 hosterName = "$mode AnimeGG".trim(),
                 internalData = mode,
             )
