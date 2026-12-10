@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AniWave (Unoriginal)"
-    versionCode = 4
+    versionCode = 5
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
     theme = "anikototheme"
@@ -14,10 +14,7 @@ yuzono {
     source {
         lang = "en"
         baseUrl {
-            mirrors(
-                "https://animewave.to",
-                "https://aniwave.cz",
-            )
+            mirrors("https://animewave.to")
         }
     }
 }
