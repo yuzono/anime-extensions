@@ -41,7 +41,7 @@ abstract class Tuktukcinema :
 
     // Not lazy, so a domain saved by the old setting moves before the generated baseUrl first reads the preferences
     private val preferences = getPreferences {
-        CustomUrlPreferences.migrate(this, "custom_domain", "https://tuktukhd.com")
+        CustomUrlPreferences.migrate(this, "custom_domain", "https://www.tuktukcinemas.com")
     }
 
     override val supportsLatest = true
