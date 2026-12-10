@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimePahe"
-    versionCode = 59
+    versionCode = 60
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
@@ -15,8 +15,6 @@ yuzono {
         baseUrl {
             mirrors(
                 "https://animepahe.pw",
-                "https://animepahe.com",
-                "https://animepahe.org",
             )
         }
     }
