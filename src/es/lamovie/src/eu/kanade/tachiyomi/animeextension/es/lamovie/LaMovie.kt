@@ -531,7 +531,7 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
         }
     }
 
-    private fun primaryImageHosts(): List<String> = (STATIC_IMAGE_HOSTS + baseUrl)
+    private fun primaryImageHosts(): List<String> = listOf("$baseUrl/wp-content/uploads/", baseUrl)
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .map { it.trimEnd('/') }
@@ -602,9 +602,6 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
         private const val DEFAULT_POSTS_PER_PAGE = 24
         private const val EPISODES_PER_PAGE = 3000
 
-        private val STATIC_IMAGE_HOSTS = listOf(
-            "https://la.movie/wp-content/uploads/",
-        )
         private const val TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p"
         private val TMDB_POSTER_HOSTS = listOf(
             "$TMDB_IMAGE_BASE/w342",
