@@ -101,7 +101,7 @@ abstract class Anime4Up :
         val document = client.get("$baseUrl${anime.url}", CacheControl.FORCE_NETWORK).useAsJsoup()
         return SAnimeUpdate(
             anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
-            episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
+            episodes = if (fetchEpisodes) fetchEpisodeList(document) else episodes,
         )
     }
 
@@ -135,7 +135,19 @@ abstract class Anime4Up :
     }
 
     // ============================== Episodes ==============================
-    private fun episodeListParse(document: Document) = document.select(EPISODE_SELECTOR).map(::episodeFromElement).reversed()
+    // Newest first, split over pages of 48
+    private suspend fun fetchEpisodeList(document: Document): List<SEpisode> {
+        val episodes = mutableListOf<SEpisode>()
+        val visited = mutableSetOf(document.location())
+        var page: Document? = document
+        while (page != null) {
+            page.select(EPISODE_SELECTOR).mapTo(episodes, ::episodeFromElement)
+            page = page.selectFirst(NEXT_PAGE_SELECTOR)?.absUrl("href")
+                ?.takeIf { it.isNotEmpty() && visited.add(it) }
+                ?.let { client.get(it, CacheControl.FORCE_NETWORK).useAsJsoup() }
+        }
+        return episodes
+    }
 
     private fun episodeFromElement(element: Element) = SEpisode.create().apply {
         setUrlWithoutDomain(element.attr("href"))
@@ -251,7 +263,7 @@ abstract class Anime4Up :
         private const val ANIME_LIST_PATH = "%d9%82%d8%a7%d8%a6%d9%85%d8%a9-%d8%a7%d9%84%d8%a7%d9%86%d9%85%d9%8a"
         private const val ANIME_SELECTOR = "div.anime-grid div.anime-card-poster > div.hover"
         private const val NEXT_PAGE_SELECTOR = "div.pagination a.next"
-        private const val EPISODE_SELECTOR = "div.ehover6 > div.episodes-card-title > h3 > a, ul.all-episodes-list li > a"
+        private const val EPISODE_SELECTOR = "#episodesList div.ep_num > a"
 
         private val SUPPORTED_HOSTS = listOf("drive.google", "vidyard", "ok.ru", "mp4upload", "uqload", "voe", "shared")
         private val VIDBOM_REGEX = Regex("(?:v[aie]d[bp][aoe]?m|myvii?d|segavid|v[aei]{1,2}dshar[er]?)\\.(?:com|net|org|xyz)(?::\\d+)?/(?:embed[/-])?([A-Za-z0-9]+)")
