@@ -25,6 +25,8 @@ import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -219,7 +221,10 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
         }
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = resolveEmbedVideos(hoster.internalData.parseAs<EmbedItem>())
+    // Most extractors make blocking calls
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        resolveEmbedVideos(hoster.internalData.parseAs<EmbedItem>())
+    }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val preferredLanguage = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)
