@@ -12,6 +12,7 @@ import aniyomi.lib.vidbomextractor.VidBomExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.animeextension.ar.anime4up.extractors.SharedExtractor
 import eu.kanade.tachiyomi.animeextension.ar.anime4up.extractors.VidYardExtractor
+import eu.kanade.tachiyomi.animeextension.ar.anime4up.extractors.VnxPlayerExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -192,7 +193,7 @@ abstract class Anime4Up :
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
-        extractVideos(hoster.hosterUrl)
+        extractVideos(hoster.hosterUrl, hoster.hosterName)
     }
 
     private val uqloadExtractor by lazy { UqloadExtractor(client) }
@@ -205,13 +206,17 @@ abstract class Anime4Up :
     private val vidbomExtractor by lazy { VidBomExtractor(client) }
     private val vidyardExtractor by lazy { VidYardExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val vnxPlayerExtractor by lazy { VnxPlayerExtractor(client, headers) }
 
     private fun isSupported(url: String) = SUPPORTED_HOSTS.any { it in url } ||
+        VnxPlayerExtractor.handles(url) ||
         DOOD_REGEX.containsMatchIn(url) ||
         VIDBOM_REGEX.containsMatchIn(url) ||
         STREAMWISH_REGEX.containsMatchIn(url)
 
-    private suspend fun extractVideos(url: String): List<Video> = when {
+    private suspend fun extractVideos(url: String, name: String): List<Video> = when {
+        VnxPlayerExtractor.handles(url) -> vnxPlayerExtractor.videosFromUrl(url, name)
+
         url.contains("drive.google") -> {
             val embedUrlG = "https://gdriveplayer.to/embed2.php?link=$url"
             gdriveplayerExtractor.videosFromUrl(embedUrlG, "GdrivePlayer", headers)
