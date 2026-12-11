@@ -24,6 +24,7 @@ import keiyoushi.utils.parallelCatchingFlatMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -165,7 +166,7 @@ abstract class Cimaleek :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         val response = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK)
-        val pageUrl = response.request.url.toString()
+        val pageUrl = response.request.url
         val document = response.use { it.asJsoup() }
         return SAnimeUpdate(
             anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
@@ -185,11 +186,11 @@ abstract class Cimaleek :
     }
 
     // ============================== Episodes ==============================
-    private suspend fun episodeListParse(document: Document, url: String): List<SEpisode> {
-        if (url.contains("movies")) {
+    private suspend fun episodeListParse(document: Document, pageUrl: HttpUrl): List<SEpisode> {
+        if (pageUrl.pathSegments.first() == "movies") {
             val episode = SEpisode.create().apply {
                 name = "مشاهدة"
-                setUrlWithoutDomain("$url/watch/")
+                setUrlWithoutDomain("$pageUrl/watch/")
             }
             return listOf(episode)
         }
