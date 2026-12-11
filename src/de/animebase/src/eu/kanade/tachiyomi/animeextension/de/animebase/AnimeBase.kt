@@ -173,6 +173,7 @@ abstract class AnimeBase :
         val selector = url.toHttpUrl().queryParameter("selector") ?: return emptyList()
         val document = client.get(url).useAsJsoup()
 
+        val nameCounts = mutableMapOf<String, Int>()
         return document.select("$selector div.panel-body > button")
             .filter { it.text() in hosterSettings.keys }
             .map {
@@ -181,9 +182,11 @@ abstract class AnimeBase :
                     "0" -> "SUB"
                     else -> "DUB"
                 }
+                val name = "$language $server"
+                val count = nameCounts.merge(name, 1, Int::plus)!!
                 Hoster(
                     hosterUrl = hosterSettings[server]!! + it.attr("data-streamlink"),
-                    hosterName = "$language $server",
+                    hosterName = if (count > 1) "$name $count" else name,
                     internalData = server,
                 )
             }
