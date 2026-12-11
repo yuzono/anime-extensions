@@ -36,7 +36,7 @@ abstract class Xnxx :
     private val preferences by getPreferencesLazy()
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
+        val sdf = SimpleDateFormat("yyyy-MM", Locale.ROOT)
         val currentDate = sdf.format(Date())
         return animesPage("$baseUrl/best/$currentDate/${page - 1}".toHttpUrl())
     }
