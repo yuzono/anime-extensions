@@ -134,7 +134,7 @@ abstract class AnimeBase :
 
     // ============================== Episodes ==============================
     private fun episodeListParse(document: Document) = document.select("div.tab-content > div > div.panel")
-        .map(::episodeFromElement)
+        .mapNotNull(::episodeFromElement)
         .sortedWith(
             compareBy(
                 { it.name.startsWith("Film ") },
@@ -143,18 +143,20 @@ abstract class AnimeBase :
             ),
         ).reversed()
 
-    private fun episodeFromElement(element: Element) = SEpisode.create().apply {
-        val epname = element.selectFirst("h3")?.text() ?: "Episode 1"
-        val language = when (element.selectFirst("button")?.attr("data-dubbed").orEmpty()) {
-            "0" -> "Subbed"
-            else -> "Dubbed"
-        }
+    private fun episodeFromElement(element: Element): SEpisode? {
+        val selectorClass = element.classNames().firstOrNull { it.startsWith("episode-div") } ?: return null
+        return SEpisode.create().apply {
+            val epname = element.selectFirst("h3")?.text() ?: "Episode 1"
+            val language = when (element.selectFirst("button")?.attr("data-dubbed").orEmpty()) {
+                "0" -> "Subbed"
+                else -> "Dubbed"
+            }
 
-        name = epname
-        scanlator = language
-        episode_number = epname.substringBefore(":").substringAfter(" ").toFloatOrNull() ?: 0F
-        val selectorClass = element.classNames().first { it.startsWith("episode-div") }
-        setUrlWithoutDomain(element.baseUri() + "?selector=div.panel.$selectorClass")
+            name = epname
+            scanlator = language
+            episode_number = epname.substringBefore(":").substringAfter(" ").toFloatOrNull() ?: 0F
+            setUrlWithoutDomain(element.baseUri() + "?selector=div.panel.$selectorClass")
+        }
     }
 
     // ============================ Video Links =============================
