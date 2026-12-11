@@ -68,7 +68,11 @@ abstract class Cimaleek :
         val categoryFilter = filterList.find { it is CategoryFilter } as CategoryFilter
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
         val url = if (query.isNotBlank()) {
-            "$baseUrl/page/$page?s=$query"
+            baseUrl.toHttpUrl().newBuilder()
+                .addPathSegments("page/$page")
+                .addQueryParameter("s", query)
+                .build()
+                .toString()
         } else {
             val url = baseUrl.toHttpUrl().newBuilder()
             if (sectionFilter.state != 0) {
