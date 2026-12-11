@@ -6,22 +6,25 @@ import keiyoushi.network.get
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
+import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 
 /** The site's own servers: a JW Player page with one HLS stream and external subtitles. */
 class VnxPlayerExtractor(private val client: OkHttpClient, private val headers: Headers) {
     suspend fun videosFromUrl(url: String, name: String): List<Video> {
-        val script = client.get(url, headers).useAsJsoup()
+        // The stream url carries a token, so never reuse a cached page
+        val script = client.get(url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
             .selectFirst("script:containsData(streamUrl)")?.data()
             ?: return emptyList()
         val streamUrl = STREAM_URL_REGEX.find(script)?.groupValues?.get(1)?.parseAs<String>()
             ?.takeIf(String::isNotEmpty)
             ?: return emptyList()
-        val subtitles = TRACKS_REGEX.find(script)?.groupValues?.get(1)
-            ?.parseAs<List<VnxTrack>>()
-            ?.map { Track(it.file, it.label) }
-            .orEmpty()
+        val subtitles = runCatching {
+            TRACKS_REGEX.find(script)?.groupValues?.get(1)
+                ?.parseAs<List<VnxTrack>>()
+                ?.map { Track(it.file, it.label) }
+        }.getOrNull().orEmpty()
         return listOf(Video(videoUrl = streamUrl, videoTitle = name, subtitleTracks = subtitles))
     }
 
