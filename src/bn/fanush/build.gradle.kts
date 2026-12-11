@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Fanush"
-    className = "Fanush"
     versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
@@ -14,6 +13,6 @@ yuzono {
 
     source {
         lang = "bn"
-        baseUrl { custom("https://example.com") }
+        baseUrl { custom("http://103.132.95.221:8096") }
     }
 }
