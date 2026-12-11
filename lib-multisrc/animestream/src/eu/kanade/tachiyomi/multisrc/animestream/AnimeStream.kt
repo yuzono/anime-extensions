@@ -143,7 +143,7 @@ abstract class AnimeStream :
     protected open fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = AnimeStreamFilters.getSearchParameters(filters)
         return if (query.isNotEmpty()) {
-            "$baseUrl/page/$page/?s=$query"
+            textSearchUrl(page, query)
         } else {
             val multiString = buildString {
                 if (params.genres.isNotEmpty()) append(params.genres + "&")
@@ -154,6 +154,14 @@ abstract class AnimeStream :
             "$animeListUrl/?page=$page&$multiString&status=${params.status}&type=${params.type}&sub=${params.sub}&order=${params.order}"
         }
     }
+
+    protected fun textSearchUrl(page: Int, query: String): String = baseUrl.toHttpUrl().newBuilder()
+        .addPathSegment("page")
+        .addPathSegment(page.toString())
+        .addPathSegment("")
+        .addQueryParameter("s", query)
+        .build()
+        .toString()
 
     protected open fun searchAnimeSelector() = "div.listupd article a.tip"
 

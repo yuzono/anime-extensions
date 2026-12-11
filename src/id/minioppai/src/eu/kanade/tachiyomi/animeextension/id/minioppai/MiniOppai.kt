@@ -87,7 +87,7 @@ abstract class MiniOppai : AnimeStream() {
     override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = MiniOppaiFilters.getSearchParameters(filters)
         return if (query.isNotEmpty()) {
-            "$baseUrl/page/$page/?s=$query"
+            textSearchUrl(page, query)
         } else {
             val multiString = listOf(
                 params.genres,

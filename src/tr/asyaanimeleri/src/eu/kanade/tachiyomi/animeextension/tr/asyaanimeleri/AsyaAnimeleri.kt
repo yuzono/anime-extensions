@@ -40,7 +40,7 @@ abstract class AsyaAnimeleri : AnimeStream() {
     override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = AsyaAnimeleriFilters.getSearchParameters(filters)
         return if (query.isNotEmpty()) {
-            "$baseUrl/page/$page/?s=$query"
+            textSearchUrl(page, query)
         } else {
             val additional = params.run { listOf(genres, studios, countries, networks) }
                 .filter(String::isNotBlank)
