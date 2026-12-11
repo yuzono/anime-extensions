@@ -187,9 +187,7 @@ abstract class FASELHD :
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.quality
-        return sortedWith(
-            compareBy { it.videoTitle.contains(quality) },
-        ).reversed()
+        return sortedByDescending { it.videoTitle.contains(quality) }
     }
 
     // ============================ Filters =============================
