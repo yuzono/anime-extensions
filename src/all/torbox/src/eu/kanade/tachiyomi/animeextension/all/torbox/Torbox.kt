@@ -29,6 +29,7 @@ import keiyoushi.utils.toJsonString
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okio.IOException
@@ -125,7 +126,7 @@ abstract class Torbox :
                         addQueryParameter("offset", ((page - 1) * LIMIT).toString())
                     }.build()
 
-                    client.get(url).parseAs<DataDto<List<ListDataDto>>>()
+                    client.get(url, CacheControl.FORCE_NETWORK).parseAs<DataDto<List<ListDataDto>>>()
                         .data
                         .map { it.toInfoDataDto(type) }
                         .also {
@@ -286,7 +287,7 @@ abstract class Torbox :
             addQueryParameter("token", requireApiKey())
         }.build()
 
-        val videoUrl = client.get(url).parseAs<DataDto<String>>().data
+        val videoUrl = client.get(url, CacheControl.FORCE_NETWORK).parseAs<DataDto<String>>().data
 
         return listOf(
             Video(
@@ -311,7 +312,7 @@ abstract class Torbox :
             addQueryParameter("id", id.toString())
         }.build()
 
-        return client.get(url)
+        return client.get(url, CacheControl.FORCE_NETWORK)
             .parseAs<DataDto<ListDataDto>>()
             .data.toInfoDataDto(type)
     }
