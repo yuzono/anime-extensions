@@ -22,6 +22,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import java.text.SimpleDateFormat
@@ -224,7 +225,14 @@ abstract class Subsplease :
 
     // Search
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = GET("$baseUrl/api/?f=search&tz=Europe/Berlin&s=$query")
+    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+        val url = "$baseUrl/api/".toHttpUrl().newBuilder()
+            .addQueryParameter("f", "search")
+            .addQueryParameter("tz", "Europe/Berlin")
+            .addQueryParameter("s", query)
+            .build()
+        return GET(url)
+    }
 
     override fun searchAnimeParse(response: Response): AnimesPage {
         val responseString = response.body.string()
