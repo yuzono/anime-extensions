@@ -44,7 +44,7 @@ abstract class GoogleDriveIndex :
     ConfigurableAnimeSource {
 
     override val baseUrl: String
-        get() = preferences.domainList.split(",").first().removeName()
+        get() = preferences.domainList.split(",").first().trim().removeName()
 
     private var pageToken: String? = ""
 
@@ -168,7 +168,7 @@ abstract class GoogleDriveIndex :
 
     private fun getDomains(): Array<Pair<String, String>> {
         if (preferences.domainList.isBlank()) return emptyArray()
-        return preferences.domainList.split(",").map {
+        return preferences.domainList.split(",").map(String::trim).map {
             val match = URL_REGEX.matchEntire(it)!!
             val name = match.groups["name"]
                 ?.value?.substringAfter("[")?.substringBeforeLast("]")
