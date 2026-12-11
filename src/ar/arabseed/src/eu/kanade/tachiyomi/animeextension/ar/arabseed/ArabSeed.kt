@@ -122,8 +122,10 @@ abstract class ArabSeed :
         genre = document.select("ul.info__area__ul > li:has(div.title__kit:contains(نوع العرض)) ul.tags__list a")
             .eachText().joinToString().ifEmpty { null }
         description = document.selectFirst("div.post__story")?.text()
+        // Series are listed by their episodes' pages, which carry the season's episode list
         status = when {
             document.location().contains("/selary/") -> SAnime.UNKNOWN
+            document.selectFirst(EPISODE_SELECTOR) != null -> SAnime.UNKNOWN
             else -> SAnime.COMPLETED
         }
     }
