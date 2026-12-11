@@ -38,7 +38,7 @@ abstract class DebridIndex :
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val tokenKey = requireToken()
-        val debridProvider = preferences.getString(PREF_DEBRID_KEY, "RealDebrid")!!.lowercase()
+        val debridProvider = debridProvider().lowercase()
         return client.get("$baseUrl/$debridProvider=$tokenKey/catalog/other/torrentio-$debridProvider.json")
             .parseAs<RootFiles>()
             .toAnimesPage()
@@ -73,7 +73,7 @@ abstract class DebridIndex :
         val searchQuery = query.removePrefix(PREFIX_SEARCH)
 
         val tokenKey = requireToken()
-        val debridProvider = preferences.getString(PREF_DEBRID_KEY, "RealDebrid")
+        val debridProvider = debridProvider()
         // Used Debrid Search v0.1.8 https://68d69db7dc40-debrid-search.baby-beamup.club/configure
         val url = "https://68d69db7dc40-debrid-search.baby-beamup.club/%7B%22DebridProvider%22%3A%22$debridProvider%22%2C%22DebridApiKey%22%3A%22$tokenKey%22%7D/catalog/other/debridsearch/"
             .toHttpUrl().newBuilder()
@@ -98,7 +98,7 @@ abstract class DebridIndex :
     // ============================== Episodes ==============================
     private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
         val tokenKey = requireToken()
-        val debridProvider = preferences.getString(PREF_DEBRID_KEY, "RealDebrid")!!.lowercase()
+        val debridProvider = debridProvider().lowercase()
         val files = client.get("$baseUrl/$debridProvider=$tokenKey/meta/other/${anime.url}.json")
             .parseAs<SubFiles>()
         return files.meta?.videos?.mapIndexed { index, video ->
@@ -127,6 +127,12 @@ abstract class DebridIndex :
         ?.takeUnless { it.isBlank() || it == PREF_TOKEN_DEFAULT }
         ?: throw Exception("Please enter the token in extension settings.")
 
+    // Older versions stored the default as "realdebrid"
+    private fun debridProvider(): String {
+        val stored = preferences.getString(PREF_DEBRID_KEY, null)
+        return PREF_DEBRID_VALUES.firstOrNull { it.equals(stored, ignoreCase = true) } ?: PREF_DEBRID_DEFAULT
+    }
+
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         // Debrid provider
         ListPreference(screen.context).apply {
@@ -134,7 +140,7 @@ abstract class DebridIndex :
             title = "Debird Provider"
             entries = PREF_DEBRID_ENTRIES
             entryValues = PREF_DEBRID_VALUES
-            setDefaultValue("realdebrid")
+            setDefaultValue(PREF_DEBRID_DEFAULT)
             summary = "Don't forget to enter your token key."
 
             setOnPreferenceChangeListener { _, newValue ->
@@ -182,6 +188,7 @@ abstract class DebridIndex :
 
         // Debird
         private const val PREF_DEBRID_KEY = "debrid_provider"
+        private const val PREF_DEBRID_DEFAULT = "RealDebrid"
         private val PREF_DEBRID_ENTRIES = arrayOf(
             "RealDebrid",
             "Premiumize",
