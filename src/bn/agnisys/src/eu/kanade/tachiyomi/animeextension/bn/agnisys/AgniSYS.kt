@@ -11,139 +11,48 @@ import eu.kanade.tachiyomi.multisrc.jellyfin.ItemDto
 import eu.kanade.tachiyomi.multisrc.jellyfin.ItemListDto
 import eu.kanade.tachiyomi.multisrc.jellyfin.ItemType
 import eu.kanade.tachiyomi.multisrc.jellyfin.Jellyfin
-import eu.kanade.tachiyomi.multisrc.jellyfin.buildAuthHeader
-import eu.kanade.tachiyomi.network.GET
+import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
-class AgniSYS : Jellyfin("AgniSYS", "bn") {
-    override val defaultBaseUrl = "http://182.252.81.180:8096"
+@Source
+abstract class AgniSYS : Jellyfin() {
     override val defaultUsername = "vibe"
     override val defaultPassword = "121121"
 
-    override fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        CategoryFilter(CATEGORIES),
-        GenreFilter(),
-        SortFilter(),
-        YearFilter(),
-    )
+    // ============================== Search ================================
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val startIndex = (page - 1) * 20
+        ensureLoggedIn()
+        val parentId = filters.firstInstanceOrNull<LibraryFilter>()?.selectedId()?.takeIf { it.isNotBlank() }
 
-        val categoryFilter = filters.filterIsInstance<CategoryFilter>().firstOrNull()
-        val parentId = categoryFilter?.selectedId()?.takeIf { it.isNotBlank() }
-
-        val url = baseItemsUrl(startIndex, parentId).newBuilder().apply {
+        val url = baseItemsUrl((page - 1) * PAGE_SIZE, parentId).newBuilder().apply {
             if (query.isNotBlank()) setQueryParameter("SearchTerm", query)
 
             for (filter in filters) {
                 when (filter) {
-                    is GenreFilter -> {
-                        val genre = filter.selectedGenre()
-                        if (genre != null) setQueryParameter("Genres", genre)
-                    }
+                    is GenreFilter -> filter.selectedGenre()?.let { setQueryParameter("Genres", it) }
 
-                    is SortFilter -> {
+                    is AgniSortFilter -> {
                         setQueryParameter("SortBy", filter.sortValue())
                         setQueryParameter("SortOrder", if (filter.isAscending()) "Ascending" else "Descending")
                     }
 
-                    is YearFilter -> {
-                        val year = filter.state.trim()
-                        if (year.isNotBlank()) setQueryParameter("Years", year)
-                    }
+                    is YearFilter -> filter.state.trim().takeIf { it.isNotBlank() }?.let { setQueryParameter("Years", it) }
 
                     else -> {}
                 }
             }
         }.build()
-        return parseItemsPageLocal(url, page)
+        return parseItemsPage(url, page)
     }
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val startIndex = (page - 1) * 20
-        val url = getItemsUrl(startIndex).newBuilder().apply {
-            setQueryParameter("SortBy", "DateCreated,SortName")
-            setQueryParameter("SortOrder", "Descending")
-        }.build()
-        return parseItemsPageLocal(url, page)
-    }
-
-    private suspend fun parseItemsPageLocal(url: HttpUrl, page: Int): AnimesPage {
-        val newUrl = url.newBuilder().apply {
-            val existingFields = url.queryParameter("Fields")
-            val fields = if (existingFields.isNullOrEmpty()) "Path" else "$existingFields,Path"
-            setQueryParameter("Fields", fields)
-        }.build()
-
-        val body = client.newCall(GET(newUrl)).execute().use { it.body.string() }
-        val jsonElement = json.parseToJsonElement(body).jsonObject
-        val itemsArray = jsonElement["Items"]?.jsonArray ?: emptyList()
-
-        val filteredItems = itemsArray.filterNot { item ->
-            val path = item.jsonObject["Path"]?.jsonPrimitive?.contentOrNull ?: ""
-            val segments = path.split(Regex("[\\\\/]"))
-            segments.any { segment ->
-                segment.equals("Tutorials", ignoreCase = true) ||
-                    segment.equals("Song", ignoreCase = true) ||
-                    segment.equals("Playlists", ignoreCase = true)
-            }
-        }
-
-        val filteredJson = buildJsonObject {
-            put("Items", JsonArray(filteredItems))
-            put("TotalRecordCount", jsonElement["TotalRecordCount"] ?: JsonPrimitive(0))
-        }
-
-        val items = json.decodeFromJsonElement<ItemListDto>(filteredJson)
-        val animeList = items.items.map { it.toSAnime(baseUrl, userId) }
-        return AnimesPage(animeList, 20 * page < items.totalRecordCount)
-    }
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val item = client.newCall(GET(anime.url)).execute().parseAs<ItemDto>(json)
-        val showThumbnails = preferences.getBoolean("pref_show_thumbnails", true)
-        val showSummary = preferences.getBoolean("pref_show_summary", true)
-        val episodeTemplate = preferences.getString("pref_episode_name_template", "{seasonShort}{numberShort} - {title}") ?: "{seasonShort}{numberShort} - {title}"
-        return if (item.type == ItemType.Folder || item.type == ItemType.BoxSet) {
-            val childUrl = "$baseUrl/Users/$userId/Items?ParentId=${item.id}&Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&SortOrder=Ascending&Fields=MediaSources,OriginalTitle,SortName,Overview,BackdropImageTags&Limit=500"
-            val children = client.newCall(GET(childUrl)).execute().parseAs<ItemListDto>(json)
-            children.items.mapIndexed { idx, child ->
-                child.toSEpisode(baseUrl, userId, showThumbnails, showSummary, episodeTemplate).also { it.episode_number = (idx + 1).toFloat() }
-            }
-        } else {
-            listOf(item.toSEpisode(baseUrl, userId, showThumbnails, showSummary, episodeTemplate))
-        }
-    }
-
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val item = client.newCall(GET(episode.url)).execute().parseAs<ItemDto>(json)
-        val videoHeaders = Headers.headersOf("Authorization", buildAuthHeader(deviceInfo, accessToken))
-        val streams = mutableListOf<Video>()
-
-        val directUrl = "$baseUrl/Videos/${item.id}/stream?static=True&api_key=$accessToken"
-        streams.add(Video(videoUrl = directUrl, videoTitle = "Direct Stream", headers = videoHeaders))
-
-        val hlsUrl = "$baseUrl/Videos/${item.id}/master.m3u8?api_key=$accessToken&VideoCodec=h264&AudioCodec=aac&MaxStreamingBitrate=8000000"
-        streams.add(Video(videoUrl = hlsUrl, videoTitle = "HLS (8Mbps)", headers = videoHeaders))
-
-        return streams
-    }
-
-    private fun baseItemsUrl(startIndex: Int, parentId: String? = null): HttpUrl = "$baseUrl/Users/$userId/Items".toHttpUrl().newBuilder().apply {
+    private fun baseItemsUrl(startIndex: Int, parentId: String?): HttpUrl = "$baseUrl/Users/$userId/Items".toHttpUrl().newBuilder().apply {
         addQueryParameter("StartIndex", startIndex.toString())
-        addQueryParameter("Limit", "20")
+        addQueryParameter("Limit", PAGE_SIZE.toString())
         addQueryParameter("ImageTypeLimit", "1")
         addQueryParameter("EnableImageTypes", "Primary")
         addQueryParameter("Fields", "Genres,Studios,Overview,ProductionYear,CommunityRating,OfficialRating")
@@ -152,46 +61,128 @@ class AgniSYS : Jellyfin("AgniSYS", "bn") {
 
         if (parentId != null) {
             addQueryParameter("ParentId", parentId)
-            addQueryParameter("IncludeItemTypes", "Movie,Folder")
+            addQueryParameter("IncludeItemTypes", "Movie,Folder,BoxSet,Series")
         } else {
             addQueryParameter("Recursive", "true")
-            addQueryParameter("IncludeItemTypes", "Movie")
+            addQueryParameter("IncludeItemTypes", "Movie,Series")
         }
     }.build()
 
-    private class CategoryFilter(cats: List<Pair<String, String>>) : AnimeFilter.Select<String>("Library", cats.map { it.first }.toTypedArray()) {
-        val cats = cats
-        fun selectedId() = cats[state].second
+    // Hides the tutorials, songs and playlists libraries from every listing
+    override suspend fun parseItemsPage(url: HttpUrl, page: Int): AnimesPage {
+        val fields = listOfNotNull(url.queryParameter("Fields")?.takeIf { it.isNotEmpty() }, "Path").joinToString(",")
+        val withPath = url.newBuilder().setQueryParameter("Fields", fields).build()
+
+        val items = client.get(withPath).parseAs<ItemListDto>(json)
+        val animeList = items.items
+            .filterNot { item -> item.path.orEmpty().split(PATH_SEPARATOR_REGEX).any { it.lowercase() in HIDDEN_FOLDERS } }
+            .map { it.toSAnime(baseUrl) }
+        return AnimesPage(animeList, PAGE_SIZE * page < items.totalRecordCount)
+    }
+
+    // ============================== Episodes ==============================
+
+    override suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
+        if (anime.url.substringAfter('#', "").startsWith("series")) return super.fetchEpisodes(anime)
+
+        ensureLoggedIn()
+        val detailUrl = itemUrl(anime.url).addQueryParameter("Fields", EPISODE_FIELDS).build()
+        val item = client.get(detailUrl).parseAs<ItemDto>(json)
+        if (item.type != ItemType.Folder && item.type != ItemType.BoxSet) {
+            return listOf(item.toEpisode())
+        }
+
+        val childrenUrl = "$baseUrl/Users/$userId/Items".toHttpUrl().newBuilder()
+            .addQueryParameter("ParentId", item.id)
+            .addQueryParameter("Recursive", "true")
+            .addQueryParameter("IncludeItemTypes", "Movie")
+            .addQueryParameter("SortBy", "SortName")
+            .addQueryParameter("SortOrder", "Ascending")
+            .addQueryParameter("Fields", EPISODE_FIELDS)
+            .build()
+        return fetchAllItems(childrenUrl, limit = 500)
+            .mapIndexed { index, child ->
+                child.toEpisode().apply {
+                    // Each entry is a different movie: keep its title instead of the generic "Movie"
+                    name = child.name
+                    episode_number = (index + 1).toFloat()
+                }
+            }
+            .reversed()
+    }
+
+    // =============================== Videos ===============================
+
+    override suspend fun fetchVideos(episode: SEpisode): List<Video> {
+        ensureLoggedIn()
+        val detailUrl = itemUrl(episode.url).addQueryParameter("Fields", "MediaSources").build()
+        val item = client.get(detailUrl).parseAs<ItemDto>(json)
+        // Both streams play the default media source of the item
+        val subtitles = item.mediaSources?.firstOrNull()?.let { subtitleTracks(item.id, it) }.orEmpty()
+        val directUrl = streamUrl("$baseUrl/Videos/${item.id}/stream?static=True")
+        val hlsUrl = streamUrl("$baseUrl/Videos/${item.id}/master.m3u8?VideoCodec=h264&AudioCodec=aac&MaxStreamingBitrate=8000000")
+        return listOf(
+            Video(
+                videoUrl = directUrl,
+                videoTitle = "Direct Stream",
+                headers = streamHeaders(directUrl),
+                subtitleTracks = subtitles,
+            ),
+            Video(
+                videoUrl = hlsUrl,
+                videoTitle = "HLS (8Mbps)",
+                headers = streamHeaders(hlsUrl),
+                subtitleTracks = subtitles,
+            ),
+        )
+    }
+
+    // ============================== Filters ===============================
+
+    override fun getFilterList() = AnimeFilterList(
+        LibraryFilter(LIBRARIES),
+        GenreFilter(),
+        AgniSortFilter(),
+        YearFilter(),
+    )
+
+    private class LibraryFilter(private val libraries: List<Pair<String, String>>) : AnimeFilter.Select<String>("Library", libraries.map { it.first }.toTypedArray()) {
+        fun selectedId() = libraries[state].second
     }
 
     private class GenreFilter : AnimeFilter.Select<String>("Genre", GENRES.toTypedArray()) {
         fun selectedGenre() = if (state == 0) null else GENRES[state]
     }
 
-    private class SortFilter : AnimeFilter.Sort("Sort by", SORT_OPTIONS, Selection(0, true)) {
-        fun sortValue() = SORT_VALUES[state!!.index]
-        fun isAscending() = state!!.ascending
+    private class AgniSortFilter : AnimeFilter.Sort("Sort by", SORT_OPTIONS, Selection(0, true)) {
+        fun sortValue() = SORT_VALUES[state?.index ?: 0]
+        fun isAscending() = state?.ascending ?: true
     }
 
     private class YearFilter : AnimeFilter.Text("Year (e.g. 2024)")
 
     companion object {
-        private val CATEGORIES = listOf(
-            Pair("All Libraries", ""),
-            Pair("Bangla Movies", "d6d7796e127b01138f8c2c4dc4b60f02"),
-            Pair("Bollywood Movies", "21f5d92db0a8d1a5d0f526c8d8bca689"),
-            Pair("Hollywood Movies", "cb65dd976efcaf208a83ba21856d1f67"),
-            Pair("Animation Movies", "36b7cb06a8877931044683388b8dcc1f"),
-            Pair("Horror Movies", "2ee7ab9a0e71901f8c71f54989f7ccdc"),
-            Pair("Turkish Movies", "7e8896a2a0224459ee27eca3755892a5"),
-            Pair("Iranian Movies", "e9b085bb5dc880331ea45e3b69fdbd02"),
-            Pair("Korean & Hindi Movies", "a11aa43a6f987ab76773430ae0dee4db"),
-            Pair("Chinese Movies", "b7e59048a8aaa09c96afc730dc18124a"),
-            Pair("Web Series", "2704a4f904f147fd945a4f5b25ffa320"),
-            Pair("IMDB Top Movies", "cf72f09a5e3ed3b3b412def312048962"),
-            Pair("Tutorials", "0c3958d909ab63aeb7021619ffa5cac1"),
-            Pair("Collections", "9d7ad6afe9afa2dab1a2f6e00ad28fa6"),
-            Pair("Music Videos", "92f75a1a41e354235f4aded775720801"),
+        private val PATH_SEPARATOR_REGEX = Regex("[\\\\/]")
+        private val HIDDEN_FOLDERS = setOf("tutorials", "song", "playlists")
+
+        private const val EPISODE_FIELDS = "MediaSources,OriginalTitle,SortName,Overview,BackdropImageTags"
+
+        private val LIBRARIES = listOf(
+            "All Libraries" to "",
+            "Bangla Movies" to "d6d7796e127b01138f8c2c4dc4b60f02",
+            "Bollywood Movies" to "21f5d92db0a8d1a5d0f526c8d8bca689",
+            "Hollywood Movies" to "cb65dd976efcaf208a83ba21856d1f67",
+            "Animation Movies" to "36b7cb06a8877931044683388b8dcc1f",
+            "Horror Movies" to "2ee7ab9a0e71901f8c71f54989f7ccdc",
+            "Turkish Movies" to "7e8896a2a0224459ee27eca3755892a5",
+            "Iranian Movies" to "e9b085bb5dc880331ea45e3b69fdbd02",
+            "Korean & Hindi Movies" to "a11aa43a6f987ab76773430ae0dee4db",
+            "Chinese Movies" to "b7e59048a8aaa09c96afc730dc18124a",
+            "Web Series" to "2704a4f904f147fd945a4f5b25ffa320",
+            "IMDB Top Movies" to "cf72f09a5e3ed3b3b412def312048962",
+            "Tutorials" to "0c3958d909ab63aeb7021619ffa5cac1",
+            "Collections" to "9d7ad6afe9afa2dab1a2f6e00ad28fa6",
+            "Music Videos" to "92f75a1a41e354235f4aded775720801",
         )
 
         private val GENRES = listOf(
