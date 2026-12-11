@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import keiyoushi.source.stream.StreamInterceptor
 import okhttp3.Headers
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -108,7 +109,7 @@ class SubtitleInterceptor : StreamInterceptor {
 
     /** Resolves [tracks] in the background, so the player finds them cached. */
     fun warmUp(client: OkHttpClient, tracks: List<Track>, headers: Headers) {
-        tracks.filter { cached(it.url) == null }.forEach { track ->
+        tracks.filter { cached(it.url.toHttpUrlOrNull()?.toString() ?: it.url) == null }.forEach { track ->
             runCatching {
                 warmUpPool.execute {
                     runCatching {

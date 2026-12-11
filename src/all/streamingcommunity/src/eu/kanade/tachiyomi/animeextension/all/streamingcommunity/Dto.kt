@@ -221,3 +221,10 @@ class StreamServer(
     // `active` is not always a keyword - live pages emit the number 1 for the selected mirror.
     val isActive get() = active?.content == "true" || active?.content == "1"
 }
+
+@Serializable
+class HosterData(
+    val playlistUrl: String,
+    val fallbackUrl: String?,
+    val warmUp: Boolean,
+)

@@ -33,6 +33,7 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonString
 import keiyoushi.utils.tryParse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -360,24 +361,35 @@ abstract class StreamingCommunity :
             .orEmpty()
             .sortedByDescending(StreamServer::isActive)
 
+        val masterPlUrl = buildMasterPlaylistUrl(playlistUrl, token, expires, canPlayFhd)
+
+        // A failing mirror falls back to the plain master playlist. Only the first
+        // hoster warms its subtitles up: the mirrors list the same tracks, under
+        // urls that differ only in the mirror parameter.
         return servers.mapIndexed { index, server ->
             val serverPlaylistUrl = buildMasterPlaylistUrl(server.url, token, expires, canPlayFhd)
             Hoster(
                 hosterUrl = serverPlaylistUrl,
                 hosterName = server.name ?: "Server ${index + 1}",
-                internalData = serverPlaylistUrl,
+                internalData = HosterData(serverPlaylistUrl, masterPlUrl, warmUp = index == 0).toJsonString(),
             )
         }.ifEmpty {
-            val masterPlUrl = buildMasterPlaylistUrl(playlistUrl, token, expires, canPlayFhd)
-            listOf(Hoster(hosterUrl = masterPlUrl, hosterName = "VixCloud", internalData = masterPlUrl))
+            listOf(Hoster(hosterUrl = masterPlUrl, hosterName = "VixCloud", internalData = HosterData(masterPlUrl, null, warmUp = true).toJsonString()))
         }
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val data = hoster.internalData.parseAs<HosterData>()
         val videos = withContext(Dispatchers.IO) {
-            playlistUtils.extractFromHls(playlistUrl = hoster.internalData)
+            runCatching { playlistUtils.extractFromHls(playlistUrl = data.playlistUrl) }
+                .onFailure { Log.w(TAG, "Mirror failed: ${data.playlistUrl}: $it") }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?: data.fallbackUrl?.takeIf { it != data.playlistUrl }
+                    ?.let { playlistUtils.extractFromHls(playlistUrl = it) }
+                    .orEmpty()
         }
-        return videos.dedupeTracks()
+        return videos.dedupeTracks(data.warmUp)
     }
 
     /**
@@ -387,15 +399,29 @@ abstract class StreamingCommunity :
      * the HLS renditions they already are. Both are deduplicated: a playlist that
      * advertises the same rendition twice would otherwise list each language twice.
      */
-    private fun List<Video>.dedupeTracks(): List<Video> {
+    private fun List<Video>.dedupeTracks(warmUp: Boolean): List<Video> {
+        // Every argument instead of copy(): both apps have exactly these constructors
         val videos = map { video ->
-            video.copy(
+            Video(
+                videoUrl = video.videoUrl,
+                videoTitle = video.videoTitle,
+                resolution = video.resolution,
+                bitrate = video.bitrate,
                 headers = video.headers ?: headers,
+                preferred = video.preferred,
                 subtitleTracks = video.subtitleTracks.distinctBy(Track::url),
                 audioTracks = video.audioTracks.distinctBy(Track::url),
+                timestamps = video.timestamps,
+                mpvArgs = video.mpvArgs,
+                ffmpegStreamArgs = video.ffmpegStreamArgs,
+                ffmpegVideoArgs = video.ffmpegVideoArgs,
+                internalData = video.internalData,
+                initialized = video.initialized,
             )
         }
-        videos.firstOrNull()?.let { subtitleInterceptor.warmUp(client, it.subtitleTracks, it.headers ?: headers) }
+        if (warmUp) {
+            videos.firstOrNull()?.let { subtitleInterceptor.warmUp(client, it.subtitleTracks, it.headers ?: headers) }
+        }
         return videos
     }
 
