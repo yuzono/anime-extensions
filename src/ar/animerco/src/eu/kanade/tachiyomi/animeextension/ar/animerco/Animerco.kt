@@ -113,12 +113,10 @@ abstract class Animerco :
     }
 
     private fun animeDetailsParse(document: Document) = SAnime.create().apply {
-        document.selectFirst("a.poster")?.run {
-            thumbnail_url = attr("data-src")
-            title = attr("title").ifEmpty {
-                document.selectFirst("div.media-title h1")!!.text()
-            }
-        }
+        val poster = document.selectFirst("a.poster")
+        thumbnail_url = poster?.absUrl("data-src")
+        title = poster?.attr("title")?.ifEmpty { null }
+            ?: document.selectFirst("div.media-title h1")!!.text()
 
         val infosDiv = document.selectFirst("ul.media-info")
         author = infosDiv?.select("li:contains(الشبكات) a")
