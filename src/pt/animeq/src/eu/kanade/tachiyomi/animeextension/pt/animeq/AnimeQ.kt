@@ -201,19 +201,15 @@ abstract class AnimeQ : DooPlay() {
     }
 
     override suspend fun fetchGenresList() {
-        if (hasFetchedGenresArray || !fetchGenres) return
+        if (hasFetchedGenresArray) return
 
-        runCatching {
-            client.get(genresListUrl())
-                .parseAs<List<GenreDto>>()
-                .let(::genresListParse)
-                .let { items ->
-                    if (items.isNotEmpty()) {
-                        genresArray = items
-                        hasFetchedGenresArray = true
-                    }
-                }
-        }.onFailure { it.printStackTrace() }
+        val items = client.get(genresListUrl())
+            .parseAs<List<GenreDto>>()
+            .let(::genresListParse)
+        if (items.isNotEmpty()) {
+            genresArray = items
+            hasFetchedGenresArray = true
+        }
     }
 
     fun genresListParse(genres: List<GenreDto>): Array<Pair<String, String>> {

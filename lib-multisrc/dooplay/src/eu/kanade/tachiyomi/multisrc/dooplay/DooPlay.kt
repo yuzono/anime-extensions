@@ -19,6 +19,9 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
 import okhttp3.FormBody
@@ -79,7 +82,7 @@ abstract class DooPlay :
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val document = client.get(popularAnimeUrl(page)).useAsJsoup()
-        fetchGenresList()
+        loadGenres()
         return popularAnimeParse(document)
     }
 
@@ -361,7 +364,7 @@ abstract class DooPlay :
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val document = client.get(latestUpdatesUrl(page)).useAsJsoup()
-        fetchGenresList()
+        loadGenres()
         return latestUpdatesParse(document)
     }
 
@@ -413,21 +416,31 @@ abstract class DooPlay :
         AnimeFilterList()
     }
 
+    private val genresMutex = Mutex()
+
+    /** Runs [fetchGenresList] one call at a time, so concurrent listings fetch the genres once. */
+    private suspend fun loadGenres() {
+        if (!fetchGenres) return
+        genresMutex.withLock {
+            try {
+                fetchGenresList()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
     /**
-     * Fetch the genres from the source to be used in the filters.
+     * Fetch the genres from the source to be used in the filters, unless they are already there.
+     * Calls never overlap, and a failure only leaves the filters without genres.
      */
     protected open suspend fun fetchGenresList() {
-        if (!this::genresArray.isInitialized && fetchGenres) {
-            runCatching {
-                client.get(genresListUrl())
-                    .useAsJsoup()
-                    .let(::genresListParse)
-                    .let { items ->
-                        if (items.isNotEmpty()) {
-                            genresArray = items
-                        }
-                    }
-            }.onFailure { it.printStackTrace() }
+        if (this::genresArray.isInitialized) return
+        val items = client.get(genresListUrl()).useAsJsoup().let(::genresListParse)
+        if (items.isNotEmpty()) {
+            genresArray = items
         }
     }
 
