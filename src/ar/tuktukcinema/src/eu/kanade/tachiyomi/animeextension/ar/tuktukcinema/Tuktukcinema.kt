@@ -169,14 +169,13 @@ abstract class Tuktukcinema :
             } else {
                 client.get(seasonUrl).useAsJsoup()
             }
-            val seasonNum = if (seasonsDOM.size == 1) "1" else seasonText.filter { it.isDigit() }.ifEmpty { "0" }
             seasonDoc.select("section.allepcont a").mapIndexed { index, episode ->
                 val episodeNum = episode.select("div.epnum").text().filter { it.isDigit() }
                     .ifEmpty { (index + 1).toString() }
                 SEpisode.create().apply {
                     setUrlWithoutDomain(episode.attr("abs:href"))
                     name = "$seasonText : الحلقة $episodeNum"
-                    episode_number = ("$seasonNum.$episodeNum").toFloat()
+                    episode_number = episodeNum.toFloat()
                 }
             }
         }
