@@ -142,7 +142,7 @@ abstract class AnimeBlkom :
         val document = client.get(getEpisodeUrl(episode), headers, CacheControl.FORCE_NETWORK)
             .use { it.asJsoup() }
         return document.select("span.server a").mapNotNull { element ->
-            val url = element.attr("data-src").replace("http://", "https://")
+            val url = element.absUrl("data-src").replace("http://", "https://")
                 .takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val name = element.text()
             Hoster(hosterUrl = url, hosterName = name).takeIf { serverType(url, name) != null }
