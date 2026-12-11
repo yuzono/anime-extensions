@@ -222,7 +222,8 @@ abstract class Cimaleek :
             .addQueryParameter("rand", generateRandomString())
             .build()
         val videoFrame = client.get(playerUrl, headers, CacheControl.FORCE_NETWORK).use { it.body.string() }
-        val embedUrl = videoFrame.substringAfter("embed_url\":\"").substringBefore("\"")
+        val embedUrl = videoFrame.substringAfter("embed_url\":\"", "").substringBefore("\"")
+        if (embedUrl.isEmpty()) return emptyList()
         val referer = headers.newBuilder().add("Referer", "$baseUrl/").build()
         return withContext(Dispatchers.IO) {
             val webViewResult = webViewResolver.getUrl(embedUrl, referer)
