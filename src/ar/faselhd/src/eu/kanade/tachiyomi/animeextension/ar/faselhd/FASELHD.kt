@@ -162,7 +162,7 @@ abstract class FASELHD :
         val episode = SEpisode.create()
         episode.setUrlWithoutDomain(element.attr("abs:href"))
         episode.name = element.ownerDocument()!!.select("div.seasonDiv.active > div.title").text() + " : " + element.text()
-        episode.episode_number = element.text().replace("الحلقة ", "").toFloat()
+        episode.episode_number = EPISODE_NUMBER_REGEX.find(element.text())?.value?.toFloatOrNull() ?: -1f
         return episode
     }
 
@@ -273,6 +273,7 @@ abstract class FASELHD :
         private const val EPISODE_SELECTOR = "div.epAll a"
         private const val SERVER_SELECTOR = "li:contains(سيرفر)"
 
+        private val EPISODE_NUMBER_REGEX = Regex("""\d+(?:\.\d+)?""")
         private val videoRegex = Regex("""(https?:)?//[^"]+\.m3u8""")
         private val onClickRegex = Regex("""['"](https?://[^'"]+)['"]""")
 
