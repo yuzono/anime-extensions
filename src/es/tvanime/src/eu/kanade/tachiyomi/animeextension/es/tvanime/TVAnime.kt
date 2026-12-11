@@ -1,56 +1,85 @@
 package eu.kanade.tachiyomi.animeextension.es.tvanime
 
-import aniyomi.lib.doodextractor.DoodExtractor
+import androidx.preference.PreferenceScreen
+import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.megaextractor.MegaExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
-import aniyomi.lib.streamwishextractor.StreamWishExtractor
-import aniyomi.lib.vidhideextractor.VidHideExtractor
+import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
-import aniyomi.lib.youruploadextractor.YourUploadExtractor
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parallelMap
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.useAsJsoup
+import kotlinx.serialization.Serializable
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Response
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 
 @Source
-abstract class TVAnime : AniSource() {
+abstract class TVAnime :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3)
+    private val preferences by getPreferencesLazy()
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchListing("$baseUrl/directorio?sort=rating&page=$page")
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(5)
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = fetchListing("$baseUrl/directorio?sort=newest&page=$page")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = catalog("$baseUrl/directorio?sort=rating&page=$page")
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val url = if (query.isBlank()) "$baseUrl/directorio?page=$page" else "$baseUrl/directorio?q=${query.urlEncoded()}&page=$page"
-        return fetchListing(url)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        val document = client.get(baseUrl).useAsJsoup()
+        val animes = document.select("a.home-episode-card").map(::animeFromEpisodeCard).distinctBy { it.url }
+        return AnimesPage(animes, hasNextPage = false)
     }
 
-    private suspend fun fetchListing(url: String): AnimesPage = client.newCall(GET(url, headers)).awaitSuccess().use { response ->
-        val document = response.asJsoup()
-        val entries = document.select("a[href*='/anime/']")
-            .filter { it.absUrl("href").removePrefix(baseUrl).trimEnd('/').count { char -> char == '/' } == 2 }
-            .distinctBy { it.absUrl("href") }
-            .mapNotNull { anchor ->
-                val title = anchor.attr("title").ifBlank { anchor.selectFirst("h2, h3, .title")?.text().orEmpty() }.ifBlank { anchor.text() }
-                val image = anchor.selectFirst("img")?.let { it.imageUrl() }
-                anchor.absUrl("href").takeIf { title.isNotBlank() }?.let { anime(it, title, image) }
-            }
-        AnimesPage(entries, document.select("a[rel=next], .pagination a.next, a[href*='page=${pageFrom(url) + 1}']").isNotEmpty())
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val url = "$baseUrl/directorio".toHttpUrl().newBuilder()
+            .applyFilters(filters)
+            .apply { if (query.isNotBlank()) addQueryParameter("q", query.trim()) }
+            .addQueryParameter("page", page.toString())
+            .build()
+        return catalog(url.toString())
+    }
+
+    override fun getFilterList() = filterList()
+
+    private suspend fun catalog(url: String): AnimesPage {
+        val document = client.get(url).useAsJsoup()
+        val animes = document.select(".catalog-grid article.anime-card").map(::animeFromCard)
+        val hasNextPage = document.selectFirst(".catalog-pagination a:contains(›)") != null
+        return AnimesPage(animes, hasNextPage)
+    }
+
+    private fun animeFromCard(card: Element) = SAnime.create().apply {
+        val link = card.selectFirst(".anime-card-title a")!!
+        setUrlWithoutDomain(link.absUrl("href"))
+        title = link.text()
+        thumbnail_url = card.selectFirst(".anime-card-image img")?.absUrl("src")
+    }
+
+    // Episode cards show a screenshot, but their fallback image is the series cover.
+    private fun animeFromEpisodeCard(card: Element) = SAnime.create().apply {
+        val episodeUrl = card.absUrl("href").toHttpUrl()
+        url = "/anime/${episodeUrl.pathSegments[1]}"
+        title = card.attr("aria-label").substringBeforeLast(" - Episodio")
+        thumbnail_url = card.selectFirst("img")?.attr("onerror")?.let(COVER_FALLBACK_REGEX::find)?.groupValues?.get(1)
     }
 
     override suspend fun fetchAnimeUpdate(
@@ -59,99 +88,185 @@ abstract class TVAnime : AniSource() {
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
-        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        val page = client.newCall(GET(absoluteUrl(anime.url), headers)).awaitSuccess().use(Response::asJsoup)
-        val updatedAnime = if (fetchDetails) {
-            anime.apply {
-                title = page.selectFirst("h1")?.text()?.trim().orEmpty().ifBlank { title }
-                thumbnail_url = page.selectFirst(".anime-poster img, .poster img, .anime-cover img, main img")?.let { it.imageUrl() } ?: thumbnail_url
-                description = page.selectFirst(".synopsis, .description, [class*=synopsis]")?.text()?.trim()
-                genre = page.select("a[href*='/genero/'], a[href*='/genre/']").joinToString { it.text() }.ifBlank { genre }
+        val document = client.get(baseUrl + anime.url).useAsJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetails(document) else anime,
+            episodes = if (fetchEpisodes) episodeList(anime, document) else episodes,
+        )
+    }
+
+    private fun animeDetails(document: Document) = SAnime.create().apply {
+        setUrlWithoutDomain(document.location())
+        title = document.selectFirst("h1.anime-title")!!.text()
+        thumbnail_url = document.selectFirst(".anime-poster img")?.absUrl("src")
+        genre = document.select(".anime-genres a").joinToString { it.text() }
+        status = when (document.selectFirst(".anime-status")?.text()?.lowercase()) {
+            "en emisión" -> SAnime.ONGOING
+            "finalizado" -> SAnime.COMPLETED
+            else -> SAnime.UNKNOWN
+        }
+        description = buildString {
+            document.selectFirst(".anime-synopsis")?.wholeText()?.trim()?.let { append(it) }
+            document.selectFirst(".anime-title-japanese")?.text()?.takeIf(String::isNotEmpty)?.let {
+                append("\n\nTítulo original: $it")
             }
-        } else {
-            anime
+            document.select(".anime-meta span").map { it.text() }.filter { it.isNotEmpty() && it != "•" }
+                .takeIf { it.isNotEmpty() }
+                ?.let { append("\n\n${it.joinToString(" • ")}") }
         }
-        val episodeList = if (fetchEpisodes) {
-            page.select("a[href*='/episodio/']").distinctBy { it.absUrl("href").substringBefore('?').trimEnd('/') }.mapIndexedNotNull { index, link ->
-                val url = link.absUrl("href")
-                if (url.isBlank()) return@mapIndexedNotNull null
-                val label = link.text().trim().ifBlank { link.attr("aria-label") }
-                val number = Regex("(?i)(?:episodio|ep)\\s*(\\d+(?:\\.\\d+)?)").find(label)?.groupValues?.get(1)?.toFloatOrNull() ?: (index + 1f)
-                SEpisode.create().apply {
-                    name = label.ifBlank { "Episodio ${number.toInt()}" }
-                    episode_number = number
-                    setUrlWithoutDomain(url)
-                }
-            }.distinctBy { it.episode_number }.sortedBy { it.episode_number }
-        } else {
-            episodes
+    }
+
+    // The detail page only carries the first 50 episodes; the rest come in one page per range.
+    private suspend fun episodeList(anime: SAnime, document: Document): List<SEpisode> {
+        val ranges = document.select("select[data-episode-range] option").mapNotNull { it.attr("value").toIntOrNull() }
+        val otherPages = ranges.filter { it > 1 }.parallelMap { range ->
+            client.get("$baseUrl${anime.url}/episodes/$range").useAsJsoup()
         }
-        return SAnimeUpdate(updatedAnime, episodeList)
+        return (listOf(document) + otherPages)
+            .flatMap { it.select("a.episode-card") }
+            .map(::episodeFromCard)
+            .distinctBy { it.url }
+            .sortedByDescending { it.episode_number }
+    }
+
+    private fun episodeFromCard(card: Element) = SEpisode.create().apply {
+        setUrlWithoutDomain(card.absUrl("href"))
+        name = card.selectFirst(".episode-card-body strong")!!.text()
+        episode_number = card.selectFirst(".episode-number")?.text()?.removePrefix("E")?.toFloatOrNull()
+            ?: url.substringAfterLast("-").toFloatOrNull()
+            ?: 0F
     }
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val pageUrl = absoluteUrl(episode.url)
-        val document = client.newCall(GET(pageUrl, headers)).awaitSuccess().use(Response::asJsoup)
-        val links = linkedSetOf<String>()
-        document.select("iframe[src], iframe[data-src], video[src], video source[src], [data-embed], [data-server-url], a[href]").forEach { element ->
-            listOf("src", "data-src", "data-embed", "data-server-url", "href").forEach { attr ->
-                val value = element.attr(attr)
-                if (value.startsWith("http", true)) {
-                    links += value
-                } else if (attr == "data-server-url" && element.attr("data-server-name").isNotBlank()) {
-                    links += value
+        val document = client.get(baseUrl + episode.url).useAsJsoup()
+        val players = document.select(".watch-server[data-server-url]").mapNotNull { button ->
+            val language = button.attr("data-server-language").ifEmpty { "SUB" }
+            hoster(button.attr("data-server-url"), language, button.attr("data-server-name"))
+        }
+        // Download mirrors on MEGA's services stream straight from the file, without an embed player.
+        val downloads = document.select(".episode-downloads .download-language-group").flatMap { group ->
+            val language = group.selectFirst(".download-language-badge")?.ownText().orEmpty().ifEmpty { "SUB" }
+            group.select("a.download-item[href]").mapNotNull { link ->
+                val url = link.attr("href")
+                val server = Server.from(url)?.takeIf { it in DOWNLOAD_SERVERS } ?: return@mapNotNull null
+                hoster(url, language, "${server.label} (descarga)")
+            }
+        }
+        return players + downloads
+    }
+
+    private fun hoster(url: String, language: String, name: String): Hoster? {
+        val server = Server.from(url) ?: return null
+        return Hoster(
+            hosterUrl = url,
+            hosterName = "$language ${name.ifEmpty { server.label }}",
+            internalData = server.name,
+        )
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val url = hoster.hosterUrl
+        val prefix = "${hoster.hosterName.substringBefore(' ')} "
+        return when (Server.valueOf(hoster.internalData)) {
+            Server.HLS -> listOf(Video(videoUrl = url, videoTitle = "${prefix}HLS", headers = hlsPlayerHeaders(url)))
+            Server.MEGA -> megaExtractor.videosFromUrl(url, prefix)
+            Server.TRANSFER -> megaExtractor.videosFromTransferUrl(url, prefix)
+            Server.BYSE -> filemoonExtractor.videosFromUrl(url, "${prefix}Byse:", headers)
+            Server.VOE -> voeExtractor.videosFromUrl(url, prefix)
+            Server.MP4UPLOAD -> mp4uploadExtractor.videosFromUrl(url, headers, prefix)
+            Server.UPNSHARE -> upnShareVideos(url, prefix)
+        }
+    }
+
+    // The HLS player only serves its segments to requests that look like they come from its own page.
+    private fun hlsPlayerHeaders(url: String) = headers.newBuilder()
+        .set("Referer", "https://${url.toHttpUrl().host}/")
+        .set("Sec-Fetch-Site", "same-origin")
+        .set("Sec-Fetch-Mode", "cors")
+        .set("Sec-Fetch-Dest", "empty")
+        .build()
+
+    // UPNShare only hands out the address of its real player, which builds the stream in JavaScript.
+    private suspend fun upnShareVideos(url: String, prefix: String): List<Video> {
+        val shareUrl = url.toHttpUrl()
+        val resolveUrl = "https://${shareUrl.host}/api/public/resolve".toHttpUrl().newBuilder()
+            .addQueryParameter("file1", shareUrl.fragment.orEmpty())
+            .addQueryParameter("host", shareUrl.host)
+            .build()
+        val resolveHeaders = headers.newBuilder()
+            .set("Referer", "https://${shareUrl.host}/")
+            .set("X-Forwarded-Host", shareUrl.host)
+            .build()
+        val playerUrl = client.get(resolveUrl, resolveHeaders).parseAs<UpnShareResolution>().url ?: return emptyList()
+        return universalExtractor.videosFromUrl(playerUrl, headers, prefix = "${prefix}UPNShare ")
+    }
+
+    @Serializable
+    private class UpnShareResolution(val url: String? = null)
+
+    private val megaExtractor by lazy { MegaExtractor(client, headers) }
+    private val filemoonExtractor by lazy { FilemoonExtractor(client) }
+    private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
+    private val universalExtractor by lazy { UniversalExtractor(client) }
+
+    // Byse rotates its domains (byselapuix.com, ...), so it is matched by name instead of by host.
+    private enum class Server(val label: String, private val hosts: List<String>, private val hostPrefix: String? = null) {
+        HLS("HLS", listOf("player.zilla-networks.com")),
+        MEGA("Mega", listOf("mega.nz", "mega.co.nz")),
+        TRANSFER("TransferIt", listOf("transfer.it")),
+        BYSE("Byse", emptyList(), hostPrefix = "byse"),
+        VOE("Voe", listOf("voe.sx")),
+        MP4UPLOAD("MP4Upload", listOf("mp4upload.com")),
+        UPNSHARE("UPNShare", listOf("uns.bio")),
+        ;
+
+        companion object {
+            fun from(url: String): Server? {
+                val host = url.toHttpUrlOrNull()?.host ?: return null
+                return entries.firstOrNull { server ->
+                    server.hosts.any { host == it || host.endsWith(".$it") } ||
+                        server.hostPrefix?.let { host.removePrefix("www.").startsWith(it) } == true
                 }
             }
         }
-        Regex("https?:\\\\?/\\\\?/[^\\\"'\\s<>]+", RegexOption.IGNORE_CASE).findAll(document.html()).forEach {
-            links += it.value.replace("\\/", "/").replace("\\u0026", "&").trimEnd(')', ',')
-        }
-        return links.filter { isVideoHost(it) }.map { url ->
-            val serverName = document.select("[data-server-url]")
-                .firstOrNull { it.attr("data-server-url") == url }
-                ?.attr("data-server-name")
-                .orEmpty()
-            Hoster(hosterUrl = url, hosterName = serverName.ifBlank { url.toHttpUrlOrNull()?.host.orEmpty() }, internalData = url)
-        }
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = resolveVideo(hoster.internalData.ifBlank { hoster.hosterUrl }).distinctBy { it.videoUrl }
-
-    private suspend fun resolveVideo(url: String): List<Video> = when {
-        url.contains("voe", true) -> VoeExtractor(client, headers).videosFromUrl(url)
-        url.contains("mp4upload", true) -> Mp4uploadExtractor(client).videosFromUrl(url, headers)
-        url.contains("mega.nz", true) || url.contains("mega.co.nz", true) -> MegaExtractor(client, headers).videosFromUrl(url)
-        url.contains("transfer.it", true) -> MegaExtractor(client, headers).videosFromTransferUrl(url)
-        url.contains("streamwish", true) || url.contains("wish", true) -> StreamWishExtractor(client, headers).videosFromUrl(url)
-        url.contains("dood", true) -> DoodExtractor(client).videosFromUrl(url)
-        url.contains("vidhide", true) || url.contains("streamhide", true) -> VidHideExtractor(client, headers).videosFromUrl(url)
-        url.contains("yourupload", true) -> YourUploadExtractor(client).videoFromUrl(url, headers = headers)
-        url.substringBefore('?').endsWith(".m3u8", true) || url.substringBefore('?').endsWith(".mp4", true) -> listOf(Video(videoUrl = url, videoTitle = "${if (url.contains("m3u8")) "HLS" else "MP4"} · TVAnime", headers = headers))
-        else -> emptyList()
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val language = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
+        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        return sortedWith(
+            compareByDescending<Hoster> { it.hosterName.startsWith(language) }
+                .thenByDescending { it.hosterName.endsWith(server, ignoreCase = true) },
+        )
     }
 
-    private fun anime(url: String, title: String, thumbnail: String?) = SAnime.create().apply {
-        setUrlWithoutDomain(url)
-        this.title = title.trim()
-        thumbnail_url = thumbnail
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        screen.addListPreference(
+            key = PREF_LANGUAGE_KEY,
+            default = PREF_LANGUAGE_DEFAULT,
+            title = "Idioma preferido",
+            summary = "%s",
+            entries = listOf("Subtitulado", "Doblado"),
+            entryValues = listOf("SUB", "DUB"),
+        )
+        screen.addListPreference(
+            key = PREF_SERVER_KEY,
+            default = PREF_SERVER_DEFAULT,
+            title = "Servidor preferido",
+            summary = "%s",
+            entries = Server.entries.map { it.label },
+            entryValues = Server.entries.map { it.label },
+        )
     }
 
-    private fun org.jsoup.nodes.Element.imageUrl(): String = listOf("src", "data-src", "data-lazy-src", "data-original")
-        .firstNotNullOfOrNull { key -> absUrl(key).takeIf { it.isNotBlank() } }
-        ?: attr("srcset").ifBlank { attr("data-srcset") }.substringBefore(',').substringBefore(' ').let { candidate ->
-            if (candidate.startsWith("//")) "https:$candidate" else candidate
-        }
+    companion object {
+        private val COVER_FALLBACK_REGEX = Regex("""src='([^']+)'""")
 
-    private fun absoluteUrl(path: String): String = if (path.startsWith("http")) path else "$baseUrl/${path.trimStart('/')}"
-
-    private fun isVideoHost(url: String): Boolean {
-        val host = url.toHttpUrlOrNull()?.host.orEmpty().lowercase()
-        return host.contains("voe") || host.contains("mp4upload") || host.contains("mega") || host.contains("transfer.it") ||
-            host.contains("streamwish") || host.contains("dood") || host.contains("vidhide") || host.contains("streamhide") ||
-            host.contains("yourupload") || url.contains(".m3u8") || url.contains(".mp4")
+        private val DOWNLOAD_SERVERS = setOf(Server.MEGA, Server.TRANSFER)
+        private const val PREF_LANGUAGE_KEY = "preferred_language"
+        private const val PREF_LANGUAGE_DEFAULT = "SUB"
+        private const val PREF_SERVER_KEY = "preferred_server"
+        private const val PREF_SERVER_DEFAULT = "HLS"
     }
-
-    private fun pageFrom(url: String) = Regex("[?&]page=(\\d+)").find(url)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-
-    private fun String.urlEncoded() = java.net.URLEncoder.encode(this, "UTF-8")
 }
