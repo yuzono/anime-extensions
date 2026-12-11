@@ -252,13 +252,7 @@ abstract class GoogleDrive :
 
             val folderId = DRIVE_FOLDER_REGEX.matchEntire(folderUrl)!!.groups["id"]!!.value
 
-            val driveDocument = try {
-                client.get(folderUrl, getHeaders, ensureSuccess = false).asJsoup()
-            } catch (a: ProtocolException) {
-                throw Exception("Unable to get items, check webview")
-            }
-
-            if (driveDocument.selectFirst("title:contains(Error 404 \\(Not found\\))") != null) return
+            val driveDocument = fetchFolderDocument(folderUrl) ?: return
 
             var pageToken: String? = ""
             var counter = 1
@@ -339,6 +333,22 @@ abstract class GoogleDrive :
         return AnimesPage(listOf(anime), false)
     }
 
+    // The 404 page is localized, so check the status rather than its title
+    private suspend fun fetchFolderDocument(url: String): Document? {
+        val response = try {
+            client.get(url, getHeaders, ensureSuccess = false)
+        } catch (a: ProtocolException) {
+            throw Exception("Unable to get items, check webview")
+        }
+
+        if (response.code == 404) {
+            response.close()
+            return null
+        }
+
+        return response.asJsoup()
+    }
+
     private suspend fun fetchItems(
         document: Document,
         folderId: String,
@@ -402,15 +412,8 @@ abstract class GoogleDrive :
 
         val folderId = DRIVE_FOLDER_REGEX.matchEntire(httpUrl.toString())!!.groups["id"]!!.value
 
-        val driveDocument = try {
-            client.get(httpUrl, getHeaders, ensureSuccess = false).asJsoup()
-        } catch (a: ProtocolException) {
-            throw Exception("Unable to get items, check webview")
-        }
-
-        if (driveDocument.selectFirst("title:contains(Error 404 \\(Not found\\))") != null) {
-            return AnimesPage(emptyList(), false)
-        }
+        val driveDocument = fetchFolderDocument(httpUrl.toString())
+            ?: return AnimesPage(emptyList(), false)
 
         if (page == 1) nextPageToken = ""
         val parsed = if (genMultiFormReq == null) {
