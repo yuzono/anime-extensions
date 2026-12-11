@@ -130,7 +130,7 @@ abstract class GoogleDriveIndex :
             searchHeaders.add("Referer", serverUrl.asReferer())
             serverUrl.toHttpUrl() to "password=&page_token=$pageToken&page_index=${page - 1}".toRequestBody(FORM_MEDIA_TYPE)
         } else {
-            val cleanQuery = query.replace(" ", "+")
+            val cleanQuery = URLEncoder.encode(query, "UTF-8")
             val searchUrl = "https://${serverUrl.toHttpUrl().hostAndCred()}/${serverUrl.toHttpUrl().pathSegments[0]}search"
             searchHeaders.add("Referer", "$searchUrl?q=$cleanQuery")
             searchUrl.toHttpUrl() to "q=$cleanQuery&page_token=$pageToken&page_index=${page - 1}".toRequestBody(FORM_MEDIA_TYPE)
