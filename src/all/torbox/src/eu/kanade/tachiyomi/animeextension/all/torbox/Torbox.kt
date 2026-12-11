@@ -51,9 +51,7 @@ abstract class Torbox :
                 return@addInterceptor chain.proceed(request)
             }
 
-            val apiKey = preferences.apiKey.ifEmpty {
-                throw IOException("Please enter api key in extension settings")
-            }
+            val apiKey = requireApiKey()
 
             val authRequest = request.newBuilder()
                 .addHeader("Authorization", "Bearer $apiKey")
@@ -284,7 +282,8 @@ abstract class Torbox :
             addPathSegment("requestdl")
             addQueryParameter(queryParameter, info.seriesId.toString())
             addQueryParameter("file_id", info.videoId.toString())
-            addQueryParameter("token", preferences.apiKey)
+            // The interceptor skips requests that carry the key as a token
+            addQueryParameter("token", requireApiKey())
         }.build()
 
         val videoUrl = client.get(url).parseAs<DataDto<String>>().data
@@ -298,6 +297,10 @@ abstract class Torbox :
     }
 
     // ============================= Utilities ==============================
+
+    private fun requireApiKey(): String = preferences.apiKey.ifEmpty {
+        throw IOException("Please enter api key in extension settings")
+    }
 
     private suspend fun getInfo(type: String, id: Long): InfoDataDto {
         val url = baseUrl.toHttpUrl().newBuilder().apply {
