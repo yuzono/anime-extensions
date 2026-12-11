@@ -20,12 +20,13 @@ import keiyoushi.source.CustomUrlPreferences
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.delegate
+import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.Headers
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -70,25 +71,27 @@ abstract class FASELHD :
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val sectionFilter = filterList.find { it is SectionFilter } as SectionFilter
-        val categoryFilter = filterList.find { it is CategoryFilter } as CategoryFilter
-        val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
-        val url = if (query.isNotBlank()) {
-            "$baseUrl/page/$page?s=$query"
-        } else {
-            val url = "$baseUrl/".toHttpUrlOrNull()!!.newBuilder()
-            if (sectionFilter.state != 0) {
-                url.addPathSegment(sectionFilter.toUriPart())
-            } else if (categoryFilter.state != 0) {
-                url.addPathSegment(categoryFilter.toUriPart())
-                url.addPathSegment(genreFilter.toUriPart().lowercase())
+        val sectionFilter = filterList.firstInstance<SectionFilter>()
+        val categoryFilter = filterList.firstInstance<CategoryFilter>()
+        val genreFilter = filterList.firstInstance<GenreFilter>()
+        val url = baseUrl.toHttpUrl().newBuilder().apply {
+            if (query.isNotBlank()) {
+                addPathSegment("page")
+                addPathSegment("$page")
+                addQueryParameter("s", query)
             } else {
-                throw Exception("من فضلك اختر قسم او نوع")
+                if (sectionFilter.state != 0) {
+                    addPathSegment(sectionFilter.toUriPart())
+                } else if (categoryFilter.state != 0) {
+                    addPathSegment(categoryFilter.toUriPart())
+                    addPathSegment(genreFilter.toUriPart().lowercase())
+                } else {
+                    throw Exception("من فضلك اختر قسم او نوع")
+                }
+                addPathSegment("page")
+                addPathSegment("$page")
             }
-            url.addPathSegment("page")
-            url.addPathSegment("$page")
-            url.toString()
-        }
+        }.build()
         return client.get(url, headers).use { it.asJsoup().toAnimesPage() }
     }
 
