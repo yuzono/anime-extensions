@@ -49,7 +49,7 @@ abstract class EgyDead :
 
     private fun animeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.select("a").attr("href"))
+        anime.setUrlWithoutDomain(element.select("a").attr("abs:href"))
         anime.title = element.select("h1.BottomTitle").text()
         anime.thumbnail_url = element.select("a img").attr("src")
         return anime
@@ -139,15 +139,16 @@ abstract class EgyDead :
         val url = response.request.url.toString()
         val document = response.useAsJsoup()
         return SAnimeUpdate(
-            anime = if (fetchDetails) animeDetailsParse(document).apply { this.url = anime.url } else anime,
+            anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
             episodes = if (fetchEpisodes) episodeListParse(document, url) else episodes,
         )
     }
 
-    private fun animeDetailsParse(document: Document): SAnime {
+    private fun animeDetailsParse(document: Document, original: SAnime): SAnime {
         val anime = SAnime.create()
+        anime.url = original.url
         anime.thumbnail_url = document.select("div.single-thumbnail img").attr("src")
-        anime.title = document.select("div.infoBox div.singleTitle").text()
+        anime.title = document.select("div.infoBox div.singleTitle").text().ifEmpty { original.title }
         anime.author = document.select("div.LeftBox li:contains(البلد) a").text()
         anime.artist = document.select("div.LeftBox li:contains(القسم) a").text()
         anime.genre = document.select("div.LeftBox li:contains(النوع) a, div.LeftBox li:contains(اللغه) a, div.LeftBox li:contains(السنه) a").joinToString { it.text() }
@@ -172,7 +173,7 @@ abstract class EgyDead :
         url.contains("assembly") -> {
             document.select("div.salery-list li.movieItem a").map { element ->
                 SEpisode.create().apply {
-                    setUrlWithoutDomain(element.attr("href"))
+                    setUrlWithoutDomain(element.absUrl("href"))
                     name = element.attr("title")
                 }
             }
@@ -209,7 +210,7 @@ abstract class EgyDead :
 
     private fun episodeFromElement(element: Element): SEpisode {
         val episode = SEpisode.create()
-        episode.setUrlWithoutDomain(element.attr("href"))
+        episode.setUrlWithoutDomain(element.absUrl("href"))
         episode.name = element.text()
         val number = EPISODE_NUMBER_REGEX.find(episode.name)?.groupValues?.get(1)
             ?: NUMBER_REGEX.find(episode.name)?.value
@@ -227,7 +228,7 @@ abstract class EgyDead :
         val requestBody = FormBody.Builder().add("View", "1").build()
         val document = client.post(baseUrl + episode.url, requestBody).useAsJsoup()
         return document.select("ul.serversList li").mapNotNull {
-            val url = it.attr("data-link")
+            val url = it.absUrl("data-link")
             val server = serverOf(url) ?: return@mapNotNull null
             Hoster(hosterUrl = url, hosterName = server.label)
         }
