@@ -103,15 +103,17 @@ abstract class Xvideos :
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(getEpisodeUrl(episode)).useAsJsoup()
-        val sourcesJson = document.select("script:containsData(html5player.setVideoUrl)").toString()
-        val lowQuality = sourcesJson.substringAfter("VideoUrlLow('").substringBefore("')")
-        val hlsQuality = sourcesJson.substringAfter("setVideoHLS('").substringBefore("')")
-        val highQuality = sourcesJson.substringAfter("VideoUrlHigh('").substringBefore("')")
+        val script = document.selectFirst("script:containsData(html5player.setVideoUrl)")?.data()
+            ?: return emptyList()
         return listOf(
-            Video(videoUrl = lowQuality, videoTitle = "Low", headers = headers),
-            Video(videoUrl = hlsQuality, videoTitle = "HLS", headers = headers),
-            Video(videoUrl = highQuality, videoTitle = "High", headers = headers),
-        ).toHosterList()
+            "Low" to "setVideoUrlLow",
+            "HLS" to "setVideoHLS",
+            "High" to "setVideoUrlHigh",
+        ).mapNotNull { (quality, setter) ->
+            val videoUrl = script.substringAfter("html5player.$setter('", "").substringBefore("')")
+            if (videoUrl.isEmpty()) return@mapNotNull null
+            Video(videoUrl = videoUrl, videoTitle = quality, headers = headers)
+        }.toHosterList()
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
