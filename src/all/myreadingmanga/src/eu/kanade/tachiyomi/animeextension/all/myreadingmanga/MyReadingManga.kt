@@ -27,6 +27,7 @@ import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.applicationContext
 import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -309,7 +310,7 @@ abstract class MyReadingManga :
     private fun episodeListParse(document: Document): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
 
-        val date = parseDate(document.select(".entry-time").text())
+        val date = dateFormat.tryParse(document.selectFirst(".entry-time")?.text())
         // create first episode since its on main anime page
         episodes.add(createEpisode("1", document.baseUri(), date, "Ep. 1"))
         // see if there are multiple episodes or not
@@ -325,7 +326,7 @@ abstract class MyReadingManga :
         return episodes.reversed()
     }
 
-    private fun parseDate(date: String): Long = SimpleDateFormat("MMM dd, yyyy", Locale.US).parse(date)?.time ?: 0
+    private val dateFormat = SimpleDateFormat("MMM dd, yyyy", Locale.US)
 
     private fun createEpisode(pageNumber: String, animeUrl: String, date: Long, epname: String): SEpisode {
         val episode = SEpisode.create()
