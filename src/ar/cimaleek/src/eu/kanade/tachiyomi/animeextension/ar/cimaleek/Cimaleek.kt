@@ -253,9 +253,7 @@ abstract class Cimaleek :
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString("preferred_quality", "1080")!!
-        return sortedWith(
-            compareBy { it.videoTitle.contains(quality) },
-        ).reversed()
+        return sortedByDescending { it.videoTitle.contains(quality) }
     }
 
     // =============================== Settings ===============================
