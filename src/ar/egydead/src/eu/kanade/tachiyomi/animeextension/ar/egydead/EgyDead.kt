@@ -210,8 +210,10 @@ abstract class EgyDead :
     private fun episodeFromElement(element: Element): SEpisode {
         val episode = SEpisode.create()
         episode.setUrlWithoutDomain(element.attr("href"))
-        episode.name = element.select("a").text()
-        episode.episode_number = element.select("a").text().filter { it.isDigit() }.toFloat()
+        episode.name = element.text()
+        val number = EPISODE_NUMBER_REGEX.find(episode.name)?.groupValues?.get(1)
+            ?: NUMBER_REGEX.find(episode.name)?.value
+        number?.toFloatOrNull()?.let { episode.episode_number = it }
         return episode
     }
 
@@ -320,6 +322,8 @@ abstract class EgyDead :
 
         private val DOOD_REGEX = Regex("(do*d(?:stream)?\\.(?:com?|watch|to|s[ho]|cx|la|w[sf]|pm|re|yt|stream))/[de]/([0-9a-zA-Z]+)|ds2play")
         private val STREAMWISH_REGEX = Regex("ajmidyad|alhayabambi|atabknh[ks]|https://.*\\.sbs/e/")
+        private val EPISODE_NUMBER_REGEX = Regex("""حلقة\s*(\d+(?:\.\d+)?)""")
+        private val NUMBER_REGEX = Regex("""\d+(?:\.\d+)?""")
         private val SOURCES_FILE_REGEX = Regex("sources:\\s*\\[\\{\\s*\\t*file:\\s*[\"']([^\"']+)")
         private val QUALITY_LABELS_REGEX = Regex("'qualityLabels'\\s*:\\s*\\{\\s*\".*?\"\\s*:\\s*\"(.*?)\"")
     }
