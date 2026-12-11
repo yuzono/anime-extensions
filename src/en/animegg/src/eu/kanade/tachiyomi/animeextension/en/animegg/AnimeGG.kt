@@ -47,6 +47,8 @@ abstract class AnimeGG :
         private val SERVER_LIST = listOf("AnimeGG")
 
         private val jsonRegexFix by lazy { Regex("""(?<=[{,])\s*['"]?(\w+)['"]?\s*:""") }
+        private val EPISODE_NUMBER_REGEX = Regex("""(\d+(\.\d+)?)(?:-\d+(\.\d+)?)?$""")
+        private val RESOLUTION_REGEX = Regex("""(\d+)p""")
     }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/popular-series?sortBy=hits&sortDirection=DESC&ongoing&limit=50&start=0")
@@ -188,15 +190,14 @@ abstract class AnimeGG :
                 { it.videoTitle.contains(lang) },
                 { it.videoTitle.contains(server, true) },
                 { it.videoTitle.contains(quality) },
-                { Regex("""(\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+                { RESOLUTION_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
             ),
         ).reversed()
     }
 
     private fun Element?.getEpNumber(): Float? {
         val input = this?.text() ?: return null
-        val regex = Regex("""(\d+(\.\d+)?)(?:-\d+(\.\d+)?)?$""")
-        val matchResult = regex.find(input)
+        val matchResult = EPISODE_NUMBER_REGEX.find(input)
         return matchResult?.groupValues?.get(1)?.toFloatOrNull()
     }
 
