@@ -37,6 +37,7 @@ import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import kotlin.math.roundToInt
@@ -205,7 +206,7 @@ abstract class Animerco :
             val name = player.selectFirst("span.server")?.text()
             val url = getPlayerUrl(player) ?: return@parallelCatchingMapNotNull null
             if (serverOf(url, name.orEmpty()) == null) return@parallelCatchingMapNotNull null
-            Hoster(hosterUrl = url, hosterName = name ?: url.toHttpUrl().host)
+            Hoster(hosterUrl = url, hosterName = name ?: url.toHttpUrlOrNull()?.host ?: url)
         }
     }
 
