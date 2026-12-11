@@ -137,7 +137,7 @@ abstract class Jable : AnimeHttpLegacySource() {
         }
         urlBuilder.addQueryParameter("from", "%02d".format(page))
             .addQueryParameter("_", System.currentTimeMillis().toString())
-        return GET(urlBuilder.build())
+        return GET(urlBuilder.build(), headers)
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
