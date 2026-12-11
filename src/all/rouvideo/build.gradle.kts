@@ -8,7 +8,7 @@ yuzono {
     name = "RouVideo"
     versionCode = 16
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     listOf("all", "zh", "en", "vi").forEach {
         source {
