@@ -167,7 +167,7 @@ abstract class Pelisplushd : PelisPlus() {
         thumbnail_url = document.selectFirst(".fiche-poster img")?.absUrl("src")?.replace("/w154/", "/w500/")
         description = document.selectFirst(".fiche-synopsis")?.text()
         genre = document.select("a.item-meta-tag").joinToString { it.text() }
-        status = SAnime.COMPLETED
+        status = if (document.location().contains("/serie/")) SAnime.UNKNOWN else SAnime.COMPLETED
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
