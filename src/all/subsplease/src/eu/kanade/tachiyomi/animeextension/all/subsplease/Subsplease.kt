@@ -151,7 +151,8 @@ abstract class Subsplease :
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val url = "$baseUrl${episode.url}".toHttpUrl()
-        val num = url.queryParameter("num").orEmpty()
+        // The stored url keeps num raw: queryParameter would decode a '+' into a space
+        val num = episode.url.substringAfter("&num=")
         val debridProvider = preferences.debridProvider
 
         val releases = client.get(url, CacheControl.FORCE_NETWORK).parseAs<JsonElement>()
