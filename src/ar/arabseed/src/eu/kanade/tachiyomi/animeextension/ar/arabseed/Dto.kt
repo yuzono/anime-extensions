@@ -17,3 +17,9 @@ class WatchServerResponse(
     val type: String,
     val server: String? = null,
 )
+
+@Serializable
+class SeasonEpisodesResponse(
+    val html: String = "",
+    val hasmore: Boolean = false,
+)

@@ -30,6 +30,7 @@ import okhttp3.CacheControl
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -131,18 +132,39 @@ abstract class ArabSeed :
     }
 
     // ============================== Episodes ==============================
-    private fun episodeListParse(document: Document): List<SEpisode> {
-        val episodes = document.select(EPISODE_SELECTOR)
-        return when {
-            episodes.isEmpty() -> {
-                SEpisode.create().apply {
-                    setUrlWithoutDomain(document.location())
-                    name = "مشاهدة"
-                }.let(::listOf)
-            }
-
-            else -> episodes.map(::episodeFromElement).reversed()
+    private suspend fun episodeListParse(document: Document): List<SEpisode> {
+        val episodes = document.select(EPISODE_SELECTOR).map(::episodeFromElement)
+        if (episodes.isEmpty()) {
+            return SEpisode.create().apply {
+                setUrlWithoutDomain(document.location())
+                name = "مشاهدة"
+            }.let(::listOf)
         }
+        // Long seasons show their first episodes only, with a button that loads the rest
+        val seasonId = document.selectFirst("div.load__more__episodes[data-id]")?.attr("data-id")
+            ?: return episodes.reversed()
+        return (episodes + moreEpisodes(document, seasonId, episodes.size)).distinctBy { it.url }.reversed()
+    }
+
+    private suspend fun moreEpisodes(document: Document, seasonId: String, offset: Int): List<SEpisode> {
+        val csrfToken = CSRF_TOKEN_REGEX.find(document.html())?.groupValues?.get(1) ?: return emptyList()
+        val ajaxHeaders = headers.newBuilder()
+            .set("Referer", document.location())
+            .set("X-Requested-With", "XMLHttpRequest")
+            .build()
+        val episodes = mutableListOf<SEpisode>()
+        repeat(MAX_EPISODE_PAGES) {
+            val body = FormBody.Builder()
+                .add("season_id", seasonId)
+                .add("offset", (offset + episodes.size).toString())
+                .add("csrf_token", csrfToken)
+                .build()
+            val response = client.post("$baseUrl/season__episodes/", ajaxHeaders, body).parseAs<SeasonEpisodesResponse>()
+            val page = Jsoup.parseBodyFragment(response.html, baseUrl).select("li a[href]").map(::episodeFromElement)
+            episodes += page
+            if (!response.hasmore || page.isEmpty()) return episodes
+        }
+        return episodes
     }
 
     private fun episodeFromElement(element: Element) = SEpisode.create().apply {
@@ -311,6 +333,8 @@ abstract class ArabSeed :
         private const val NEXT_PAGE_SELECTOR = ".page-numbers a.next"
         private const val EPISODE_SELECTOR = "ul.episodes__list li a"
         private const val SERVER_SELECTOR = "div.servers__list li[data-link]"
+
+        private const val MAX_EPISODE_PAGES = 100
 
         private val TRANSLATED_SUFFIX_REGEX = Regex("""\s+مترجمة?$""")
         private val CSRF_TOKEN_REGEX = Regex("""csrf__token['"]?\s*:\s*['"]([^'"]+)""")
