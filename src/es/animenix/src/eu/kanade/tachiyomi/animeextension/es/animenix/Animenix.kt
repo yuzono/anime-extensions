@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
 import keiyoushi.annotation.Source
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
 
 @Source
 abstract class Animenix : DooPlay() {
@@ -86,7 +87,7 @@ abstract class Animenix : DooPlay() {
             else -> buildString {
                 append(
                     when {
-                        query.isNotBlank() -> "/?s=$query"
+                        query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
                         params.letter.isNotBlank() -> "/letra/${params.letter}/?"
                         else -> "/tendencias/?"
                     },

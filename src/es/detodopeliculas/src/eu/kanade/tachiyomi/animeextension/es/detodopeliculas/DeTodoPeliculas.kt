@@ -22,6 +22,7 @@ import okhttp3.CacheControl
 import okhttp3.FormBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
 
 @Source
 abstract class DeTodoPeliculas : DooPlay() {
@@ -231,7 +232,7 @@ abstract class DeTodoPeliculas : DooPlay() {
             else -> buildString {
                 append(
                     when {
-                        query.isNotBlank() -> "/?s=$query"
+                        query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
                         else -> "/"
                     },
                 )

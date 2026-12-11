@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
 import keiyoushi.annotation.Source
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
 
 @Source
 abstract class Cineplus123 : DooPlay() {
@@ -77,7 +78,7 @@ abstract class Cineplus123 : DooPlay() {
             else -> buildString {
                 append(
                     when {
-                        query.isNotBlank() -> "/?s=$query"
+                        query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
                         else -> "/"
                     },
                 )

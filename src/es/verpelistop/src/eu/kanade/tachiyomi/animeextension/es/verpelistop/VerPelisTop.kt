@@ -25,6 +25,7 @@ import okhttp3.FormBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
 import java.text.Normalizer
 
 @Source
@@ -162,7 +163,7 @@ abstract class VerPelisTop : DooPlay() {
         val genreFilter = filterList.filterIsInstance<GenreFilter>().firstOrNull()
 
         return when {
-            query.isNotBlank() -> "$baseUrl/?s=$query"
+            query.isNotBlank() -> "$baseUrl/?s=${URLEncoder.encode(query, "UTF-8")}"
             genreFilter?.let { it.state != 0 } == true -> "$baseUrl/${genreFilter.toUriPart()}/page/$page"
             else -> popularAnimeUrl(page)
         }

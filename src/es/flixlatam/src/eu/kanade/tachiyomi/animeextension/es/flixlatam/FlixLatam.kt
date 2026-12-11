@@ -39,6 +39,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
+import java.net.URLEncoder
 
 @Source
 abstract class FlixLatam : DooPlay() {
@@ -290,7 +291,7 @@ abstract class FlixLatam : DooPlay() {
             else -> buildString {
                 append(
                     when {
-                        query.isNotBlank() -> "/?s=$query"
+                        query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
                         else -> "/"
                     },
                 )

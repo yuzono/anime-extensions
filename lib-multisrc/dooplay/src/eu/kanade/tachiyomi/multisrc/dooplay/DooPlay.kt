@@ -281,7 +281,11 @@ abstract class DooPlay :
                 } ?: popularAnimeUrl(page)
         }
 
-        else -> "$baseUrl/page/$page/?s=$query"
+        else -> baseUrl.toHttpUrl().newBuilder()
+            .addPathSegments("page/$page/")
+            .addQueryParameter("s", query)
+            .build()
+            .toString()
     }
 
     protected open fun searchAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
