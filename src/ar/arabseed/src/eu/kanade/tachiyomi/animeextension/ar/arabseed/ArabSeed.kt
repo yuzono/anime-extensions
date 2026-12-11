@@ -118,7 +118,7 @@ abstract class ArabSeed :
         thumbnail_url = document.selectFirst("img.poster-img")?.absUrl("src")?.ifEmpty { null }
         title = document.selectFirst("h1.post__name")!!
             .text()
-            .replace(" مترجم", "").replace("فيلم ", "")
+            .replace(TRANSLATED_SUFFIX_REGEX, "").replace("فيلم ", "")
         genre = document.select("ul.info__area__ul > li:has(div.title__kit:contains(نوع العرض)) ul.tags__list a")
             .eachText().joinToString().ifEmpty { null }
         description = document.selectFirst("div.post__story")?.text()
@@ -310,6 +310,7 @@ abstract class ArabSeed :
         private const val EPISODE_SELECTOR = "ul.episodes__list li a"
         private const val SERVER_SELECTOR = "div.servers__list li[data-link]"
 
+        private val TRANSLATED_SUFFIX_REGEX = Regex("""\s+مترجمة?$""")
         private val CSRF_TOKEN_REGEX = Regex("""csrf__token['"]?\s*:\s*['"]([^'"]+)""")
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
