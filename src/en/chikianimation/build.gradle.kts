@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Chikianimation"
-    className = "Chikianimation"
     versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
@@ -18,7 +17,7 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:playlistutils"))
     implementation(project(":lib:dailymotionextractor"))
+    implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:universalextractor"))
 }
