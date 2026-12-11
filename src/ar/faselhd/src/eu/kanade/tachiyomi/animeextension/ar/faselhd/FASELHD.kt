@@ -51,18 +51,19 @@ abstract class FASELHD :
     override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/anime/page/$page", headers).use { it.asJsoup().toAnimesPage() }
 
     private fun Document.toAnimesPage(): AnimesPage {
-        val animes = select(ANIME_SELECTOR).map(::animeFromElement)
+        val animes = select(ANIME_SELECTOR).mapNotNull(::animeFromElement)
         val hasNextPage = selectFirst(NEXT_PAGE_SELECTOR) != null
         return AnimesPage(animes, hasNextPage)
     }
 
-    private fun animeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.attr("href"))
+    private fun animeFromElement(element: Element): SAnime? {
         val img = element.selectFirst("div.imgdiv-class img") ?: element.selectFirst("img")
-        anime.title = img?.attr("alt").orEmpty()
-        anime.thumbnail_url = img?.attr("data-src")
-        return anime
+        val animeTitle = img?.attr("alt")?.takeIf { it.isNotEmpty() } ?: return null
+        return SAnime.create().apply {
+            setUrlWithoutDomain(element.absUrl("href"))
+            title = animeTitle
+            thumbnail_url = img.attr("data-src")
+        }
     }
 
     // =============================== Latest ===============================
