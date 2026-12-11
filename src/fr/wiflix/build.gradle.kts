@@ -8,7 +8,7 @@ yuzono {
     name = "Wiflix"
     versionCode = 32
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "datalifeengine"
 
     source {

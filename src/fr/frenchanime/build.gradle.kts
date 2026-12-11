@@ -8,7 +8,7 @@ yuzono {
     name = "French Anime"
     versionCode = 35
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "datalifeengine"
 
     source {
