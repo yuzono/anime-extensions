@@ -213,7 +213,7 @@ abstract class PelisPlus :
             compareBy(
                 { it.videoTitle.contains(server, true) },
                 { it.videoTitle.contains(quality) },
-                { Regex("""(\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+                { REGEX_RESOLUTION.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
             ),
         ).reversed()
     }
@@ -240,6 +240,7 @@ abstract class PelisPlus :
 
     companion object {
         val REGEX_LINK = """https?://(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_+.~#?&/=]*)""".toRegex()
+        val REGEX_RESOLUTION = """(\d+)p""".toRegex()
 
         const val PREF_SERVER_KEY = "preferred_server"
         const val PREF_SERVER_DEFAULT = "VidHide"
