@@ -18,6 +18,8 @@ import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -26,6 +28,7 @@ abstract class Pelisplushd : PelisPlus() {
 
     companion object {
         private val REGEX_VIDEO_OPTS = "'(https?://[^']*)'".toRegex()
+        private val REGEX_EPISODE_HASH = """s(\d+)-e(\d+)""".toRegex()
     }
 
     override fun popularAnimeSelector(): String = "div.Posters a.Posters-link"
@@ -63,12 +66,42 @@ abstract class Pelisplushd : PelisPlus() {
     }
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
+        val episodeUrl = getEpisodeUrl(episode).toHttpUrl()
+        val hash = episodeUrl.fragment?.let(REGEX_EPISODE_HASH::matchEntire)
+        val servers = if (hash != null) {
+            episodeServers(episodeUrl, hash.groupValues[1], hash.groupValues[2])
+        } else {
+            movieServers(episodeUrl)
+        }
+
+        return servers.catchingFlatMap { server ->
+            if (server.url.contains("embed69.org")) {
+                embed69Hosters(server.url)
+            } else {
+                listOf(serverHoster(server.url, serverName = server.name))
+            }
+        }
+    }
+
+    // Series episodes are "/serie/<slug>#s<season>-e<episode>"; the page loads their servers from this endpoint
+    private suspend fun episodeServers(episodeUrl: HttpUrl, season: String, number: String): List<EpisodeServerDto> {
+        val endpoint = episodeUrl.newBuilder()
+            .fragment(null)
+            .addPathSegment("episodio")
+            .addPathSegment(season)
+            .addPathSegment(number)
+            .build()
+        return client.get(endpoint, CacheControl.FORCE_NETWORK).parseAs<EpisodeResponseDto>().data.servers
+    }
+
+    private suspend fun movieServers(episodeUrl: HttpUrl): List<EpisodeServerDto> {
+        val document = client.get(episodeUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
         val data = document.selectFirst("script:containsData(video[1] = )")?.data() ?: return emptyList()
 
         return REGEX_VIDEO_OPTS.findAll(data).map { it.groupValues[1] }
-            .filter { it.contains("embed69.org") }.toList()
-            .catchingFlatMap { embed69Hosters(it) }
+            .filter { it.contains("embed69.org") }
+            .map { EpisodeServerDto(url = it) }
+            .toList()
     }
 
     private suspend fun embed69Hosters(opt: String): List<Hoster> {
@@ -168,6 +201,18 @@ abstract class Pelisplushd : PelisPlus() {
     class SortedEmbedsDto(
         val link: String? = null,
         val servername: String? = null,
+    )
+
+    @Serializable
+    class EpisodeResponseDto(val data: EpisodeDataDto)
+
+    @Serializable
+    class EpisodeDataDto(val servers: List<EpisodeServerDto> = emptyList())
+
+    @Serializable
+    class EpisodeServerDto(
+        val name: String = "",
+        val url: String,
     )
 
     @Serializable
