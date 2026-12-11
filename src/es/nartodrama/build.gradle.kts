@@ -15,3 +15,7 @@ yuzono {
         baseUrl = "https://narto-drama.com"
     }
 }
+
+dependencies {
+    implementation(project(":lib:i18n"))
+}

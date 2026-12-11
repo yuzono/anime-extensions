@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
+import keiyoushi.lib.i18n.Intl
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
@@ -23,6 +24,7 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.io.IOException
+import java.util.Locale
 
 @Source
 abstract class DramaDunyam : AniSource() {
@@ -30,6 +32,15 @@ abstract class DramaDunyam : AniSource() {
     override val supportsLatest = true
 
     override val hasRelatedAnime = true
+
+    private val intl by lazy {
+        Intl(
+            language = Locale.getDefault().language,
+            baseLanguage = "es",
+            availableLanguages = setOf("es", "en"),
+            classLoader = this::class.java.classLoader!!,
+        )
+    }
 
     // baseUrl carries the /es locale used by the public pages; the API lives at the site root.
     private val siteRoot get() = baseUrl.toHttpUrl().resolve("/")!!.toString().removeSuffix("/")
@@ -49,7 +60,7 @@ abstract class DramaDunyam : AniSource() {
         val retried = chain.proceed(request)
         if (retried.code == 412) {
             retried.close()
-            throw IOException("Abre Drama Dunyam en WebView para verificar el navegador y vuelve a intentarlo")
+            throw IOException(intl["browser_check_required"])
         }
         return retried
     }
@@ -84,7 +95,7 @@ abstract class DramaDunyam : AniSource() {
         return seriesPage(url, page)
     }
 
-    override fun getFilterList() = filterList()
+    override fun getFilterList() = filterList(intl)
 
     private suspend fun seriesPage(url: HttpUrl.Builder, page: Int): AnimesPage {
         val series = client.get(
@@ -110,14 +121,14 @@ abstract class DramaDunyam : AniSource() {
     private fun episodeList(seriesUrl: String, count: Int) = (count downTo 1).map { number ->
         SEpisode.create().apply {
             url = "$seriesUrl/episodio-$number"
-            name = "Episodio $number"
+            name = intl.format("episode_name", number)
             episode_number = number.toFloat()
         }
     }
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val similar = seriesDetails(anime.url).similar.map { it.toSAnime(siteRoot) }
-        return listOf(Related("Similares", similar))
+        return listOf(Related(intl["related_similar"], similar))
     }
 
     private suspend fun seriesDetails(seriesUrl: String) = client.get(api("series/${seriesUrl.substringAfterLast('/')}").build()).parseAs<SeriesDto>()

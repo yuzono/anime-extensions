@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.annotation.Source
+import keiyoushi.lib.i18n.Intl
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
@@ -29,6 +30,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.util.Locale
 
 @Source
 abstract class TVAnime :
@@ -38,6 +40,15 @@ abstract class TVAnime :
     override val supportsLatest = true
 
     private val preferences by getPreferencesLazy()
+
+    private val intl by lazy {
+        Intl(
+            language = Locale.getDefault().language,
+            baseLanguage = "es",
+            availableLanguages = setOf("es", "en"),
+            classLoader = this::class.java.classLoader!!,
+        )
+    }
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(5)
 
@@ -58,7 +69,7 @@ abstract class TVAnime :
         return catalog(url.toString())
     }
 
-    override fun getFilterList() = filterList()
+    override fun getFilterList() = filterList(intl)
 
     private suspend fun catalog(url: String): AnimesPage {
         val document = client.get(url).useAsJsoup()
@@ -108,7 +119,7 @@ abstract class TVAnime :
         description = buildString {
             document.selectFirst(".anime-synopsis")?.wholeText()?.trim()?.let { append(it) }
             document.selectFirst(".anime-title-japanese")?.text()?.takeIf(String::isNotEmpty)?.let {
-                append("\n\nTítulo original: $it")
+                append("\n\n${intl.format("original_title", it)}")
             }
             document.select(".anime-meta span").map { it.text() }.filter { it.isNotEmpty() && it != "•" }
                 .takeIf { it.isNotEmpty() }
@@ -149,7 +160,7 @@ abstract class TVAnime :
             group.select("a.download-item[href]").mapNotNull { link ->
                 val url = link.attr("href")
                 val server = Server.from(url)?.takeIf { it in DOWNLOAD_SERVERS } ?: return@mapNotNull null
-                hoster(url, language, "${server.label} (descarga)")
+                hoster(url, language, intl.format("download_server", server.label))
             }
         }
         return players + downloads
@@ -245,15 +256,15 @@ abstract class TVAnime :
         screen.addListPreference(
             key = PREF_LANGUAGE_KEY,
             default = PREF_LANGUAGE_DEFAULT,
-            title = "Idioma preferido",
+            title = intl["pref_language_title"],
             summary = "%s",
-            entries = listOf("Subtitulado", "Doblado"),
+            entries = listOf(intl["language_sub"], intl["language_dub"]),
             entryValues = listOf("SUB", "DUB"),
         )
         screen.addListPreference(
             key = PREF_SERVER_KEY,
             default = PREF_SERVER_DEFAULT,
-            title = "Servidor preferido",
+            title = intl["pref_server_title"],
             summary = "%s",
             entries = Server.entries.map { it.label },
             entryValues = Server.entries.map { it.label },

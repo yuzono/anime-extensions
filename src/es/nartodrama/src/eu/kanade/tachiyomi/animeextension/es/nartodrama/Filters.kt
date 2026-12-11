@@ -2,29 +2,30 @@ package eu.kanade.tachiyomi.animeextension.es.nartodrama
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import keiyoushi.lib.i18n.Intl
 
 open class OptionFilter(displayName: String, private val options: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, options.map { it.first }.toTypedArray()) {
     val value get() = options[state].second
 }
 
-class SectionFilter : OptionFilter("Sección", SECTIONS)
-class ProviderFilter : OptionFilter("Plataforma", arrayOf("Todas" to "") + PROVIDERS)
-class GenreFilter : OptionFilter("Género", arrayOf("Todos" to "") + GENRES)
-class TagFilter : OptionFilter("Etiqueta", arrayOf("Todas" to "") + TAGS)
+class SectionFilter(intl: Intl) : OptionFilter(intl["filter_section"], sections(intl))
+class ProviderFilter(intl: Intl) : OptionFilter(intl["filter_provider"], arrayOf(intl["option_all_feminine"] to "") + PROVIDERS)
+class GenreFilter(intl: Intl) : OptionFilter(intl["filter_genre"], arrayOf(intl["option_all_masculine"] to "") + GENRES)
+class TagFilter(intl: Intl) : OptionFilter(intl["filter_tag"], arrayOf(intl["option_all_feminine"] to "") + TAGS)
 
-fun filterList() = AnimeFilterList(
-    AnimeFilter.Header("Solo se aplica un filtro: plataforma, género, etiqueta o sección, en ese orden"),
-    SectionFilter(),
-    ProviderFilter(),
-    GenreFilter(),
-    TagFilter(),
+fun filterList(intl: Intl) = AnimeFilterList(
+    AnimeFilter.Header(intl["filter_single_note"]),
+    SectionFilter(intl),
+    ProviderFilter(intl),
+    GenreFilter(intl),
+    TagFilter(intl),
 )
 
-private val SECTIONS = arrayOf(
-    "Populares" to "sort=popular",
-    "Recientes" to "",
-    "Películas y series" to "type=movie-series",
-    "Anime" to "type=anime",
+private fun sections(intl: Intl) = arrayOf(
+    intl["section_popular"] to "sort=popular",
+    intl["section_recent"] to "",
+    intl["section_movies_series"] to "type=movie-series",
+    intl["section_anime"] to "type=anime",
 )
 
 private val PROVIDERS = arrayOf(

@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.es.animedbs
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import keiyoushi.lib.i18n.Intl
 import okhttp3.HttpUrl
 
 class QueryFilter(
@@ -15,14 +16,14 @@ class QueryFilter(
     }
 }
 
-fun filterList() = AnimeFilterList(
-    QueryFilter("Ordenar por", "order", ORDERS),
-    QueryFilter("Audio", "sub", AUDIOS),
-    QueryFilter("Estado", "status", STATUSES),
-    QueryFilter("Tipo", "type", TYPES),
-    QueryFilter("Género", "genre", GENRES),
-    QueryFilter("Temporada", "season", SEASONS),
-    QueryFilter("Estudio", "studio", STUDIOS),
+fun filterList(intl: Intl) = AnimeFilterList(
+    QueryFilter(intl["filter_order"], "order", orders(intl)),
+    QueryFilter(intl["filter_audio"], "sub", audios(intl)),
+    QueryFilter(intl["filter_status"], "status", statuses(intl)),
+    QueryFilter(intl["filter_type"], "type", types(intl)),
+    QueryFilter(intl["filter_genre"], "genre", withAll(intl, GENRES)),
+    QueryFilter(intl["filter_season"], "season", withAll(intl, SEASONS)),
+    QueryFilter(intl["filter_studio"], "studio", withAll(intl, STUDIOS)),
 )
 
 fun HttpUrl.Builder.applyFilters(filters: AnimeFilterList) = apply {
@@ -30,7 +31,6 @@ fun HttpUrl.Builder.applyFilters(filters: AnimeFilterList) = apply {
 }
 
 private val GENRES = arrayOf(
-    "Todos" to "",
     "Acción" to "316",
     "Adult Cast" to "3821",
     "Artes Marciales" to "629",
@@ -96,7 +96,6 @@ private val GENRES = arrayOf(
 )
 
 private val SEASONS = arrayOf(
-    "Todos" to "",
     "Fall 2025" to "2303",
     "Fall 2026" to "3637",
     "Invierno 1988" to "655",
@@ -150,7 +149,6 @@ private val SEASONS = arrayOf(
 )
 
 private val STUDIOS = arrayOf(
-    "Todos" to "",
     "100studio" to "2766",
     "8bit" to "574",
     "A-1 Pictures" to "317",
@@ -343,31 +341,33 @@ private val STUDIOS = arrayOf(
     "Zexcs" to "2764",
 )
 
-private val STATUSES = arrayOf(
-    "Todos" to "",
-    "En emisión" to "Ongoing",
-    "Finalizado" to "Completed",
-    "Próximamente" to "Upcoming",
+private fun withAll(intl: Intl, options: Array<Pair<String, String>>) = arrayOf(intl["option_all"] to "") + options
+
+private fun statuses(intl: Intl) = arrayOf(
+    intl["option_all"] to "",
+    intl["status_airing"] to "Ongoing",
+    intl["status_finished"] to "Completed",
+    intl["status_upcoming"] to "Upcoming",
 )
 
-private val TYPES = arrayOf(
-    "Todos" to "",
+private fun types(intl: Intl) = arrayOf(
+    intl["option_all"] to "",
     "TV" to "TV",
-    "Película" to "Movie",
+    intl["type_movie"] to "Movie",
     "OVA" to "OVA",
     "ONA" to "ONA",
-    "Especial" to "Special",
+    intl["type_special"] to "Special",
 )
 
-private val AUDIOS = arrayOf(
-    "Todos" to "",
-    "Subtitulado" to "Sub",
-    "Latino" to "Lat",
+private fun audios(intl: Intl) = arrayOf(
+    intl["option_all"] to "",
+    intl["language_sub"] to "Sub",
+    intl["language_latino"] to "Lat",
     "SUB/LAT" to "Sub_Lat",
 )
 
-private val ORDERS = arrayOf(
-    "Última Actualización" to "update",
-    "Más Recientes" to "latest",
+private fun orders(intl: Intl) = arrayOf(
+    intl["order_update"] to "update",
+    intl["order_latest"] to "latest",
     "A-Z" to "title",
 )

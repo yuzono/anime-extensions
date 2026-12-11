@@ -16,6 +16,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.annotation.Source
+import keiyoushi.lib.i18n.Intl
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
@@ -41,6 +42,15 @@ abstract class AnimeDBS :
 
     private val preferences by getPreferencesLazy()
 
+    private val intl by lazy {
+        Intl(
+            language = Locale.getDefault().language,
+            baseLanguage = "es",
+            availableLanguages = setOf("es", "en"),
+            classLoader = this::class.java.classLoader!!,
+        )
+    }
+
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3)
 
     // The site dropped its popularity order; recently updated series are the closest to it.
@@ -57,7 +67,7 @@ abstract class AnimeDBS :
         return directory(url.toString())
     }
 
-    override fun getFilterList() = filterList()
+    override fun getFilterList() = filterList(intl)
 
     private suspend fun directory(url: String): AnimesPage {
         val document = client.get(url).useAsJsoup()
@@ -101,7 +111,7 @@ abstract class AnimeDBS :
             // The synopsis sometimes opens with a link to an external episode list; only its own text matters.
             document.selectFirst("#anime-synopsis")?.ownText()?.takeIf(String::isNotEmpty)?.let { append(it) }
             document.selectFirst(".anime-overview-aliases p")?.text()?.takeIf(String::isNotEmpty)?.let {
-                append("\n\nTítulos alternativos: $it")
+                append("\n\n${intl.format("alternative_titles", it)}")
             }
             info.filterKeys { it in EXTRA_INFO }.forEach { (label, value) -> append("\n$label: $value") }
         }.trim()
@@ -110,7 +120,7 @@ abstract class AnimeDBS :
     private fun episodeFromRow(link: Element) = SEpisode.create().apply {
         setUrlWithoutDomain(link.absUrl("href"))
         val number = link.selectFirst(".epl-num")!!.text()
-        name = link.selectFirst(".epl-title")?.text() ?: "Episodio $number"
+        name = link.selectFirst(".epl-title")?.text() ?: intl.format("episode_name", number)
         episode_number = number.toFloatOrNull() ?: 0F
         date_upload = dateFormat.tryParse(link.selectFirst(".epl-date")?.text())
     }
@@ -131,7 +141,7 @@ abstract class AnimeDBS :
         val url = hoster.hosterUrl
         val prefix = "${hoster.hosterName.substringBefore(' ')} "
         return when (Server.valueOf(hoster.internalData)) {
-            Server.DIRECT -> listOf(Video(videoUrl = url, videoTitle = "${prefix}Directo", headers = headers))
+            Server.DIRECT -> listOf(Video(videoUrl = url, videoTitle = "$prefix${intl["server_direct"]}", headers = headers))
             Server.OKRU -> okruExtractor.videosFromUrl(url, "${prefix}Okru ")
             Server.MEGA -> megaExtractor.videosFromUrl(url, prefix)
             Server.BYSE -> filemoonExtractor.videosFromUrl(url, "${prefix}Byse ", headers, "$baseUrl/")
@@ -191,19 +201,19 @@ abstract class AnimeDBS :
         screen.addListPreference(
             key = PREF_LANGUAGE_KEY,
             default = PREF_LANGUAGE_DEFAULT,
-            title = "Idioma preferido",
+            title = intl["pref_language_title"],
             summary = "%s",
-            entries = listOf("Subtitulado", "Latino"),
+            entries = listOf(intl["language_sub"], intl["language_latino"]),
             entryValues = listOf("SUB", "LAT"),
         )
-        val servers = Server.entries.filter { it != Server.OTHER }.map { it.label }
+        val servers = Server.entries.filter { it != Server.OTHER }
         screen.addListPreference(
             key = PREF_SERVER_KEY,
             default = PREF_SERVER_DEFAULT,
-            title = "Servidor preferido",
+            title = intl["pref_server_title"],
             summary = "%s",
-            entries = servers,
-            entryValues = servers,
+            entries = servers.map { if (it == Server.DIRECT) intl["server_direct"] else it.label },
+            entryValues = servers.map { it.label },
         )
     }
 

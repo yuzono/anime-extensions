@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.lib.i18n.Intl
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
@@ -24,11 +25,21 @@ import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.io.IOException
+import java.util.Locale
 
 @Source
 abstract class NartoDrama : AniSource() {
 
     override val supportsLatest = true
+
+    private val intl by lazy {
+        Intl(
+            language = Locale.getDefault().language,
+            baseLanguage = "es",
+            availableLanguages = setOf("es", "en"),
+            classLoader = this::class.java.classLoader!!,
+        )
+    }
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3)
         .addCookie(COOKIE_CHECK_NAME to cookieCheckValue)
@@ -46,7 +57,7 @@ abstract class NartoDrama : AniSource() {
         val isHtml = response.header("Content-Type")?.startsWith("text/html") == true
         if (isHtml && response.peekBody(BROWSER_CHECK_PEEK).string().contains("<title>Loading")) {
             response.close()
-            throw IOException("Abre Narto Drama en WebView para verificar el navegador y vuelve a intentarlo")
+            throw IOException(intl["browser_check_required"])
         }
         return response
     }
@@ -78,7 +89,7 @@ abstract class NartoDrama : AniSource() {
         }
     }
 
-    override fun getFilterList() = filterList()
+    override fun getFilterList() = filterList(intl)
 
     private suspend fun catalog(url: HttpUrl.Builder, page: Int): AnimesPage {
         val document = client.get(url.addQueryParameter("page", page.toString()).build()).asJsoup()
@@ -143,7 +154,7 @@ abstract class NartoDrama : AniSource() {
         val number = link.absUrl("href").toHttpUrl().pathSegments.last().toIntOrNull() ?: return@mapNotNull null
         SEpisode.create().apply {
             url = "$detailPath/$number"
-            name = "Episodio $number"
+            name = intl.format("episode_name", number)
             episode_number = number.toFloat()
         }
     }.distinctBy { it.url }.sortedByDescending { it.episode_number }
@@ -155,12 +166,12 @@ abstract class NartoDrama : AniSource() {
         val subtitles = listOfNotNull(item.directSubtitleUrl, item.subtitleUrl)
             .filter { it.isNotEmpty() }
             .distinct()
-            .map { Track(it, "Español") }
+            .map { Track(it, intl["subtitle_spanish"]) }
 
         val videos = buildList {
             item.resolutions.forEach { add(video(it.streamUrl, it.label, subtitles)) }
-            item.playUrl.takeIf { it.isNotEmpty() }?.let { add(video(it, "Original", subtitles)) }
-            item.directPlayUrl.takeIf { it.isNotEmpty() && it != item.playUrl }?.let { add(video(it, "Directo", subtitles)) }
+            item.playUrl.takeIf { it.isNotEmpty() }?.let { add(video(it, intl["video_original"], subtitles)) }
+            item.directPlayUrl.takeIf { it.isNotEmpty() && it != item.playUrl }?.let { add(video(it, intl["video_direct"], subtitles)) }
         }
         return videos.map { Hoster(hosterUrl = it.videoUrl, hosterName = it.videoTitle, videoList = listOf(it)) }
     }

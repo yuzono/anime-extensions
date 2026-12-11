@@ -2,35 +2,36 @@ package eu.kanade.tachiyomi.animeextension.es.dramadunyam
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import keiyoushi.lib.i18n.Intl
 
 open class OptionFilter(displayName: String, private val options: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, options.map { it.first }.toTypedArray()) {
     val value get() = options[state].second
 }
 
 /** Site sections. Values starting with `ranking:` map to the ranking period; the rest are `/api/series` types. */
-class SectionFilter : OptionFilter("Sección", SECTIONS)
-class PlatformFilter : OptionFilter("Plataforma", arrayOf("Todas" to "") + PLATFORMS.map { it to it })
-class GenreFilter : OptionFilter("Género", arrayOf("Todos" to "") + GENRES)
+class SectionFilter(intl: Intl) : OptionFilter(intl["filter_section"], sections(intl))
+class PlatformFilter(intl: Intl) : OptionFilter(intl["filter_platform"], arrayOf(intl["option_all_feminine"] to "") + PLATFORMS.map { it to it })
+class GenreFilter(intl: Intl) : OptionFilter(intl["filter_genre"], arrayOf(intl["option_all_masculine"] to "") + GENRES)
 
-fun filterList() = AnimeFilterList(
-    AnimeFilter.Header("El ranking no se combina con la búsqueda ni con los demás filtros"),
-    SectionFilter(),
-    PlatformFilter(),
-    GenreFilter(),
+fun filterList(intl: Intl) = AnimeFilterList(
+    AnimeFilter.Header(intl["filter_ranking_note"]),
+    SectionFilter(intl),
+    PlatformFilter(intl),
+    GenreFilter(intl),
 )
 
 const val RANKING_PREFIX = "ranking:"
 
-private val SECTIONS = arrayOf(
-    "Populares" to "populer",
-    "Nuevos" to "yeni",
-    "Doblados" to "dublaj",
-    "Más vistos hoy" to "bugun",
-    "Más vistos este mes" to "bu-ay",
-    "Todos" to "tumu",
-    "Ranking del día" to "${RANKING_PREFIX}gun",
-    "Ranking de la semana" to "${RANKING_PREFIX}hafta",
-    "Ranking del mes" to "${RANKING_PREFIX}ay",
+private fun sections(intl: Intl) = arrayOf(
+    intl["section_popular"] to "populer",
+    intl["section_new"] to "yeni",
+    intl["section_dubbed"] to "dublaj",
+    intl["section_most_viewed_today"] to "bugun",
+    intl["section_most_viewed_month"] to "bu-ay",
+    intl["section_all"] to "tumu",
+    intl["section_ranking_day"] to "${RANKING_PREFIX}gun",
+    intl["section_ranking_week"] to "${RANKING_PREFIX}hafta",
+    intl["section_ranking_month"] to "${RANKING_PREFIX}ay",
 )
 
 private val PLATFORMS = arrayOf(

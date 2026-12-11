@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.es.tvanime
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import keiyoushi.lib.i18n.Intl
 import okhttp3.HttpUrl
 
 open class QueryFilter(
@@ -15,10 +16,10 @@ open class QueryFilter(
     }
 }
 
-class TypeFilter : QueryFilter("Tipo", "type", TYPES)
-class GenreFilter : QueryFilter("Género", "genre", GENRES)
-class StatusFilter : QueryFilter("Estado", "status", STATUSES)
-class SortFilter : QueryFilter("Ordenar por", "sort", SORTS)
+class TypeFilter(intl: Intl) : QueryFilter(intl["filter_type"], "type", types(intl))
+class GenreFilter(intl: Intl) : QueryFilter(intl["filter_genre"], "genre", arrayOf(intl["option_all"] to "") + GENRES)
+class StatusFilter(intl: Intl) : QueryFilter(intl["filter_status"], "status", statuses(intl))
+class SortFilter(intl: Intl) : QueryFilter(intl["filter_sort"], "sort", sorts(intl))
 
 class YearFilter(displayName: String, private val parameter: String) : AnimeFilter.Text(displayName) {
     fun applyTo(url: HttpUrl.Builder) {
@@ -26,14 +27,14 @@ class YearFilter(displayName: String, private val parameter: String) : AnimeFilt
     }
 }
 
-fun filterList() = AnimeFilterList(
-    TypeFilter(),
-    GenreFilter(),
-    StatusFilter(),
-    SortFilter(),
+fun filterList(intl: Intl) = AnimeFilterList(
+    TypeFilter(intl),
+    GenreFilter(intl),
+    StatusFilter(intl),
+    SortFilter(intl),
     AnimeFilter.Separator(),
-    YearFilter("Año desde", "year_min"),
-    YearFilter("Año hasta", "year_max"),
+    YearFilter(intl["filter_year_from"], "year_min"),
+    YearFilter(intl["filter_year_to"], "year_max"),
 )
 
 fun HttpUrl.Builder.applyFilters(filters: AnimeFilterList) = apply {
@@ -41,34 +42,31 @@ fun HttpUrl.Builder.applyFilters(filters: AnimeFilterList) = apply {
     filters.filterIsInstance<YearFilter>().forEach { it.applyTo(this) }
 }
 
-private val ANY = "Todos" to ""
-
-private val TYPES = arrayOf(
-    ANY,
+private fun types(intl: Intl) = arrayOf(
+    intl["option_all"] to "",
     "TV Anime" to "TV Anime",
-    "Película" to "Película",
+    intl["type_movie"] to "Película",
     "OVA" to "OVA",
     "ONA" to "ONA",
-    "Especial" to "Especial",
+    intl["type_special"] to "Especial",
 )
 
-private val STATUSES = arrayOf(
-    ANY,
-    "En emisión" to "airing",
-    "Finalizado" to "finished",
-    "Próximamente" to "upcoming",
+private fun statuses(intl: Intl) = arrayOf(
+    intl["option_all"] to "",
+    intl["status_airing"] to "airing",
+    intl["status_finished"] to "finished",
+    intl["status_upcoming"] to "upcoming",
 )
 
-private val SORTS = arrayOf(
-    "Predeterminado" to "",
-    "Mejor valorados" to "rating",
-    "Más recientes" to "newest",
-    "Más antiguos" to "oldest",
-    "Nombre" to "title",
+private fun sorts(intl: Intl) = arrayOf(
+    intl["sort_default"] to "",
+    intl["sort_rating"] to "rating",
+    intl["sort_newest"] to "newest",
+    intl["sort_oldest"] to "oldest",
+    intl["sort_title"] to "title",
 )
 
 private val GENRES = arrayOf(
-    ANY,
     "3D" to "3d",
     "Acción" to "accion",
     "Ahegao" to "ahegao",

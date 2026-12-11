@@ -2,28 +2,29 @@ package eu.kanade.tachiyomi.animeextension.es.animeonlineninja
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import keiyoushi.lib.i18n.Intl
 
 open class PathFilter(displayName: String, private val options: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, options.map { it.first }.toTypedArray()) {
     val path get() = options[state].second
 }
 
-class SectionFilter : PathFilter("Sección", SECTIONS)
-class GenreFilter : PathFilter("Género", arrayOf("Todos" to "") + GENRES.map { it.first to "genero/${it.second}" })
-class YearFilter : PathFilter("Año", arrayOf("Todos" to "") + (2026 downTo 1970).map { "$it" to "release/$it" })
+class SectionFilter(intl: Intl) : PathFilter(intl["filter_section"], sections(intl))
+class GenreFilter(intl: Intl) : PathFilter(intl["filter_genre"], arrayOf(intl["option_all"] to "") + GENRES.map { it.first to "genero/${it.second}" })
+class YearFilter(intl: Intl) : PathFilter(intl["filter_year"], arrayOf(intl["option_all"] to "") + (2026 downTo 1970).map { "$it" to "release/$it" })
 
-fun filterList() = AnimeFilterList(
-    AnimeFilter.Header("Los filtros no se combinan con la búsqueda por texto; se aplica el año, luego el género y por último la sección"),
-    SectionFilter(),
-    GenreFilter(),
-    YearFilter(),
+fun filterList(intl: Intl) = AnimeFilterList(
+    AnimeFilter.Header(intl["filter_search_note"]),
+    SectionFilter(intl),
+    GenreFilter(intl),
+    YearFilter(intl),
 )
 
-private val SECTIONS = arrayOf(
-    "Tendencias" to "tendencias",
-    "Mejor valorados" to "ratings",
-    "Anime" to "anime",
-    "Películas" to "pelicula",
-    "Temporadas" to "temporada",
+private fun sections(intl: Intl) = arrayOf(
+    intl["section_trending"] to "tendencias",
+    intl["section_top_rated"] to "ratings",
+    intl["section_anime"] to "anime",
+    intl["section_movies"] to "pelicula",
+    intl["section_seasons"] to "temporada",
 )
 
 private val GENRES = arrayOf(

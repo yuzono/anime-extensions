@@ -24,6 +24,7 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.lib.i18n.Intl
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.parallelCatchingFlatMap
@@ -44,6 +45,15 @@ import java.util.Locale
 
 @Source
 abstract class AnimeOnlineNinja : DooPlay() {
+
+    private val intl by lazy {
+        Intl(
+            language = Locale.getDefault().language,
+            baseLanguage = "es",
+            availableLanguages = setOf("es", "en"),
+            classLoader = this::class.java.classLoader!!,
+        )
+    }
 
     override fun popularAnimeRequest(page: Int) = GET("$baseUrl/tendencias/page/$page/", headers)
 
@@ -71,12 +81,12 @@ abstract class AnimeOnlineNinja : DooPlay() {
 
     override val fetchGenres = false
 
-    override fun getFilterList() = filterList()
+    override fun getFilterList() = filterList(intl)
 
     // The site uses the DooPlay icon font instead of FontAwesome.
     override val animeMenuSelector = "div.pag_episodes div.item a[href] i.icon-bars"
 
-    override val episodeMovieText = "Película"
+    override val episodeMovieText get() = intl["movie_episode"]
 
     override val episodeNumberRegex by lazy { Regex("""(\d+(?:\.\d+)?)$""") }
 
@@ -97,7 +107,7 @@ abstract class AnimeOnlineNinja : DooPlay() {
             val number = season.selectFirst("span.se-t")?.text()?.toIntOrNull() ?: return@mapNotNull null
             SAnime.create().apply {
                 url = "${anime.url}#$SEASON_FRAGMENT$number"
-                title = season.selectFirst("span.title")?.ownText()?.ifEmpty { null } ?: "Temporada $number"
+                title = season.selectFirst("span.title")?.ownText()?.ifEmpty { null } ?: intl.format("season_name", number)
                 thumbnail_url = anime.thumbnail_url
                 season_number = number.toDouble()
                 fetch_type = FetchType.Episodes
@@ -129,7 +139,7 @@ abstract class AnimeOnlineNinja : DooPlay() {
         val number = element.selectFirst("div.numerando")?.text()?.let(episodeNumberRegex::find)?.value
         setUrlWithoutDomain(link.attr("href"))
         episode_number = number?.toFloatOrNull() ?: 0F
-        name = link.ownText().ifEmpty { "Episodio $number" }
+        name = link.ownText().ifEmpty { intl.format("episode_name", number) }
         date_upload = episodeDateFormat.tryParse(element.selectFirst(episodeDateSelector)?.text())
     }
 
@@ -245,15 +255,15 @@ abstract class AnimeOnlineNinja : DooPlay() {
         super.setupPreferenceScreen(screen)
         screen.addListPreference(
             key = PREF_LANG_KEY,
-            title = "Idioma preferido",
-            entries = listOf("Subtitulado", "Latino", "Castellano", "Todos"),
+            title = intl["pref_language_title"],
+            entries = listOf(intl["language_sub"], intl["language_latino"], intl["language_castilian"], intl["language_all"]),
             entryValues = listOf("SUB", "LAT", "ES", ""),
             default = PREF_LANG_DEFAULT,
             summary = "%s",
         )
         screen.addListPreference(
             key = PREF_SERVER_KEY,
-            title = "Servidor preferido",
+            title = intl["pref_server_title"],
             entries = SERVERS.keys.toList(),
             entryValues = SERVERS.keys.toList(),
             default = PREF_SERVER_DEFAULT,

@@ -15,3 +15,7 @@ yuzono {
         baseUrl = "https://dramadunyam.com/es"
     }
 }
+
+dependencies {
+    implementation(project(":lib:i18n"))
+}
