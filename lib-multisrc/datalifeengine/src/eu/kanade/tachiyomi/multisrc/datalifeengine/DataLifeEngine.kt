@@ -17,10 +17,9 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -68,20 +67,25 @@ abstract class DataLifeEngine :
 
                 val postHeaders = headers.newBuilder()
                     .add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-                    .add("Content-Type", "application/x-www-form-urlencoded")
                     .add("Host", baseUrl.toHttpUrl().host)
                     .add("Origin", baseUrl)
                     .add("Referer", "$baseUrl/")
                     .build()
 
-                val cleanQuery = query.replace(" ", "+")
-                if (page == 1) {
-                    val postBody = "do=search&subaction=search&story=$cleanQuery".toRequestBody("application/x-www-form-urlencoded".toMediaType())
-                    client.post("$baseUrl/", postHeaders, postBody)
-                } else {
-                    val postBody = "do=search&subaction=search&search_start=$page&full_search=0&result_from=11&story=$cleanQuery".toRequestBody("application/x-www-form-urlencoded".toMediaType())
-                    client.post("$baseUrl/index.php?do=search", postHeaders, postBody)
-                }
+                val postBody = FormBody.Builder()
+                    .add("do", "search")
+                    .add("subaction", "search")
+                    .apply {
+                        if (page > 1) {
+                            add("search_start", page.toString())
+                            add("full_search", "0")
+                            add("result_from", "11")
+                        }
+                    }
+                    .add("story", query)
+                    .build()
+                val searchUrl = if (page == 1) "$baseUrl/" else "$baseUrl/index.php?do=search"
+                client.post(searchUrl, postHeaders, postBody)
             }
 
             genreFilter.state != 0 -> client.get("$baseUrl${genreFilter.toUriPart()}page/$page/")
