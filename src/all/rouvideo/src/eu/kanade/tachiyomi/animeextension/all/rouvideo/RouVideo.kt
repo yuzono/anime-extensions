@@ -15,7 +15,6 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.annotation.Source
 import keiyoushi.lib.i18n.Intl
 import keiyoushi.network.get
@@ -391,9 +390,6 @@ abstract class RouVideo : AniSource() {
             )
         }.toHosterList()
     }
-
-    // Sorts by quality
-    override fun List<Video>.sortVideos(): List<Video> = sortedByDescending { it.videoTitle }
 
     // ============================= Utilities ==============================
 
