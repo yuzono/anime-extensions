@@ -51,9 +51,9 @@ abstract class AnimeLek :
 
     private fun animeFromElement(element: Element): SAnime = SAnime.create().apply {
         val ahref = element.selectFirst("h3 a")!!
-        setUrlWithoutDomain(ahref.attr("href"))
+        setUrlWithoutDomain(ahref.absUrl("href"))
         title = ahref.text()
-        thumbnail_url = element.selectFirst("img")?.attr("src")
+        thumbnail_url = element.selectFirst("img")?.absUrl("src")
     }
 
     private fun Document.toAnimesPage(selector: String): AnimesPage {
@@ -93,7 +93,7 @@ abstract class AnimeLek :
     private fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
         val infos = document.selectFirst("div.anime-container-infos")!!
         val datas = document.selectFirst("div.anime-container-data")!!
-        thumbnail_url = infos.selectFirst("img")!!.attr("src")
+        thumbnail_url = infos.selectFirst("img")!!.absUrl("src")
         title = datas.selectFirst("h1")!!.text()
         genre = datas.select("ul li > a").joinToString { it.text() }
         status = infos.selectFirst("div.full-list-info:contains(حالة الأنمي) a")?.text()?.let {
@@ -119,7 +119,7 @@ abstract class AnimeLek :
     private fun episodeListParse(document: Document): List<SEpisode> = document.select(EPISODE_SELECTOR).map(::episodeFromElement).reversed()
 
     private fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
-        setUrlWithoutDomain(element.attr("href"))
+        setUrlWithoutDomain(element.absUrl("href"))
         val text = element.text()
         name = text
         val epNum = text.filter { it.isDigit() }
