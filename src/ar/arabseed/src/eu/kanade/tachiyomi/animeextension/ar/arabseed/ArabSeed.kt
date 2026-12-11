@@ -1,8 +1,10 @@
 package eu.kanade.tachiyomi.animeextension.ar.arabseed
 
+import android.util.Base64
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
+import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -15,14 +17,17 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parallelCatchingFlatMap
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonString
 import keiyoushi.utils.useAsJsoup
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
@@ -45,6 +50,7 @@ abstract class ArabSeed :
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val streamwishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val filemoonExtractor by lazy { FilemoonExtractor(client) }
 
     // ============================== Popular ===============================
     // The movies page lists every movie category at once, with no further pages
@@ -144,45 +150,100 @@ abstract class ArabSeed :
     }
 
     // ============================ Video Links =============================
+    // Each server has an embed per quality, fetched from the site in fetchVideoList
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(baseUrl + episode.url, CacheControl.FORCE_NETWORK).useAsJsoup()
-        val watchUrl = document.selectFirst("a.watchBTn")!!.attr("href")
+        val watchUrl = document.selectFirst("a.watch__btn")!!.absUrl("href")
         val watchDocument = client.get(watchUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
-        return watchDocument.select(SERVER_SELECTOR).mapNotNull { element ->
-            val url = element.attr("data-link")
+        val csrfToken = CSRF_TOKEN_REGEX.find(watchDocument.html())!!.groupValues[1]
+        val servers = watchDocument.select(SERVER_SELECTOR)
+        val qualities = watchDocument.select("ul.qualities__list li[data-quality]").eachAttr("data-quality")
+            .ifEmpty { servers.eachAttr("data-qu").distinct() }
+        return servers.mapNotNull { element ->
+            val link = element.absUrl("data-link")
             // Servers no extractor supports used to yield no videos, so leave them out
-            if (serverOf(url) == null) return@mapNotNull null
-            Hoster(hosterUrl = url, hosterName = element.text().ifEmpty { url.toHttpUrlOrNull()?.host ?: url })
+            if (serverOf(embedUrlOf(link)) == null) return@mapNotNull null
+            Hoster(
+                hosterUrl = link,
+                hosterName = element.attr("data-server-name").ifEmpty { element.text() },
+                internalData = ServerData(
+                    watchUrl = watchUrl,
+                    postId = element.attr("data-post"),
+                    server = element.attr("data-server"),
+                    csrfToken = csrfToken,
+                    qualities = qualities,
+                ).toJsonString(),
+            )
         }
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val url = hoster.hosterUrl
-        val quality = hoster.hosterName
-        // Dood and Voe block, so keep them off the caller's thread
-        return withContext(Dispatchers.IO) {
-            when (serverOf(url)) {
-                Server.REVIEWTECH -> {
-                    val document = client.get(url).useAsJsoup()
-                    val videoUrl = document.selectFirst("source")!!.attr("abs:src")
-                    listOf(Video(videoUrl = videoUrl, videoTitle = quality + "p"))
-                }
-
-                Server.DOOD -> doodExtractor.videosFromUrl(url)
-                Server.STREAMWISH -> streamwishExtractor.videosFromUrl(url)
-                Server.VOE -> voeExtractor.videosFromUrl(url)
-                null -> emptyList()
-            }
+        val data = hoster.internalData.parseAs<ServerData>()
+        val ajaxHeaders = headers.newBuilder()
+            .set("Referer", data.watchUrl)
+            .set("X-Requested-With", "XMLHttpRequest")
+            .build()
+        return data.qualities.parallelCatchingFlatMap { quality ->
+            val body = FormBody.Builder()
+                .add("post_id", data.postId)
+                .add("quality", quality)
+                .add("server", data.server)
+                .add("csrf_token", data.csrfToken)
+                .build()
+            val response = client.post("$baseUrl/get__watch__server/", ajaxHeaders, body).parseAs<WatchServerResponse>()
+            val url = response.server?.takeIf { response.type == "success" }
+                ?.let { baseUrl.toHttpUrl().resolve(it)?.toString() }
+                ?: return@parallelCatchingFlatMap emptyList()
+            videosFromUrl(url, "${quality}p")
         }
     }
 
-    private enum class Server { REVIEWTECH, DOOD, STREAMWISH, VOE }
+    private val filemoonHeaders by lazy {
+        headers.newBuilder()
+            .set("X-Embed-Origin", baseUrl.toHttpUrl().host)
+            .build()
+    }
+
+    // The extractors here block; parallelCatchingFlatMap runs this on the IO dispatcher
+    private suspend fun videosFromUrl(url: String, quality: String): List<Video> = when (serverOf(url)) {
+        Server.DIRECT -> directVideos(url, quality)
+        Server.DOOD -> doodExtractor.videosFromUrl(url, quality)
+        Server.STREAMWISH -> streamwishExtractor.videosFromUrl(url) { "StreamWish - $quality $it" }
+        Server.VOE -> voeExtractor.videosFromUrl(url, "$quality ")
+        Server.FILEMOON -> filemoonExtractor.videosFromUrl(url, "Filemoon $quality - ", filemoonHeaders, "$baseUrl/")
+        null -> emptyList()
+    }
+
+    // The site's own server: a page that frames a player with a plain <source>
+    private suspend fun directVideos(url: String, quality: String): List<Video> {
+        val pageHeaders = headers.newBuilder().set("Referer", "$baseUrl/").build()
+        var document = client.get(url, pageHeaders).useAsJsoup()
+        if (document.selectFirst("source[src]") == null) {
+            val frameUrl = document.selectFirst("iframe[src]")?.absUrl("src")?.ifEmpty { null } ?: return emptyList()
+            document = client.get(frameUrl, pageHeaders).useAsJsoup()
+        }
+        val videoUrl = document.selectFirst("source[src]")?.absUrl("src")?.ifEmpty { null } ?: return emptyList()
+        val playerUrl = document.location().toHttpUrl()
+        val videoHeaders = headers.newBuilder()
+            .set("Referer", "${playerUrl.scheme}://${playerUrl.host}/")
+            .build()
+        return listOf(Video(videoUrl = videoUrl, videoTitle = "MySeed - $quality", headers = videoHeaders))
+    }
+
+    // External servers are linked through the site's /vid/?id=<base64 embed url> page
+    private fun embedUrlOf(link: String): String {
+        val id = link.toHttpUrlOrNull()?.takeIf { "vid" in it.pathSegments }?.queryParameter("id") ?: return link
+        return runCatching { String(Base64.decode(id, Base64.DEFAULT)) }.getOrDefault(link)
+    }
+
+    private enum class Server { DIRECT, DOOD, STREAMWISH, VOE, FILEMOON }
 
     private fun serverOf(url: String): Server? = when {
-        "reviewtech" in url || "reviewrate" in url -> Server.REVIEWTECH
+        "/vids.php" in url || "reviewtech" in url || "reviewrate" in url -> Server.DIRECT
         "dood" in url -> Server.DOOD
         "fviplions" in url || "wish" in url -> Server.STREAMWISH
         "voe.sx" in url -> Server.VOE
+        "byse" in url || "filemoon" in url -> Server.FILEMOON
         else -> null
     }
 
@@ -247,7 +308,9 @@ abstract class ArabSeed :
         private const val ANIME_SELECTOR = "a.movie__block"
         private const val NEXT_PAGE_SELECTOR = ".page-numbers a.next"
         private const val EPISODE_SELECTOR = "ul.episodes__list li a"
-        private const val SERVER_SELECTOR = "div.containerServers ul li"
+        private const val SERVER_SELECTOR = "div.servers__list li[data-link]"
+
+        private val CSRF_TOKEN_REGEX = Regex("""csrf__token['"]?\s*:\s*['"]([^'"]+)""")
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_TITLE = "Preferred quality"

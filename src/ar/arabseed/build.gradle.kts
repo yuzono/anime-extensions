@@ -21,4 +21,5 @@ dependencies {
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:voeextractor"))
     implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:filemoonextractor"))
 }
