@@ -41,7 +41,7 @@ abstract class Pelisplushd : PelisPlus() {
         thumbnail_url = element.select("a img").attr("src").replace("/w154/", "/w200/")
     }
 
-    override fun popularAnimeNextPageSelector(): String = "a.page-link"
+    override fun popularAnimeNextPageSelector(): String = "a.page-link[rel=next]"
 
     override fun parseEpisodeList(document: Document, pageUrl: String): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()

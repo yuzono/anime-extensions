@@ -29,7 +29,7 @@ abstract class Pelisplusph : PelisPlus() {
 
     override fun popularAnimeSelector(): String = ".Posters-link"
 
-    override fun popularAnimeNextPageSelector(): String = "body"
+    override fun popularAnimeNextPageSelector(): String = "a.page-link[rel=next]"
 
     override fun popularAnimeUrl(page: Int): String = "$baseUrl/peliculas?page=$page"
 
