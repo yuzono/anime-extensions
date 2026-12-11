@@ -23,6 +23,7 @@ import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.select.Elements
@@ -67,12 +68,12 @@ abstract class SupJav :
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        if (query.startsWith("https://")) {
-            val url = query.toHttpUrl()
-            if (url.host != baseUrl.toHttpUrl().host) {
+        val link = query.toHttpUrlOrNull()
+        if (link != null) {
+            if (link.host != baseUrl.toHttpUrl().host) {
                 throw Exception("Unsupported url")
             }
-            val path = url.pathSegments.takeIf { it.isNotEmpty() }?.joinToString("/")
+            val path = link.pathSegments.takeIf { it.isNotEmpty() }?.joinToString("/")
                 ?: throw Exception("Unsupported url")
             return getSearchAnime(page, "$PREFIX_SEARCH$path", filters)
         }
