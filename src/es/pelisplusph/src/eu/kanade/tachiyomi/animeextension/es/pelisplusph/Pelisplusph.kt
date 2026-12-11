@@ -42,7 +42,9 @@ abstract class Pelisplusph : PelisPlus() {
 
     override fun animeDetailsParse(document: Document): SAnime {
         val anime = SAnime.create()
-        document.selectFirst(".card-body h1")?.text()?.let { anime.title = it }
+        // Removed titles are served as a "404" page with status 200
+        anime.title = document.selectFirst(".card-body h1")?.text()
+            ?: throw Exception("This title is no longer available on the site")
         document.select(".card-body p").forEach { p ->
             if (p.text().contains("Sinopsis:")) {
                 anime.description = p.nextElementSibling()?.text()
