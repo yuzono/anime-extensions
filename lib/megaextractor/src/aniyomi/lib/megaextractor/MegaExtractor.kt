@@ -27,7 +27,7 @@ class MegaExtractor(private val client: OkHttpClient, headers: Headers) {
     /** Fetches only file metadata; media is fetched and decrypted as the player reads it. */
     suspend fun videosFromUrl(url: String, prefix: String = ""): List<Video> {
         val link = url.toHttpUrl()
-        require(link.host == "mega.nz" || link.host == "mega.co.nz") { "Invalid MEGA host" }
+        require(link.host.removePrefix("www.") in MEGA_HOSTS) { "Invalid MEGA host" }
         val fragment = link.fragment.orEmpty()
         val parts = if (fragment.startsWith('!')) {
             fragment.drop(1).split('!')
@@ -50,7 +50,7 @@ class MegaExtractor(private val client: OkHttpClient, headers: Headers) {
      */
     suspend fun videosFromTransferUrl(url: String, prefix: String = ""): List<Video> {
         val link = url.toHttpUrl()
-        require(link.host == TRANSFER_HOST && link.pathSegments.firstOrNull() == "t") { "Not a Transfer.it link" }
+        require(link.host.removePrefix("www.") == TRANSFER_HOST && link.pathSegments.firstOrNull() == "t") { "Not a Transfer.it link" }
         val transferId = link.pathSegments.getOrNull(1)
         require(transferId != null && TRANSFER_ID.matches(transferId)) { "Invalid Transfer.it link" }
 
@@ -123,6 +123,7 @@ class MegaExtractor(private val client: OkHttpClient, headers: Headers) {
 
     private companion object {
         const val API_URL = "https://g.api.mega.co.nz/cs"
+        val MEGA_HOSTS = setOf("mega.nz", "mega.co.nz")
         const val TRANSFER_HOST = "transfer.it"
         const val FILE_NODE = 0
         val FILE_ID = Regex("[A-Za-z0-9_-]{8}")
