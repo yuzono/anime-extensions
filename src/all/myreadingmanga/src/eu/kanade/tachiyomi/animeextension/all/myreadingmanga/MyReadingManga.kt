@@ -350,7 +350,7 @@ abstract class MyReadingManga :
             throw Exception("Failed to fetch video list: HTTP ${response.code}")
         }
 
-        val videoUrl = response.asJsoup().selectFirst("div.video-container-ads video source")?.attr("src")
+        val videoUrl = response.asJsoup().selectFirst("div.video-container-ads video source")?.absUrl("src")
             ?: throw Exception("No video URL found")
         if (videoUrl.isEmpty()) return emptyList()
 
