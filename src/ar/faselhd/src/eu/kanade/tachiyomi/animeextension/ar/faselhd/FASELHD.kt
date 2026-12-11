@@ -153,7 +153,8 @@ abstract class FASELHD :
                 .substringAfterLast("=").substringBeforeLast("'")
             current = client.get("$baseUrl/?p=$seasonId", headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
         }
-        return episodes.reversed()
+        // The page we start on is one of the seasons, so its episodes come twice: keep the copy at its season's place
+        return episodes.reversed().distinctBy { it.url }
     }
 
     private fun seasonSelector(seasonNumber: Int) = "div#seasonList div.col-xl-2:nth-child($seasonNumber)"
