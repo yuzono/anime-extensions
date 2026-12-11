@@ -111,11 +111,10 @@ abstract class Pelisplushd : PelisPlus() {
     }
 
     override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
-        title = document.selectFirst("h1.m-b-5")!!.text()
-        thumbnail_url = document.selectFirst("div.card-body div.row div.col-sm-3 img.img-fluid")!!
-            .attr("src").replace("/w154/", "/w500/")
-        description = document.selectFirst("div.col-sm-4 div.text-large")!!.ownText()
-        genre = document.select("div.p-v-20.p-h-15.text-center a span").joinToString { it.text() }
+        title = document.selectFirst("h1.fiche-title")!!.ownText()
+        thumbnail_url = document.selectFirst(".fiche-poster img")?.absUrl("src")?.replace("/w154/", "/w500/")
+        description = document.selectFirst(".fiche-synopsis")?.text()
+        genre = document.select("a.item-meta-tag").joinToString { it.text() }
         status = SAnime.COMPLETED
     }
 
