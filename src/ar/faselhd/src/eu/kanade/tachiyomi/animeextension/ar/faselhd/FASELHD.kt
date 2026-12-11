@@ -105,7 +105,14 @@ abstract class FASELHD :
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
         val document = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
         return SAnimeUpdate(
-            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            anime = if (fetchDetails) {
+                animeDetailsParse(document).apply {
+                    url = anime.url
+                    if (title.isEmpty()) title = anime.title
+                }
+            } else {
+                anime
+            },
             episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
         )
     }
