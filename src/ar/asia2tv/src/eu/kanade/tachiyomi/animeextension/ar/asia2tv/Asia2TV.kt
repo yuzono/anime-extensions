@@ -24,6 +24,8 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -58,22 +60,26 @@ abstract class Asia2TV :
         .useAsJsoup()
         .toAnimesPage()
 
-    private fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
-        if (query.isNotBlank()) return "$baseUrl/page/$page/?s=$query"
+    private fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): HttpUrl {
+        if (query.isNotBlank()) {
+            return "$baseUrl/page/$page/".toHttpUrl().newBuilder()
+                .addQueryParameter("s", query)
+                .build()
+        }
 
         (if (filters.isEmpty()) getFilterList() else filters).forEach { filter ->
             when (filter) {
                 is TypeList -> {
                     if (filter.state > 0) {
                         val genreN = getTypeList()[filter.state].query
-                        return "$baseUrl/category/asian-drama/$genreN/page/$page/"
+                        return "$baseUrl/category/asian-drama/$genreN/page/$page/".toHttpUrl()
                     }
                 }
 
                 is StatusList -> {
                     if (filter.state > 0) {
                         val statusN = getStatusList()[filter.state].query
-                        return "$baseUrl/$statusN/page/$page/"
+                        return "$baseUrl/$statusN/page/$page/".toHttpUrl()
                     }
                 }
 
