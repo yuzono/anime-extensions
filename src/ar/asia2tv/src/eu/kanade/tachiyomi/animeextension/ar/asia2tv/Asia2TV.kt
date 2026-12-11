@@ -133,17 +133,15 @@ abstract class Asia2TV :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(baseUrl + episode.url).useAsJsoup()
         return document.select("ul.server-list-menu li").mapNotNull { element ->
-            val url = element.attr("data-server").takeIf { it.isNotEmpty() && serverFor(it) != null }
-                ?: return@mapNotNull null
-            Hoster(
-                hosterUrl = url,
-                hosterName = element.text().ifEmpty { url.toHttpUrlOrNull()?.host ?: url },
-            )
+            val url = element.attr("data-server").takeIf(String::isNotEmpty) ?: return@mapNotNull null
+            val name = element.text().ifEmpty { url.toHttpUrlOrNull()?.host ?: url }
+            serverFor(url, name) ?: return@mapNotNull null
+            Hoster(hosterUrl = url, hosterName = name)
         }
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val server = serverFor(hoster.hosterUrl) ?: return emptyList()
+        val server = serverFor(hoster.hosterUrl, hoster.hosterName) ?: return emptyList()
         return withContext(Dispatchers.IO) { server.extract(hoster.hosterUrl) }
     }
 
@@ -154,21 +152,26 @@ abstract class Asia2TV :
     private val uqloadExtractor by lazy { UqloadExtractor(client) }
     private val vidbomExtractor by lazy { VidBomExtractor(client) }
 
-    private class Server(val keywords: List<String>, val extract: suspend (String) -> List<Video>)
+    private class Server(
+        val keywords: List<String>,
+        val names: List<String> = emptyList(),
+        val extract: suspend (String) -> List<Video>,
+    )
 
     private val servers by lazy {
         listOf(
-            Server(listOf("dood", "ds2play")) { doodExtractor.videosFromUrl(it) },
+            Server(listOf("dood", "ds2play"), listOf("dood")) { doodExtractor.videosFromUrl(it) },
             Server(listOf("ok.ru", "odnoklassniki.ru")) { okruExtractor.videosFromUrl(it) },
             Server(listOf("streamtape")) { streamtapeExtractor.videosFromUrl(it) },
-            Server(STREAM_WISH_DOMAINS) { streamwishExtractor.videosFromUrl(it) },
+            Server(STREAM_WISH_DOMAINS, listOf("wish", "lion")) { streamwishExtractor.videosFromUrl(it) },
             Server(listOf("uqload")) { uqloadExtractor.videosFromUrl(it) },
             Server(VID_BOM_DOMAINS) { vidbomExtractor.videosFromUrl(it) },
-            Server(listOf("youdbox", "yodbox"), ::yodboxVideos),
+            Server(listOf("youdbox", "yodbox"), extract = ::yodboxVideos),
         )
     }
 
-    private fun serverFor(url: String): Server? = servers.firstOrNull { server -> server.keywords.any(url::contains) }
+    private fun serverFor(url: String, name: String): Server? = servers.firstOrNull { server -> server.keywords.any(url::contains) }
+        ?: servers.firstOrNull { server -> server.names.any { it.equals(name, ignoreCase = true) } }
 
     private suspend fun yodboxVideos(url: String): List<Video> {
         val doc = client.get(url).useAsJsoup()
