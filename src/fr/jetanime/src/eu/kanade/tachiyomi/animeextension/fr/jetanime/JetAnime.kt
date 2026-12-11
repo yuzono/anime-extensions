@@ -140,7 +140,7 @@ abstract class JetAnime : DooPlay() {
         }.flatten()
 
         require(videoList.isNotEmpty()) { "Failed to fetch videos" }
-        return emptyList()
+        return videoList
     }
 
     private fun getPlayerUrl(player: Element): String {
