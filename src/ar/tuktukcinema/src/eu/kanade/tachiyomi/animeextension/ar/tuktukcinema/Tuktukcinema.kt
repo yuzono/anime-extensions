@@ -231,8 +231,9 @@ abstract class Tuktukcinema :
 
             "krakenfiles" in server -> {
                 val page = client.get(url).useAsJsoup()
-                page.select("source").map {
-                    Video(videoUrl = it.attr("src"), videoTitle = "Kraken" + customQuality?.let { q -> ": $q" }.orEmpty())
+                page.select("source").mapNotNull {
+                    val videoUrl = it.absUrl("src").ifEmpty { return@mapNotNull null }
+                    Video(videoUrl = videoUrl, videoTitle = "Kraken" + customQuality?.let { q -> ": $q" }.orEmpty())
                 }
             }
 
