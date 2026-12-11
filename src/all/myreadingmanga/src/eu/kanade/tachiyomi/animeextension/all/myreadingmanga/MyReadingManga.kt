@@ -274,6 +274,7 @@ abstract class MyReadingManga :
 
     private suspend fun animeDetailsParse(document: Document, anime: SAnime, needCover: Boolean): SAnime = SAnime.create().apply {
         url = anime.url
+        thumbnail_url = anime.thumbnail_url
         title = cleanTitle(document.select("h1").text())
         author = document.select(".entry-terms a[href*=artist]").firstOrNull()?.text()
         artist = author
