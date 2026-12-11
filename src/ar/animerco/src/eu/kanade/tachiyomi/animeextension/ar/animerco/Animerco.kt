@@ -249,7 +249,7 @@ abstract class Animerco :
     private fun serverOf(url: String, name: String): Server? = when {
         "ok.ru" in url -> Server.OKRU
         "mp4upload" in url -> Server.MP4UPLOAD
-        "wish" in name.lowercase() -> Server.STREAMWISH
+        "wish" in url || "wish" in name.lowercase() -> Server.STREAMWISH
         "yourupload" in url -> Server.YOURUPLOAD
         "dood" in url -> Server.DOOD
         "drive.google" in url -> Server.GDRIVE
