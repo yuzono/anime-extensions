@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "AnimeHeaven"
-    className = "AnimeHeaven"
     versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
@@ -15,8 +14,4 @@ yuzono {
         lang = "en"
         baseUrl = "https://animeheaven.me"
     }
-}
-
-dependencies {
-    implementation(project(":lib:playlistutils"))
 }
