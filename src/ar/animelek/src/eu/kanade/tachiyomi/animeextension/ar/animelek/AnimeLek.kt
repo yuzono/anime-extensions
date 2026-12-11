@@ -123,7 +123,9 @@ abstract class AnimeLek :
         setUrlWithoutDomain(element.absUrl("href"))
         val text = element.text()
         name = text
-        episode_number = EPISODE_NUMBER_REGEX.findAll(text).lastOrNull()?.value?.toFloatOrNull() ?: 1F
+        val number = EPISODE_LABEL_REGEX.find(text)?.groupValues?.get(1)
+            ?: EPISODE_NUMBER_REGEX.findAll(text).lastOrNull()?.value
+        episode_number = number?.toFloatOrNull() ?: 1F
     }
 
     // ============================ Video Links =============================
@@ -212,6 +214,7 @@ abstract class AnimeLek :
         private const val EPISODE_SELECTOR = "div.ep-card-anime-title-detail h3 a"
         private const val SERVER_SELECTOR = "ul#episode-servers li.watch a"
 
+        private val EPISODE_LABEL_REGEX = Regex("""الحلقة\s*(\d+(?:\.\d+)?)""")
         private val EPISODE_NUMBER_REGEX = Regex("""\d+(?:\.\d+)?""")
 
         private val VIDBOM_SERVERS = listOf("vidbam", "vadbam", "vidbom", "vidbm")
