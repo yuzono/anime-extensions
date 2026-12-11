@@ -87,7 +87,9 @@ abstract class Xvideos :
             thumbnail_url = anime.thumbnail_url
             title = document.selectFirst("h2.page-title")!!.ownText()
             description = ""
-            genre = document.select("div.video-metadata ul li a span").joinToString { it.text() }
+            author = document.selectFirst("div.video-metadata li.main-uploader span.name")?.text()
+            artist = document.select("div.video-metadata li.model span.name").joinToString { it.text() }
+            genre = document.select("div.video-metadata a.is-keyword").joinToString { it.text() }
             status = SAnime.COMPLETED
         }
     }
