@@ -184,7 +184,7 @@ abstract class SupJav :
                 "FST" -> streamwishExtractor.videosFromUrl(url)
 
                 "TV" -> {
-                    val body = client.get(url).bodyString()
+                    val body = client.get(url, super.headersBuilder().build()).bodyString()
                     val playlistUrl = body.substringAfter("var urlPlay = '", "")
                         .substringBefore("';")
                         .takeUnless(String::isEmpty)
