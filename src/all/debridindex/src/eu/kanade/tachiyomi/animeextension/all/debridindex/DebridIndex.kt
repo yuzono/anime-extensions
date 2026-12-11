@@ -22,6 +22,7 @@ import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -40,7 +41,7 @@ abstract class DebridIndex :
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val tokenKey = requireToken()
         val debridProvider = debridProvider().lowercase()
-        return client.get("$baseUrl/$debridProvider=$tokenKey/catalog/other/torrentio-$debridProvider.json")
+        return client.get("$baseUrl/$debridProvider=$tokenKey/catalog/other/torrentio-$debridProvider.json", CacheControl.FORCE_NETWORK)
             .parseAs<RootFiles>()
             .toAnimesPage()
     }
@@ -80,7 +81,7 @@ abstract class DebridIndex :
             .toHttpUrl().newBuilder()
             .addPathSegment("search=$searchQuery.json")
             .build()
-        return client.get(url)
+        return client.get(url, CacheControl.FORCE_NETWORK)
             .parseAs<RootFiles>()
             .toAnimesPage()
     }
@@ -100,7 +101,7 @@ abstract class DebridIndex :
     private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
         val tokenKey = requireToken()
         val debridProvider = debridProvider().lowercase()
-        val files = client.get("$baseUrl/$debridProvider=$tokenKey/meta/other/${anime.url}.json")
+        val files = client.get("$baseUrl/$debridProvider=$tokenKey/meta/other/${anime.url}.json", CacheControl.FORCE_NETWORK)
             .parseAs<SubFiles>()
         return files.meta?.videos?.mapIndexed { index, video ->
             SEpisode.create().apply {
