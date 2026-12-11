@@ -80,7 +80,7 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
 
     // =============================== Latest ===============================
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val type = preferredListingType()
+        val type = preferredLatestListingType()
         val url = listingBuilder(type, page)
             .addQueryParameter("orderBy", "latest")
             .addQueryParameter("order", "DESC")
@@ -760,6 +760,11 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
 
     private fun preferredListingType(): String {
         val stored = preferences.getString(PREF_POPULAR_KEY, PREF_POPULAR_DEFAULT) ?: PREF_POPULAR_DEFAULT
+        return normalizeListingType(stored)
+    }
+
+    private fun preferredLatestListingType(): String {
+        val stored = preferences.getString(BASE_PREF_LATEST_KEY, PREF_POPULAR_DEFAULT) ?: PREF_POPULAR_DEFAULT
         return normalizeListingType(stored)
     }
 
