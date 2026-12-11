@@ -18,6 +18,7 @@ import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -241,7 +242,9 @@ abstract class Subsplease :
 
     private fun parseSearchAnimeJson(jsonLine: String?): AnimesPage {
         val jsonData = jsonLine ?: return AnimesPage(emptyList(), false)
-        val jObject = json.decodeFromString<JsonObject>(jsonData)
+        // The API returns [] instead of {} when nothing matches
+        val jObject = json.decodeFromString<JsonElement>(jsonData) as? JsonObject
+            ?: return AnimesPage(emptyList(), false)
         val jE = jObject.entries
         val animeList = jE.mapNotNull { it ->
             val itJ = it.value.jsonObject
