@@ -165,8 +165,8 @@ abstract class Anime4Up :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val episodeUrl = "$baseUrl${episode.url}"
         val document = client.get(episodeUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
-        val episodeId = document.selectFirst("script:containsData(episodeId)")?.data()
-            ?.let { EPISODE_ID_REGEX.find(it)?.groupValues?.get(1) }
+        val episodeId = document.select("script:containsData(episodeId)")
+            .firstNotNullOfOrNull { EPISODE_ID_REGEX.find(it.data())?.groupValues?.get(1) }
             ?: throw Exception("Episode id not found")
 
         // The page lists opaque server ids; each one resolves to its embed url
