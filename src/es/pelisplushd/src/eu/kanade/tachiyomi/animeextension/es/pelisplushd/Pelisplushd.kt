@@ -223,13 +223,13 @@ abstract class Pelisplushd : PelisPlus() {
     )
 
     @Serializable
-    class EpisodeResponseDto(val data: EpisodeDataDto)
+    private class EpisodeResponseDto(val data: EpisodeDataDto)
 
     @Serializable
-    class EpisodeDataDto(val servers: List<EpisodeServerDto> = emptyList())
+    private class EpisodeDataDto(val servers: List<EpisodeServerDto> = emptyList())
 
     @Serializable
-    class EpisodeServerDto(
+    private class EpisodeServerDto(
         val name: String = "",
         val url: String,
     )
