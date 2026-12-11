@@ -8,7 +8,7 @@ yuzono {
     name = "AnimeIndo"
     versionCode = 25
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "animestream"
 
     source {

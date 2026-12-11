@@ -7,11 +7,9 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
-import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
 import keiyoushi.utils.tryParse
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
@@ -28,10 +26,10 @@ abstract class MiniOppai : AnimeStream() {
     }
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$animeListUrl/page/$page/?order=popular")
+    override fun popularAnimeUrl(page: Int) = "$animeListUrl/page/$page/?order=popular"
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET("$animeListUrl/page/$page/?order=update")
+    override fun latestUpdatesUrl(page: Int) = "$animeListUrl/page/$page/?order=update"
 
     // ============================== Episodes ==============================
     override fun episodeListSelector() = "div.epsdlist > ul > li > a"
@@ -86,10 +84,10 @@ abstract class MiniOppai : AnimeStream() {
         thumbnail_url = element.selectFirst("img")!!.getImageUrl()
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = MiniOppaiFilters.getSearchParameters(filters)
         return if (query.isNotEmpty()) {
-            GET("$baseUrl/page/$page/?s=$query")
+            "$baseUrl/page/$page/?s=$query"
         } else {
             val multiString = listOf(
                 params.genres,
@@ -104,7 +102,7 @@ abstract class MiniOppai : AnimeStream() {
                 }
             }
 
-            GET("$animeListUrl/page/$page/?order=${params.order}$multiString")
+            "$animeListUrl/page/$page/?order=${params.order}$multiString"
         }
     }
 
