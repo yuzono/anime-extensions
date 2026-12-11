@@ -77,7 +77,11 @@ abstract class DebridIndex :
         if (tokenKey.isNullOrBlank()) throw Exception("Please enter the token in extension settings.")
         val debridProvider = preferences.getString(PREF_DEBRID_KEY, "RealDebrid")
         // Used Debrid Search v0.1.8 https://68d69db7dc40-debrid-search.baby-beamup.club/configure
-        return client.get("https://68d69db7dc40-debrid-search.baby-beamup.club/%7B%22DebridProvider%22%3A%22$debridProvider%22%2C%22DebridApiKey%22%3A%22$tokenKey%22%7D/catalog/other/debridsearch/search=$searchQuery.json")
+        val url = "https://68d69db7dc40-debrid-search.baby-beamup.club/%7B%22DebridProvider%22%3A%22$debridProvider%22%2C%22DebridApiKey%22%3A%22$tokenKey%22%7D/catalog/other/debridsearch/"
+            .toHttpUrl().newBuilder()
+            .addPathSegment("search=$searchQuery.json")
+            .build()
+        return client.get(url)
             .parseAs<RootFiles>()
             .toAnimesPage()
     }
