@@ -1,118 +1,105 @@
 package eu.kanade.tachiyomi.animeextension.bn.fmftp
 
-import eu.kanade.tachiyomi.animeextension.bn.fmftp.dto.FmFtpContent
-import eu.kanade.tachiyomi.animeextension.bn.fmftp.dto.FmFtpResponse
-import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
-import okhttp3.OkHttpClient
-import okhttp3.Response
+import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.parseAs
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import okhttp3.Headers
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.IOException
 
-class FmFtp : Source() {
+@Source
+abstract class FmFtp : AniSource() {
 
-    override val name = "FM FTP"
-    override val baseUrl = "https://fmftp.net"
-    private val apiBaseUrl = "https://fmftp.net/api"
-    override val lang = "bn"
     override val supportsLatest = false
-    override val id: Long = 7214566391484419847L
 
-    override val client: OkHttpClient = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("Referer", baseUrl)
-                .build()
-            chain.proceed(request)
-        }
-        .build()
+    private val apiUrl: String
+        get() = "$baseUrl/api"
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val response = client.newCall(GET("$apiBaseUrl/movies?page=$page&limit=20")).execute()
-        return parseAnimesPage(response)
-    }
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
+        .add("Referer", "$baseUrl/")
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = throw UnsupportedOperationException("Not Used")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchListing("movies", "", page)
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        if (query.isNotBlank()) {
-            // Sanitize query to prevent server-side SQL errors (apostrophes break their API)
-            val sanitizedQuery = query.replace("'", "").replace("\"", "")
-            val response = client.newCall(GET("$apiBaseUrl/search?search=$sanitizedQuery")).execute()
-            val bodyString = response.body.string()
+        if (query.isNotBlank()) return searchByQuery(query)
 
-            // Handle error response gracefully
-            if (bodyString.contains("\"success\":false")) {
-                return AnimesPage(emptyList(), false)
-            }
-
-            return try {
-                val data = json.decodeFromString<List<FmFtpContent>>(bodyString)
-                val animes = data.sortedByDescending { diceCoefficient((it.title ?: "").lowercase(), sanitizedQuery.lowercase()) }
-                    .map { it.toSAnime() }
-                AnimesPage(animes, false)
-            } catch (e: Exception) {
-                AnimesPage(emptyList(), false)
-            }
-        }
-
-        var libraryId = ""
-        var contentType = "movies"
-        filters.forEach { filter ->
-            when (filter) {
-                is MovieLibraryFilter -> if (filter.toValue().isNotEmpty()) {
-                    libraryId = filter.toValue()
-                    contentType = "movies"
-                }
-
-                is TvLibraryFilter -> if (filter.toValue().isNotEmpty()) {
-                    libraryId = filter.toValue()
-                    contentType = "tv-shows"
-                }
-
-                else -> {}
-            }
-        }
-
-        val url = if (libraryId.isNotEmpty()) {
-            "$apiBaseUrl/$contentType?library=$libraryId&page=$page&limit=20"
-        } else {
-            "$apiBaseUrl/movies?page=$page&limit=20"
-        }
-
-        val response = client.newCall(GET(url)).execute()
-        return parseAnimesPage(response)
+        val library = filters.firstInstanceOrNull<Filters.LibraryFilter>()?.selected
+        return fetchListing(library?.contentType ?: "movies", library?.id.orEmpty(), page)
     }
 
-    private fun parseAnimesPage(response: Response): AnimesPage {
-        val res = json.decodeFromString<FmFtpResponse>(response.body.string())
-        val animes = res.data?.map { it.toSAnime() } ?: emptyList()
-        val hasNextPage = res.current_page?.let { it < (res.pages ?: 0) } ?: false
-        return AnimesPage(animes, hasNextPage)
+    private suspend fun fetchListing(contentType: String, libraryId: String, page: Int): AnimesPage {
+        val url = "$apiUrl/$contentType".toHttpUrl().newBuilder().apply {
+            if (libraryId.isNotEmpty()) addQueryParameter("library", libraryId)
+            addQueryParameter("page", page.toString())
+            addQueryParameter("limit", "20")
+        }.build()
+
+        val result = client.get(url, headers).parseAs<FmFtpResponse>()
+        return AnimesPage(result.data.map { it.toSAnime() }, result.hasNextPage)
     }
 
-    private fun FmFtpContent.toSAnime(): SAnime = SAnime.create().apply {
-        val type = Library?.type ?: "MOVIE"
-        url = "/watch?type=$type&id=$id"
-        title = this@toSAnime.title.orEmpty()
-        thumbnail_url = if (poster_path != null) "https://image.tmdb.org/t/p/w500$poster_path" else null
-        genre = this@toSAnime.genre
-        description = overview
-        status = if (type == "MOVIE") SAnime.COMPLETED else SAnime.ONGOING
-        initialized = true
+    private suspend fun searchByQuery(query: String): AnimesPage {
+        // Apostrophes and quotes break the site's search API server side
+        val sanitizedQuery = query.replace("'", "").replace("\"", "")
+        if (sanitizedQuery.isBlank()) return AnimesPage(emptyList(), false)
+
+        val url = "$apiUrl/search".toHttpUrl().newBuilder()
+            .addQueryParameter("search", sanitizedQuery)
+            .build()
+
+        // The API answers with an error object instead of a list when the search fails
+        val result = client.get(url, headers, ensureSuccess = false).parseAs<JsonElement>()
+        if (result is JsonObject) {
+            val error = result.parseAs<FmFtpError>()
+            // The query is used as a pattern, so characters such as ( or [ make the database reject it
+            if (error.name == DATABASE_ERROR) return AnimesPage(emptyList(), false)
+            throw IOException(error.message ?: "Search failed")
+        }
+
+        val lowerQuery = sanitizedQuery.lowercase()
+        val animes = result.parseAs<List<FmFtpContent>>()
+            .sortedByDescending { diceCoefficient(it.title.lowercase(), lowerQuery) }
+            .map { it.toSAnime() }
+        return AnimesPage(animes, false)
     }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime = anime
+    private fun diceCoefficient(s1: String, s2: String): Double {
+        val bigrams1 = s1.windowed(2).toSet()
+        val bigrams2 = s2.windowed(2).toSet()
+        if (bigrams1.isEmpty() || bigrams2.isEmpty()) return 0.0
+        return 2.0 * bigrams1.intersect(bigrams2).size / (bigrams1.size + bigrams2.size)
+    }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val type = anime.url.substringAfter("type=").substringBefore("&")
-        val id = anime.url.substringAfter("id=")
+    // Everything but the episodes comes with the listing
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = anime,
+        episodes = if (fetchEpisodes) fetchEpisodes(anime) else episodes,
+    )
 
-        if (type == "MOVIE") {
+    private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
+        val animeUrl = watchUrl(anime.url)
+        val id = animeUrl.queryParameterOrThrow("id")
+
+        if (animeUrl.queryParameterOrThrow("type") == FmFtpContent.TYPE_MOVIE) {
             return listOf(
                 SEpisode.create().apply {
                     name = "Play Movie"
@@ -120,80 +107,52 @@ class FmFtp : Source() {
                     episode_number = 1F
                 },
             )
-        } else {
-            val response = client.newCall(GET("$apiBaseUrl/tv-shows/$id?fields=episodes")).execute()
-            val content = json.decodeFromString<FmFtpContent>(response.body.string())
-            return content.episodes?.map { ep ->
-                SEpisode.create().apply {
-                    val s = ep.season_number ?: 1
-                    val e = ep.episode_number ?: 0
-                    name = "S$s E$e" + (if (ep.name.isNullOrBlank()) "" else " - ${ep.name}")
-                    url = "/watch?type=tv_shows&id=${ep.id}"
-                    episode_number = if (s > 1) ((s - 1) * 100 + e).toFloat() else e.toFloat()
-                }
-            }?.sortedByDescending { it.episode_number } ?: emptyList()
         }
+
+        return client.get("$apiUrl/tv-shows/$id?fields=episodes", headers)
+            .parseAs<FmFtpContent>()
+            .episodes.orEmpty()
+            .map { it.toSEpisode(id) }
+            .sortedByDescending { it.episode_number }
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val type = episode.url.substringAfter("type=").substringBefore("&")
-        val id = episode.url.substringAfter("id=")
-        val videoUrl = "$apiBaseUrl/stream/video/stream?type=$type&id=$id"
-        return listOf(Video(videoUrl = videoUrl, videoTitle = "Direct"))
+    // The episode url holds stream parameters, the site's own page is /watch?type=TV_SHOW&id=<show>&episode=<episode>
+    override fun getEpisodeUrl(episode: SEpisode): String {
+        val url = "$baseUrl${episode.url}".toHttpUrlOrNull() ?: return super.getEpisodeUrl(episode)
+        val id = url.queryParameter("id") ?: return super.getEpisodeUrl(episode)
+        val showId = url.queryParameter("show")
+
+        return "$baseUrl/watch".toHttpUrl().newBuilder()
+            .addQueryParameter("type", if (showId == null) FmFtpContent.TYPE_MOVIE else FmFtpContent.TYPE_TV_SHOW)
+            .addQueryParameter("id", showId ?: id)
+            .apply { if (showId != null) addQueryParameter("episode", id) }
+            .build()
+            .toString()
     }
 
-    private fun diceCoefficient(s1: String, s2: String): Double {
-        val n1 = s1.length
-        val n2 = s2.length
-        if (n1 == 0 || n2 == 0) return 0.0
-        val bigrams1 = HashSet<String>()
-        for (i in 0 until n1 - 1) bigrams1.add(s1.substring(i, i + 2))
-        var intersection = 0
-        for (i in 0 until n2 - 1) {
-            val bigram = s2.substring(i, i + 2)
-            if (bigrams1.contains(bigram)) intersection++
-        }
-        return (2.0 * intersection) / (n1 + n2 - 2).coerceAtLeast(1)
-    }
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val episodeUrl = watchUrl(episode.url)
+        val streamUrl = "$apiUrl/stream/video/stream".toHttpUrl().newBuilder()
+            .addQueryParameter("type", episodeUrl.queryParameterOrThrow("type"))
+            .addQueryParameter("id", episodeUrl.queryParameterOrThrow("id"))
+            .build()
 
-    override fun getFilterList() = AnimeFilterList(
-        AnimeFilter.Header("Use only one filter at a time"),
-        MovieLibraryFilter(),
-        TvLibraryFilter(),
-    )
-
-    private open class SelectFilter(name: String, val items: Array<Pair<String, String>>) : AnimeFilter.Select<String>(name, items.map { it.first }.toTypedArray()) {
-        fun toValue() = items[state].second
-    }
-
-    private class MovieLibraryFilter :
-        SelectFilter(
-            "Movies",
-            arrayOf(
-                "None" to "",
-                "Bollywood" to "1",
-                "Hollywood" to "2",
-                "Indian Bangla" to "7",
-                "Tamil" to "8",
-                "Horror" to "6",
-                "Hindi dubbed" to "5",
-                "Korean" to "4",
-                "Animation" to "3",
+        return listOf(
+            Video(
+                videoUrl = streamUrl.toString(),
+                videoTitle = "Direct",
+                headers = headers,
             ),
-        )
+        ).toHosterList()
+    }
 
-    private class TvLibraryFilter :
-        SelectFilter(
-            "TV Shows",
-            arrayOf(
-                "None" to "",
-                "Turkish Tv Series" to "13",
-                "Bangla Tv Series" to "12",
-                "korean Tv Series" to "11",
-                "Indian Tv Series" to "10",
-                "English tv series" to "9",
-            ),
-        )
+    override fun getFilterList() = Filters.getFilterList()
 
-    override fun setupPreferenceScreen(screen: androidx.preference.PreferenceScreen) {}
+    private fun watchUrl(path: String): HttpUrl = "$baseUrl$path".toHttpUrl()
+
+    private fun HttpUrl.queryParameterOrThrow(name: String): String = queryParameter(name) ?: throw IOException("Missing '$name' in $this")
+
+    companion object {
+        private const val DATABASE_ERROR = "SequelizeDatabaseError"
+    }
 }
