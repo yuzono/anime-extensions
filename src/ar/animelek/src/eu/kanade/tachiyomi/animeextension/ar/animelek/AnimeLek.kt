@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -129,10 +130,10 @@ abstract class AnimeLek :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(baseUrl + episode.url, CacheControl.FORCE_NETWORK).useAsJsoup()
         return document.select(SERVER_SELECTOR).mapNotNull { element ->
-            val url = element.attr("data-ep-url")
+            val url = element.absUrl("data-ep-url").ifEmpty { element.attr("data-ep-url") }
             // Servers no extractor supports used to yield no videos, so leave them out
             if (serverOf(url) == null) return@mapNotNull null
-            Hoster(hosterUrl = url, hosterName = element.text().ifEmpty { url.toHttpUrl().host })
+            Hoster(hosterUrl = url, hosterName = element.text().ifEmpty { url.toHttpUrlOrNull()?.host ?: url })
         }
     }
 
