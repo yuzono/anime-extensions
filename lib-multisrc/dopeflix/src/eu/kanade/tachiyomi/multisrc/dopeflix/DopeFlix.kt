@@ -7,31 +7,27 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dopeflix.dto.SourcesResponse
 import eu.kanade.tachiyomi.multisrc.dopeflix.dto.VideoData
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.await
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.LazyMutable
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelFlatMap
-import keiyoushi.utils.parallelMapNotNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.useAsJsoup
 import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import kotlin.time.Duration.Companion.hours
@@ -46,7 +42,7 @@ abstract class DopeFlix(
     ),
     private val preferredHoster: String = hosterNames.first(),
     override val supportsLatest: Boolean = true,
-) : ParsedAnimeHttpLegacySource(),
+) : AniSource(),
     ConfigurableAnimeSource {
 
     protected open val preferences by getPreferencesLazy {
@@ -81,7 +77,7 @@ abstract class DopeFlix(
 
     protected open fun sectionSelector(type: String) = "section.block_area:has(h2.cat-heading:contains($type)) $filmSelector"
 
-    override fun popularAnimeSelector() = if (preferences.prefPopularType == Types.Movies.value) {
+    protected open fun popularAnimeSelector() = if (preferences.prefPopularType == Types.Movies.value) {
         sectionSelector("Movies")
     } else {
         sectionSelector("TV Shows")
@@ -93,47 +89,29 @@ abstract class DopeFlix(
         "#trending-tv $filmSelector"
     }
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularAnimeRequest(page))
-        .awaitSuccess().use { response ->
-            popularAnimeParse(response).let { animePage ->
-                if (page == 1) {
-                    AnimesPage(
-                        animes = animePage.animes,
-                        hasNextPage = true,
-                    )
-                } else {
-                    animePage
-                }
-            }
-        }
-
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val url = response.request.url.toString()
-        val selector = if (url.removeSuffix("/").endsWith("/home")) {
-            trendingSelector()
-        } else {
-            popularAnimeSelector()
-        }
-
-        val document = response.asJsoup()
-        val animes = document.select(selector).map { popularAnimeFromElement(it) }
-
-        return AnimesPage(animes, hasNextPage = document.selectFirst(popularAnimeNextPageSelector()) != null)
-    }
-
-    override fun popularAnimeRequest(page: Int): Request = when (page) {
+    protected open fun popularAnimeUrl(page: Int): String = when (page) {
         // Trending
-        1 -> GET("$baseUrl/home", docHeaders, cacheControl)
+        1 -> "$baseUrl/home"
 
         // Popular
         else -> if (preferences.prefPopularType == Types.Movies.value) {
-            GET("$baseUrl/movie?page=${page - 1}", docHeaders, cacheControl)
+            "$baseUrl/movie?page=${page - 1}"
         } else {
-            GET("$baseUrl/tv-show?page=${page - 1}", docHeaders, cacheControl)
+            "$baseUrl/tv-show?page=${page - 1}"
         }
     }
 
-    override fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val document = client.get(popularAnimeUrl(page), docHeaders, cacheControl).useAsJsoup()
+        val selector = if (page == 1) trendingSelector() else popularAnimeSelector()
+        val animes = document.select(selector).map(::popularAnimeFromElement)
+
+        // The trending page has no pagination, the popular pages follow it
+        val hasNextPage = page == 1 || document.selectFirst(popularAnimeNextPageSelector()) != null
+        return AnimesPage(animes, hasNextPage)
+    }
+
+    protected open fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
         element.selectFirst("a")?.let { a ->
             val url = a.attr("href")
                 .removeSuffix("/")
@@ -146,18 +124,17 @@ abstract class DopeFlix(
         thumbnail_url = element.selectFirst("img")?.attr("data-src")
     }
 
-    override fun popularAnimeNextPageSelector() = "ul.pagination li.page-item a[title=next]"
+    protected open fun popularAnimeNextPageSelector() = "ul.pagination li.page-item a[title=next]"
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
+    /* Both latest Movies & TV Shows are on same home page */
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        val document = client.get("$baseUrl/home/", docHeaders, cacheControl).useAsJsoup()
+        return latestUpdatesParse(document, page)
+    }
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestUpdatesRequest(page))
-        .awaitSuccess().use { response ->
-            latestUpdatesParse(response, page)
-        }
-
-    protected fun latestUpdatesParse(response: Response, page: Int): AnimesPage {
+    protected fun latestUpdatesParse(document: Document, page: Int): AnimesPage {
         val selector = if (page == 1) {
             if (preferences.prefLatestPriority == Types.TvShows.value) {
                 sectionSelector("TV Shows")
@@ -172,27 +149,19 @@ abstract class DopeFlix(
             }
         }
 
-        val document = response.asJsoup()
-        val animes = document.select(selector).map { popularAnimeFromElement(it) }
+        val animes = document.select(selector).map(::popularAnimeFromElement)
 
         return AnimesPage(animes, hasNextPage = page == 1)
     }
 
-    /* Both latest Movies & TV Shows are on same home page */
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/home/", docHeaders, cacheControl)
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun latestUpdatesSelector() = throw UnsupportedOperationException()
-    override fun latestUpdatesNextPageSelector() = throw UnsupportedOperationException()
-
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    protected open fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): HttpUrl {
         val params = DopeFlixFilters.getSearchParameters(filters)
 
         val endpoint = if (query.isEmpty()) "filter" else "search"
 
-        val url = baseUrl.toHttpUrl().newBuilder().apply {
+        return baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment(endpoint)
             if (query.isNotBlank()) {
                 addPathSegment(query.replace(" ", "-"))
@@ -205,17 +174,13 @@ abstract class DopeFlix(
             }
             addQueryParameter("page", page.toString())
         }.build()
-
-        return GET(url, docHeaders, cacheControl)
     }
 
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
-
-    override fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
-
-    override fun searchAnimeSelector() = filmSelector
-
-    override fun relatedAnimeListSelector() = filmSelector
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val document = client.get(searchAnimeUrl(page, query, filters), docHeaders, cacheControl).useAsJsoup()
+        val animes = document.select(filmSelector).map(::popularAnimeFromElement)
+        return AnimesPage(animes, hasNextPage = document.selectFirst(popularAnimeNextPageSelector()) != null)
+    }
 
     // ============================== Filters ===============================
 
@@ -223,9 +188,27 @@ abstract class DopeFlix(
 
     // =========================== Anime Details ============================
 
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) fetchAnimeDetails(anime) else anime,
+        episodes = if (fetchEpisodes) fetchEpisodeList(anime) else episodes,
+    )
+
+    protected open suspend fun fetchAnimeDetails(anime: SAnime): SAnime {
+        val document = client.get(getAnimeUrl(anime)).useAsJsoup()
+        return animeDetailsParse(document).apply {
+            url = anime.url
+            title = anime.title
+        }
+    }
+
     protected open val detailInfoSelector by lazy { "div.detail_page-infor" }
 
-    override fun animeDetailsParse(document: Document) = SAnime.create().apply {
+    protected open fun animeDetailsParse(document: Document) = SAnime.create().apply {
         document.selectFirst(detailInfoSelector)?.run {
             thumbnail_url = selectFirst("div.film-poster img")?.attr("src")
             author = getInfo(tag = "Production:", isList = true)
@@ -290,9 +273,9 @@ abstract class DopeFlix(
 
     // ============================== Episodes ==============================
 
-    override fun episodeListSelector() = ".eps-item"
+    protected open fun episodeListSelector() = ".eps-item"
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    protected open suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
         val id = anime.url.substringAfterLast("-")
         if (anime.url.startsWith("/movie/")) {
             return listOf(
@@ -304,29 +287,25 @@ abstract class DopeFlix(
             )
         }
 
-        val seasonRequest = GET("$baseUrl/ajax/season/list/$id", apiHeaders(baseUrl + anime.url))
-        return client.newCall(seasonRequest).awaitSuccess().use { response ->
-            response.asJsoup().select(".ss-item")
-                .parallelFlatMap(::episodesFromElement).reversed()
-        }
+        return client.get("$baseUrl/ajax/season/list/$id", apiHeaders(baseUrl + anime.url)).useAsJsoup()
+            .select(".ss-item")
+            .parallelFlatMap(::episodesFromElement)
+            .reversed()
     }
 
     protected open suspend fun episodesFromElement(element: Element): List<SEpisode> = runCatching {
         val season = element.elementSiblingIndex() + 1
         val seasonId = element.attr("data-id")
-        client.newCall(GET("$baseUrl/ajax/season/episodes/$seasonId", apiHeaders()))
-            .awaitSuccess().use { response ->
-                response.asJsoup().select(episodeListSelector()).map {
-                    it.attr("data-season", "%02d".format(season)).let(::episodeFromElement)
-                }
-            }
+        client.get("$baseUrl/ajax/season/episodes/$seasonId", apiHeaders()).useAsJsoup()
+            .select(episodeListSelector())
+            .map { it.attr("data-season", "%02d".format(season)).let(::episodeFromElement) }
     }.getOrElse {
         emptyList()
     }
 
     protected open val episodeRegex by lazy { """Episode (\d+)""".toRegex() }
 
-    override fun episodeFromElement(element: Element) = SEpisode.create().apply {
+    protected open fun episodeFromElement(element: Element) = SEpisode.create().apply {
         if (element.hasClass("link-item")) {
             val linkId = element.attr("data-linkid")
                 .ifEmpty { element.attr("data-id") }
@@ -348,40 +327,41 @@ abstract class DopeFlix(
 
     // ============================ Video Links =============================
 
-    override fun videoListSelector() = "a.link-item"
+    protected open fun hosterListSelector() = "a.link-item"
 
-    override fun videoListRequest(episode: SEpisode): Request = GET("$baseUrl${episode.url}", apiHeaders("$baseUrl${episode.url}"))
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val hosterSelection = preferences.hostToggle
+        val episodeUrl = "$baseUrl${episode.url}"
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        client.newCall(videoListRequest(episode)).awaitSuccess().use { response ->
-
-            val hosterSelection = preferences.hostToggle
-
-            val serversDoc = response.asJsoup()
-
-            val embedLinks = serversDoc.select(videoListSelector()).parallelMapNotNull { elm ->
+        return client.get(episodeUrl, apiHeaders(episodeUrl)).useAsJsoup()
+            .select(hosterListSelector())
+            .mapNotNull { elm ->
                 val id = elm.attr("data-linkid")
                     .ifEmpty { elm.attr("data-id") }
                 val name = elm.select("span").text()
 
-                if (hosterSelection.none { it.equals(name, true) }) return@parallelMapNotNull null
+                if (hosterSelection.none { it.equals(name, true) }) return@mapNotNull null
 
-                val link = client.newCall(
-                    GET("$baseUrl/ajax/episode/sources/$id", apiHeaders("$baseUrl${episode.url}")),
-                ).await().parseAs<SourcesResponse>().link
-                    ?: return@parallelMapNotNull null
-
-                VideoData(link, name)
+                Hoster(
+                    hosterUrl = "$baseUrl/ajax/episode/sources/$id",
+                    hosterName = name,
+                    internalData = episodeUrl,
+                )
             }
+    }
 
-            return embedLinks.parallelCatchingFlatMap(::extractVideo)
-                .map { video ->
-                    video.copy(
-                        subtitleTracks = subLangOrder(video.subtitleTracks),
-                        audioTracks = subLangOrder(video.audioTracks),
-                    )
-                }
-        }
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val link = client.get(hoster.hosterUrl, apiHeaders(hoster.internalData), ensureSuccess = false)
+            .parseAs<SourcesResponse>().link
+            ?: return emptyList()
+
+        return extractVideo(VideoData(link, hoster.hosterName))
+            .map { video ->
+                video.copy(
+                    subtitleTracks = subLangOrder(video.subtitleTracks),
+                    audioTracks = subLangOrder(video.audioTracks),
+                )
+            }
     }
 
     protected open val dopeFlixExtractor by LazyMutable { DopeFlixExtractor(client, headers, megaCloudApi) }
@@ -391,7 +371,10 @@ abstract class DopeFlix(
         else -> emptyList()
     }
 
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val server = preferences.prefServer
+        return sortedByDescending { it.hosterName.contains(server, true) }
+    }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.prefQuality
