@@ -19,6 +19,7 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -75,9 +76,11 @@ abstract class AnimeGG :
         if (query.isBlank() && genreFilter.state == 0) return getPopularAnime(page)
 
         val url = if (query.isNotBlank()) {
-            "$baseUrl/search/?q=$query"
+            "$baseUrl/search/".toHttpUrl().newBuilder()
+                .addQueryParameter("q", query)
+                .build()
         } else {
-            "$baseUrl/${genreFilter.toUriPart()}/page/$page"
+            "$baseUrl/${genreFilter.toUriPart()}/page/$page".toHttpUrl()
         }
         val document = client.get(url).useAsJsoup()
         val animeList = document.select(".mse").mapNotNull { element ->
