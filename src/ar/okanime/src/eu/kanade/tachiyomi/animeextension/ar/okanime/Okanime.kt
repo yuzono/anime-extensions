@@ -23,6 +23,7 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -44,7 +45,7 @@ abstract class Okanime :
     }
 
     // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = animesPage("$baseUrl/espisode-list?page=$page")
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = animesPage("$baseUrl/espisode-list?page=$page".toHttpUrl())
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -66,12 +67,14 @@ abstract class Okanime :
             return AnimesPage(listOf(details), false)
         }
 
-        val url = "$baseUrl/search/?s=$query"
-            .let { if (page > 1) "$it&page=$page" else it }
+        val url = "$baseUrl/search/".toHttpUrl().newBuilder()
+            .addQueryParameter("s", query)
+            .apply { if (page > 1) addQueryParameter("page", page.toString()) }
+            .build()
         return animesPage(url)
     }
 
-    private suspend fun animesPage(url: String): AnimesPage {
+    private suspend fun animesPage(url: HttpUrl): AnimesPage {
         val document = client.get(url).useAsJsoup()
         val animes = document.select(ANIME_CARD_SELECTOR).map(::animeFromElement)
         val hasNextPage = document.selectFirst(NEXT_PAGE_SELECTOR) != null
