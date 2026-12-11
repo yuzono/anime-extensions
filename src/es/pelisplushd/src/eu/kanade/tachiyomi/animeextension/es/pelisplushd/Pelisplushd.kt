@@ -68,10 +68,21 @@ abstract class Pelisplushd : PelisPlus() {
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val episodeUrl = getEpisodeUrl(episode).toHttpUrl()
         val hash = episodeUrl.fragment?.let(REGEX_EPISODE_HASH::matchEntire)
-        val servers = if (hash != null) {
-            episodeServers(episodeUrl, hash.groupValues[1], hash.groupValues[2])
-        } else {
-            movieServers(episodeUrl)
+        val segments = episodeUrl.pathSegments
+        val servers = when {
+            hash != null -> episodeServers(episodeUrl, hash.groupValues[1], hash.groupValues[2])
+
+            // Episodes stored before the site moved to anchors: /serie/<slug>/temporada/<season>/capitulo/<episode>
+            segments.size == 6 && segments[0] == "serie" && segments[2] == "temporada" && segments[4] == "capitulo" -> {
+                val seriesUrl = episodeUrl.newBuilder()
+                    .encodedPath("/")
+                    .addPathSegment("serie")
+                    .addPathSegment(segments[1])
+                    .build()
+                episodeServers(seriesUrl, segments[3], segments[5])
+            }
+
+            else -> movieServers(episodeUrl)
         }
 
         return servers.catchingFlatMap { server ->
@@ -84,8 +95,8 @@ abstract class Pelisplushd : PelisPlus() {
     }
 
     // Series episodes are "/serie/<slug>#s<season>-e<episode>"; the page loads their servers from this endpoint
-    private suspend fun episodeServers(episodeUrl: HttpUrl, season: String, number: String): List<EpisodeServerDto> {
-        val endpoint = episodeUrl.newBuilder()
+    private suspend fun episodeServers(seriesUrl: HttpUrl, season: String, number: String): List<EpisodeServerDto> {
+        val endpoint = seriesUrl.newBuilder()
             .fragment(null)
             .addPathSegment("episodio")
             .addPathSegment(season)
