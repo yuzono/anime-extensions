@@ -150,8 +150,9 @@ abstract class Jable : AniSource() {
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val doc = client.get("$baseUrl${episode.url}").useAsJsoup()
-        val videoUrl = doc.selectFirst("script:containsData(var hlsUrl)")!!.data()
-            .substringAfter("var hlsUrl = '").substringBefore("'")
+        val videoUrl = doc.selectFirst("script:containsData(var hlsUrl)")?.data()
+            ?.substringAfter("var hlsUrl = '")?.substringBefore("'")
+            ?: return emptyList()
         return listOf(Video(videoUrl = videoUrl, videoTitle = "Default", headers = headers)).toHosterList()
     }
 
