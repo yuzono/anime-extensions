@@ -132,8 +132,7 @@ abstract class PelisPlus :
 
     protected suspend fun serverVideoResolver(url: String, prefix: String = "", serverName: String = ""): List<Video> {
         val source = serverName.ifEmpty { url }
-        val matched = conventions.firstOrNull { (_, names) -> names.any { it.lowercase() in source.lowercase() } }?.first
-        return when (matched) {
+        return when (serverKey(source)) {
             "voe" -> voeExtractor.videosFromUrl(url, "$prefix ")
 
             "okru" -> okruExtractor.videosFromUrl(url, prefix)
@@ -181,6 +180,19 @@ abstract class PelisPlus :
         }
     }
 
+    /** The [conventions] key of the server [source] (a server name or url) names, or null. */
+    private fun serverKey(source: String): String? {
+        val lowercase = source.lowercase()
+        return conventions.firstOrNull { (_, names) -> names.any { it.lowercase() in lowercase } }?.first
+    }
+
+    /** Whether this hoster is the preferred [server], by name or by a known alias of its name or url. */
+    protected fun Hoster.isServer(server: String): Boolean {
+        if (hosterName.contains(server, true)) return true
+        val key = serverKey(server) ?: return false
+        return (serverKey(hosterName) ?: serverKey(hosterUrl)) == key
+    }
+
     private val conventions = listOf(
         "voe" to listOf("voe", "tubelessceliolymph", "simpulumlamerop", "urochsunloath", "nathanfromsubject", "yip.", "metagnathtuggers", "donaldlineelse"),
         "okru" to listOf("ok.ru", "okru"),
@@ -203,7 +215,7 @@ abstract class PelisPlus :
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
-        return sortedByDescending { it.hosterName.contains(server, true) }
+        return sortedByDescending { it.isServer(server) }
     }
 
     override fun List<Video>.sortVideos(): List<Video> {

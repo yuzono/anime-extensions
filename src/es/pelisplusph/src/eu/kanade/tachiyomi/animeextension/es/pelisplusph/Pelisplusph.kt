@@ -123,7 +123,7 @@ abstract class Pelisplusph : PelisPlus() {
         val lang = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
         return sortedWith(
             compareByDescending<Hoster> { it.hosterName.contains(lang) }
-                .thenByDescending { it.hosterName.contains(server, true) },
+                .thenByDescending { it.isServer(server) },
         )
     }
 
