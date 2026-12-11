@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
@@ -41,10 +42,20 @@ abstract class Cimaleek :
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = animesPage("$baseUrl/trending/page/$page/")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = animesPage("$baseUrl/trending/page/$page/", page)
 
-    private suspend fun animesPage(url: String): AnimesPage {
-        val document = client.get(url, headers).use { it.asJsoup() }
+    private suspend fun animesPage(url: String, page: Int): AnimesPage {
+        val response = client.get(url, headers, ensureSuccess = false)
+        // The last page still links to a next page, which is a 404
+        if (response.code == 404 && page > 1) {
+            response.close()
+            return AnimesPage(emptyList(), false)
+        }
+        if (!response.isSuccessful) {
+            response.close()
+            throw HttpException(response.code)
+        }
+        val document = response.use { it.asJsoup() }
         val animes = document.select(POPULAR_SELECTOR).map(::animeFromElement)
         val hasNextPage = document.selectFirst(NEXT_PAGE_SELECTOR) != null
         return AnimesPage(animes, hasNextPage)
@@ -59,7 +70,7 @@ abstract class Cimaleek :
     }
 
     // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = animesPage("$baseUrl/recent-89541/page/$page/")
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = animesPage("$baseUrl/recent-89541/page/$page/", page)
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -91,7 +102,7 @@ abstract class Cimaleek :
             }
             url.toString()
         }
-        return animesPage(url)
+        return animesPage(url, page)
     }
 
     // ============================ Filters =============================
