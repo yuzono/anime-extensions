@@ -360,7 +360,7 @@ abstract class RouVideo : AniSource() {
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = coroutineScope {
         val related = async {
-            fetchVideoPage(anime.url)?.relatedVideos.orEmpty().map { it.toSAnime() }
+            runCatching { fetchVideoPage(anime.url)?.relatedVideos }.getOrNull().orEmpty().map { it.toSAnime() }
         }
         val watching = async {
             runCatching { fetchWatching().animes }.getOrNull().orEmpty()
