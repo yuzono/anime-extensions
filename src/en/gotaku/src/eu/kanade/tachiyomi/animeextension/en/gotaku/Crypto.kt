@@ -10,6 +10,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.zip.GZIPInputStream
 import java.util.zip.InflaterInputStream
 import javax.crypto.Cipher
 import javax.crypto.Mac
@@ -121,9 +122,66 @@ object Crypto {
         return plain.toString(Charsets.UTF_8)
     }
 
-    fun decryptCaption(body: String, nonce: ByteArray): String? {
-        val blob = b64UrlDecode(body) ?: return null
-        if (blob.size < 12 + 16) return null // IV + minimum tag
+    private fun decompressGzip(bytes: ByteArray): ByteArray? = try {
+        GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun decompressZlib(bytes: ByteArray): ByteArray? = try {
+        InflaterInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun tryDecompress(bytes: ByteArray): ByteArray {
+        if (bytes.size >= 2 && bytes[0] == 0x1F.toByte() && bytes[1] == 0x8B.toByte()) {
+            decompressGzip(bytes)?.let { return it }
+        }
+        if (bytes.size >= 2 && bytes[0] == 0x78.toByte()) {
+            decompressZlib(bytes)?.let { return it }
+        }
+        return bytes
+    }
+
+    private fun hasBinaryControlChars(text: String): Boolean {
+        for (ch in text) {
+            val code = ch.code
+            if (code < 32 && code != 9 && code != 10 && code != 13) return true
+        }
+        return false
+    }
+
+    private fun isRealSubtitleText(text: String): Boolean {
+        if (text.length < 6) return false
+        val trimmed = text.trim()
+        if (trimmed.startsWith("WEBVTT", ignoreCase = true) ||
+            trimmed.startsWith("[Script Info]", ignoreCase = true) ||
+            trimmed.startsWith("{\\rtf", ignoreCase = true)
+        ) {
+            return true
+        }
+        val sample = trimmed.take(300)
+        return !hasBinaryControlChars(sample) && (sample.contains(" --> ") || (sample.contains(":") && sample.contains(",")))
+    }
+
+    private fun formatSubtitleText(rawText: String): String {
+        val trimmed = rawText.trim()
+        if (trimmed.startsWith("WEBVTT", ignoreCase = true) ||
+            trimmed.startsWith("[Script Info]", ignoreCase = true) ||
+            trimmed.startsWith("{\\rtf", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        if (trimmed.contains("-->")) {
+            return "WEBVTT\n\n$trimmed"
+        }
+        return trimmed
+    }
+
+    fun decryptCaption(bodyString: String, nonce: ByteArray): String? {
+        val blob = b64UrlDecode(bodyString) ?: return null
+        if (blob.size < 12 + 16) return null
 
         val iv = blob.copyOfRange(0, 12)
         val ct = blob.copyOfRange(12, blob.size)
@@ -142,9 +200,64 @@ object Crypto {
                 null
             } ?: plain.toString(Charsets.UTF_8)
             val vtt = runCatching { inflated.parseAs<CaptionEnvelopeDto>().vtt }.getOrNull() ?: inflated
-            return vtt
+            return formatSubtitleText(vtt)
         }
         return null
+    }
+
+    fun decryptCaption(
+        bodyBytes: ByteArray,
+        keySeed: String? = null,
+        segmentBytes: Int = 0,
+        url: String? = null,
+    ): String? {
+        if (bodyBytes.isEmpty()) return null
+
+        val processedBytes = if (!keySeed.isNullOrBlank() && segmentBytes > 0 && url != null) {
+            decryptCaptionWithSegmentObf(bodyBytes, keySeed, segmentBytes, url)
+        } else {
+            bodyBytes
+        }
+
+        val decompressedBytes = tryDecompress(processedBytes)
+        val rawText = runCatching { decompressedBytes.toString(Charsets.UTF_8) }.getOrNull()
+
+        if (rawText != null && isRealSubtitleText(rawText)) {
+            return formatSubtitleText(rawText)
+        }
+
+        return rawText?.takeIf { it.isNotBlank() }?.let { formatSubtitleText(it) }
+    }
+
+    private fun decryptCaptionWithSegmentObf(
+        bodyBytes: ByteArray,
+        keySeed: String,
+        segmentBytes: Int,
+        url: String,
+    ): ByteArray {
+        val keySeedBytes = b64UrlDecode(keySeed) ?: return bodyBytes
+        for (fullPath in booleanArrayOf(true, false)) {
+            val cipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+                init(
+                    Cipher.ENCRYPT_MODE,
+                    SecretKeySpec(keySeedBytes, "AES"),
+                    IvParameterSpec(segmentCounter(url, fullPath)),
+                )
+            }
+            val n = minOf(bodyBytes.size, segmentBytes)
+            val head = bodyBytes.copyOfRange(0, n)
+            val keystream = cipher.update(ByteArray(n))
+            for (i in head.indices) {
+                head[i] = (head[i].toInt() xor keystream[i].toInt()).toByte()
+            }
+            val candidate = head + bodyBytes.copyOfRange(n, bodyBytes.size)
+            val decompressed = tryDecompress(candidate)
+            val text = runCatching { decompressed.toString(Charsets.UTF_8) }.getOrNull()
+            if (text != null && isRealSubtitleText(text)) {
+                return decompressed
+            }
+        }
+        return bodyBytes
     }
 
     // ============================= Segments ===============================

@@ -187,7 +187,10 @@ class ManifestDto(
     val source: String? = null, // m3u8 URL on the CDN
     @SerialName("keySeed") val keySeed: String? = null,
     val token: String? = null,
+    @SerialName("viewerKey") val viewerKey: String? = null,
     @SerialName("expiresAt") val expiresAt: Long? = null,
+    val hosts: List<String> = emptyList(),
+    val fallbacks: List<String> = emptyList(),
     val obf: ObfDto? = null,
     @SerialName("captions") val subtitles: List<ManifestSubtitleDto>? = null,
     val thumbnails: String? = null, // WebVTT seek-preview track on the CDN
@@ -201,6 +204,7 @@ class ObfDto(
 
 @Serializable
 class ManifestSubtitleDto(
+    val src: String? = null,
     val url: String? = null,
     val file: String? = null,
     val language: String? = null,
