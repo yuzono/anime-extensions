@@ -145,9 +145,8 @@ abstract class FASELHD :
         var current = document
         while (true) {
             val elements = current.select(EPISODE_SELECTOR)
-            if (elements.isEmpty()) {
-                // A movie has no episode list, only its short link. A later season with no episodes yet adds nothing
-                if (current !== document) break
+            // A movie has neither episodes nor seasons, only its short link
+            if (elements.isEmpty() && current === document && current.selectFirst(SEASON_LIST_SELECTOR) == null) {
                 current.select("div.shortLink").mapTo(episodes) { element ->
                     SEpisode.create().apply {
                         setUrlWithoutDomain(element.select("span#liskSh").text())
@@ -156,6 +155,7 @@ abstract class FASELHD :
                 }
                 break
             }
+            // A season with no episodes yet adds nothing, and the later seasons still load
             elements.mapTo(episodes, ::episodeFromElement)
             val season = current.selectFirst(seasonSelector(seasonNumber)) ?: break
             seasonNumber++
@@ -167,7 +167,7 @@ abstract class FASELHD :
         return episodes.reversed().distinctBy { it.url }
     }
 
-    private fun seasonSelector(seasonNumber: Int) = "div#seasonList div.col-xl-2:nth-child($seasonNumber)"
+    private fun seasonSelector(seasonNumber: Int) = "$SEASON_LIST_SELECTOR div.col-xl-2:nth-child($seasonNumber)"
 
     private fun episodeFromElement(element: Element): SEpisode {
         val episode = SEpisode.create()
@@ -279,6 +279,7 @@ abstract class FASELHD :
     companion object {
         private const val ANIME_SELECTOR = "div#postList div.col-xl-2 a"
         private const val NEXT_PAGE_SELECTOR = "ul.pagination li a.page-link:contains(›)"
+        private const val SEASON_LIST_SELECTOR = "div#seasonList"
         private const val EPISODE_SELECTOR = "div.epAll a"
         private const val SERVER_SELECTOR = "li:contains(سيرفر)"
 
