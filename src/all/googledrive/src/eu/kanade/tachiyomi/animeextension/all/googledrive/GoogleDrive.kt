@@ -47,7 +47,7 @@ abstract class GoogleDrive :
 
     // Hack to manipulate what gets opened in webview
     private val baseUrlInternal
-        get() = preferences.domainList.split(";").firstOrNull()
+        get() = preferences.domainList.split(";").firstOrNull()?.trim()
 
     override val supportsLatest = false
 
@@ -132,7 +132,7 @@ abstract class GoogleDrive :
 
     private fun getDomains(): Array<Pair<String, String>> {
         if (preferences.domainList.isBlank()) return emptyArray()
-        return preferences.domainList.split(";").map {
+        return preferences.domainList.split(";").map(String::trim).map {
             val name = DRIVE_FOLDER_REGEX.matchEntire(it)!!.groups["name"]?.let {
                 it.value.substringAfter("[").substringBeforeLast("]")
             }
