@@ -234,7 +234,7 @@ abstract class Animerco :
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val gdrivePlayerExtractor by lazy { GdrivePlayerExtractor(client) }
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
-    private val sharedExtractor by lazy { SharedExtractor(client) }
+    private val sharedExtractor by lazy { SharedExtractor(client, headers) }
     private val uqloadExtractor by lazy { UqloadExtractor(client) }
     private val vidBomExtractor by lazy { VidBomExtractor(client) }
     private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
