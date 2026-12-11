@@ -23,6 +23,7 @@ import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -65,7 +66,13 @@ abstract class AnimeLek :
 
     // =============================== Search ===============================
     // TODO: Add search filters
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.get("$baseUrl/search/?s=$query&page=$page").useAsJsoup().toAnimesPage(SEARCH_SELECTOR)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val url = "$baseUrl/search/".toHttpUrl().newBuilder()
+            .addQueryParameter("s", query)
+            .addQueryParameter("page", page.toString())
+            .build()
+        return client.get(url).useAsJsoup().toAnimesPage(SEARCH_SELECTOR)
+    }
 
     // =========================== Anime Details ============================
     override suspend fun fetchAnimeUpdate(
