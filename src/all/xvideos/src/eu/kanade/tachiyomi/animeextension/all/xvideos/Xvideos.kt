@@ -29,14 +29,19 @@ abstract class Xvideos :
 
     private val preferences by getPreferencesLazy()
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage("$baseUrl/new/$page")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage(newVideosUrl(page))
+
+    // The site's pages count from 0, and the first one has no number in the path
+    private fun newVideosUrl(page: Int) = if (page == 1) "$baseUrl/" else "$baseUrl/new/${page - 1}"
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val tagFilter = filters.firstInstanceOrNull<Tags>()
         val url = when {
-            query.isNotBlank() -> "$baseUrl/?k=$query&p=$page"
-            tagFilter != null && tagFilter.state.isNotBlank() -> "$baseUrl/tags/${tagFilter.state}/$page"
-            else -> "$baseUrl/new/$page"
+            query.isNotBlank() -> "$baseUrl/?k=$query&p=${page - 1}"
+            tagFilter != null && tagFilter.state.isNotBlank() -> {
+                if (page == 1) "$baseUrl/tags/${tagFilter.state}" else "$baseUrl/tags/${tagFilter.state}/${page - 1}"
+            }
+            else -> newVideosUrl(page)
         }
         return fetchAnimesPage(url)
     }
@@ -125,7 +130,7 @@ abstract class Xvideos :
     }
 
     companion object {
-        private const val ANIME_SELECTOR = "div#main div#content div.mozaique.cust-nb-cols > div"
+        private const val ANIME_SELECTOR = "div#main div#content div.mozaique.cust-nb-cols > div.thumb-block"
         private const val NEXT_PAGE_SELECTOR = "a.no-page.next-page"
     }
 }
