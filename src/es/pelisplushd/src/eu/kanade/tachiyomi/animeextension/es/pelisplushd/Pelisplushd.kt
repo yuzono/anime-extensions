@@ -133,7 +133,7 @@ abstract class Pelisplushd : PelisPlus() {
     override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
-        val tagFilter = filters.find { it is Tags } as Tags
+        val tagFilter = filterList.find { it is Tags } as Tags
 
         return when {
             query.isNotBlank() -> "$baseUrl/search?s=$query&page=$page"
