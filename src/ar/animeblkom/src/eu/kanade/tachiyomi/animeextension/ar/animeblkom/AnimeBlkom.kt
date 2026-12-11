@@ -21,6 +21,7 @@ import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -46,7 +47,10 @@ abstract class AnimeBlkom :
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val url = if (query.isNotBlank()) {
-            "$baseUrl/search?query=$query&page=$page"
+            "$baseUrl/search".toHttpUrl().newBuilder()
+                .addQueryParameter("query", query)
+                .addQueryParameter("page", page.toString())
+                .build()
         } else {
             filters
                 .filterIsInstance<TypeList>()
@@ -54,7 +58,7 @@ abstract class AnimeBlkom :
                 ?.takeIf { it.state > 0 }
                 ?.let { filter ->
                     val genreN = getTypeList()[filter.state].query
-                    "$baseUrl/$genreN?page=$page"
+                    "$baseUrl/$genreN?page=$page".toHttpUrl()
                 }
                 ?: throw Exception("اختر فلتر")
         }
