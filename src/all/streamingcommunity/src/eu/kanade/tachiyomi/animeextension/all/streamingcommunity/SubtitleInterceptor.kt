@@ -14,7 +14,6 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -39,7 +38,9 @@ class SubtitleInterceptor : StreamInterceptor {
 
     // Access-ordered, so the first key is the least recently used
     private val cache = LinkedHashMap<String, Entry>(16, 0.75f, true)
-    private val locks = ConcurrentHashMap<String, Any>()
+
+    // Striped, so requests for one url always share a lock without one lock per (token-signed) url
+    private val locks = Array(LOCK_STRIPES) { Any() }
 
     override fun handles(url: HttpUrl): Boolean = url.pathSegments.firstOrNull() == "playlist" && url.queryParameter("type") == "subtitle"
 
@@ -50,14 +51,9 @@ class SubtitleInterceptor : StreamInterceptor {
         val key = request.url.toString()
         cached(key)?.let { return vtt(request, it) }
 
-        val lock = locks.getOrPut(key) { Any() }
-        try {
-            return synchronized(lock) {
-                cached(key)?.let { return vtt(request, it) }
-                resolve(chain, request.newBuilder().removeHeader("Range").build())
-            }
-        } finally {
-            locks.remove(key)
+        return synchronized(locks[Math.floorMod(key.hashCode(), LOCK_STRIPES)]) {
+            cached(key)?.let { return vtt(request, it) }
+            resolve(chain, request.newBuilder().removeHeader("Range").build())
         }
     }
 
@@ -70,6 +66,7 @@ class SubtitleInterceptor : StreamInterceptor {
     private fun resolve(chain: Interceptor.Chain, request: Request): Response {
         val response = chain.proceed(request)
         if (!response.isSuccessful) return response
+        val playlistUrl = response.request.url
         val fetched = response.use { it.body.bytes() }
 
         val body = if (fetched.isHlsPlaylist()) {
@@ -77,20 +74,35 @@ class SubtitleInterceptor : StreamInterceptor {
                 .lineSequence()
                 .map(String::trim)
                 .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
-                ?: throw IOException("Subtitle playlist listed no segment: ${request.url}")
-            val segmentUrl = request.url.resolve(segment)
-                ?: throw IOException("Invalid subtitle segment: $segment")
-            val segmentResponse = chain.proceed(request.newBuilder().url(segmentUrl).build())
+                ?: throw IOException("Subtitle playlist listed no segment")
+            val segmentUrl = playlistUrl.resolve(segment)
+                ?: throw IOException("Invalid subtitle segment")
+            val segmentResponse = proceedFollowingRedirects(chain, request.newBuilder().url(segmentUrl).build())
             if (!segmentResponse.isSuccessful) return segmentResponse
             segmentResponse.use { it.body.bytes() }
         } else {
             fetched
         }
 
-        // Keep an outlier out of the cache rather than pinning it for the
-        // whole TTL; it is still served, just re-fetched if read again.
-        if (body.size <= MAX_CACHED_BYTES) store(request.url.toString(), body)
+        // Keep an outlier or a body that isn't WebVTT (an error page, an empty
+        // answer) out of the cache rather than pinning it for the whole TTL; it
+        // is still served, just re-fetched if read again.
+        if (body.size <= MAX_CACHED_BYTES && body.isWebVtt()) store(request.url.toString(), body)
         return vtt(request, body)
+    }
+
+    // The source's client doesn't follow redirects, and this hop skips its redirect interceptor
+    private fun proceedFollowingRedirects(chain: Interceptor.Chain, request: Request): Response {
+        var current = request
+        repeat(MAX_REDIRECTS) {
+            val response = chain.proceed(current)
+            val location = response.header("Location")
+            val next = location?.let(current.url::resolve)
+            if (!response.isRedirect || next == null) return response
+            response.close()
+            current = current.newBuilder().url(next).build()
+        }
+        return chain.proceed(current)
     }
 
     private fun cached(key: String): ByteArray? = synchronized(cache) {
@@ -114,7 +126,7 @@ class SubtitleInterceptor : StreamInterceptor {
                 warmUpPool.execute {
                     runCatching {
                         client.newCall(Request.Builder().url(track.url).headers(headers).build()).execute().close()
-                    }.onFailure { Log.w(TAG, "Warm-up failed for ${track.url}: $it") }
+                    }.onFailure { Log.w(TAG, "Warm-up failed for a ${track.lang} track: $it") }
                 }
             }.onFailure { Log.w(TAG, "Could not schedule warm-up: $it") }
         }
@@ -128,11 +140,16 @@ class SubtitleInterceptor : StreamInterceptor {
         .body(body.toResponseBody(VTT_TYPE))
         .build()
 
+    private fun ByteArray.isWebVtt(): Boolean = decodeToString(0, minOf(size, 16)).trimStart('\uFEFF').startsWith(WEBVTT)
+
     private fun ByteArray.isHlsPlaylist(): Boolean = size >= EXTM3U.length && decodeToString(0, EXTM3U.length) == EXTM3U
 
     companion object {
         private const val TAG = "StreamingUnitySubs"
         private const val EXTM3U = "#EXTM3U"
+        private const val WEBVTT = "WEBVTT"
+        private const val MAX_REDIRECTS = 5
+        private const val LOCK_STRIPES = 16
         private val VTT_TYPE = "text/vtt".toMediaType()
 
         /** Matches the lifetime of the signed `expires` carried by the upstream URLs. */

@@ -35,10 +35,12 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -215,6 +217,7 @@ abstract class StreamingCommunity :
                 title.toSAnimeUpdate(intl).apply {
                     url = anime.url
                     this.title = title.name
+                    thumbnail_url = anime.thumbnail_url
                 }
             } else {
                 anime
@@ -381,13 +384,21 @@ abstract class StreamingCommunity :
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val data = hoster.internalData.parseAs<HosterData>()
         val videos = withContext(Dispatchers.IO) {
-            runCatching { playlistUtils.extractFromHls(playlistUrl = data.playlistUrl) }
-                .onFailure { Log.w(TAG, "Mirror failed: ${data.playlistUrl}: $it") }
-                .getOrNull()
-                ?.takeIf { it.isNotEmpty() }
-                ?: data.fallbackUrl?.takeIf { it != data.playlistUrl }
+            val mirrorVideos = try {
+                playlistUtils.extractFromHls(playlistUrl = data.playlistUrl)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The url carries a signed token: keep it out of the log
+                Log.w(TAG, "Mirror ${hoster.hosterName} failed: $e")
+                emptyList()
+            }
+            mirrorVideos.ifEmpty {
+                ensureActive()
+                data.fallbackUrl?.takeIf { it != data.playlistUrl }
                     ?.let { playlistUtils.extractFromHls(playlistUrl = it) }
                     .orEmpty()
+            }
         }
         return videos.dedupeTracks(data.warmUp)
     }
