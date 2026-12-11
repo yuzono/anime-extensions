@@ -16,7 +16,7 @@ abstract class PinoyMoviePedia : DooPlay() {
     override val supportsLatest = false
 
     // ============================== Popular ===============================
-    override fun popularAnimeUrl(page: Int) = "$baseUrl/ratings/$page"
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/ratings/page/$page"
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 

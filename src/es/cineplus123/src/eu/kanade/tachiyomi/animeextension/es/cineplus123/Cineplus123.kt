@@ -15,7 +15,7 @@ import org.jsoup.nodes.Element
 @Source
 abstract class Cineplus123 : DooPlay() {
     // ============================== Popular ===============================
-    override fun popularAnimeUrl(page: Int) = "$baseUrl/tendencias/$page"
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/tendencias/page/$page"
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 

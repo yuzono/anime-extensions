@@ -16,7 +16,7 @@ abstract class AnimePlayer : DooPlay() {
     // ============================== Popular ===============================
     override fun popularAnimeSelector() = "div#archive-content article div.poster"
 
-    override fun popularAnimeUrl(page: Int) = "$baseUrl/animes/"
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/animes/page/$page/"
 
     override fun popularAnimeNextPageSelector() = "a > i#nextpagination"
 
