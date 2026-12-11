@@ -23,6 +23,7 @@ import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -46,31 +47,41 @@ abstract class ArabSeed :
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/movies/?offset=$page").useAsJsoup().toAnimesPage()
-
-    private fun Document.toAnimesPage(): AnimesPage {
-        val animes = select(ANIME_SELECTOR).map(::animeFromElement)
-        return AnimesPage(animes, selectFirst(NEXT_PAGE_SELECTOR) != null)
+    // The movies page lists every movie category at once, with no further pages
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val animes = client.get("$baseUrl/movies/").useAsJsoup().parseAnimes()
+        return AnimesPage(animes, false)
     }
 
+    private fun Document.parseAnimes(): List<SAnime> = select(ANIME_SELECTOR).map(::animeFromElement).distinctBy { it.url }
+
     private fun animeFromElement(element: Element) = SAnime.create().apply {
-        setUrlWithoutDomain(element.attr("href"))
-        title = element.selectFirst("div.BlockName > h4")!!.text()
-        thumbnail_url = element.selectFirst("div.Poster img")!!.attr("data-src")
+        setUrlWithoutDomain(element.absUrl("href"))
+        title = element.attr("title").ifEmpty { element.selectFirst("h3")!!.text() }
+        thumbnail_url = element.selectFirst("div.post__image img")?.let { img ->
+            img.absUrl("data-src").ifEmpty { img.absUrl("src") }
+        }
     }
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val url = if (query.isNotBlank()) {
-            "$baseUrl/find/?find=$query&offset=$page"
-        } else {
-            val filterList = if (filters.isEmpty()) getFilterList() else filters
-            val category = filterList.firstInstance<TypeFilter>().toUriPart()
-            if (category.isEmpty()) throw Exception("اختر فلتر")
-
-            "$baseUrl/category/$category"
+        if (query.isNotBlank()) {
+            val path = if (page > 1) "find/page/$page/" else "find/"
+            val url = "$baseUrl/$path".toHttpUrl().newBuilder()
+                .addQueryParameter("word", query)
+                .build()
+            val animes = client.get(url).useAsJsoup().parseAnimes()
+            // Search pages have no pagination links: a page past the last one is empty
+            return AnimesPage(animes, animes.isNotEmpty())
         }
-        return client.get(url).useAsJsoup().toAnimesPage()
+
+        val filterList = if (filters.isEmpty()) getFilterList() else filters
+        val category = filterList.firstInstance<TypeFilter>().toUriPart()
+        if (category.isEmpty()) throw Exception("اختر فلتر")
+
+        val url = "$baseUrl/category/$category" + if (page > 1) "page/$page/" else ""
+        val document = client.get(url).useAsJsoup()
+        return AnimesPage(document.parseAnimes(), document.selectFirst(NEXT_PAGE_SELECTOR) != null)
     }
 
     // =========================== Anime Details ============================
@@ -84,22 +95,27 @@ abstract class ArabSeed :
 
         val document = client.get(baseUrl + anime.url, CacheControl.FORCE_NETWORK).useAsJsoup()
         return SAnimeUpdate(
-            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            anime = if (fetchDetails) {
+                animeDetailsParse(document).apply {
+                    url = anime.url
+                    thumbnail_url = thumbnail_url ?: anime.thumbnail_url
+                }
+            } else {
+                anime
+            },
             episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
         )
     }
 
     private fun animeDetailsParse(document: Document) = SAnime.create().apply {
-        thumbnail_url = document.selectFirst("div.Poster img")!!.let { img ->
-            img.attr("abs:data-src")
-                .ifEmpty { img.attr("abs:data-lazy-src") }
-                .ifEmpty { img.attr("abs:src") }
-        }
-        title = document.selectFirst("div.BreadCrumbs ol li:last-child a span")!!
+        // Series pages have no poster
+        thumbnail_url = document.selectFirst("img.poster-img")?.absUrl("src")?.ifEmpty { null }
+        title = document.selectFirst("h1.post__name")!!
             .text()
             .replace(" مترجم", "").replace("فيلم ", "")
-        genre = document.select("div.MetaTermsInfo  > li:contains(النوع) > a").eachText().joinToString()
-        description = document.selectFirst("div.StoryLine p")!!.text()
+        genre = document.select("ul.info__area__ul > li:has(div.title__kit:contains(نوع العرض)) ul.tags__list a")
+            .eachText().joinToString().ifEmpty { null }
+        description = document.selectFirst("div.post__story")?.text()
         status = when {
             document.location().contains("/selary/") -> SAnime.UNKNOWN
             else -> SAnime.COMPLETED
@@ -117,14 +133,14 @@ abstract class ArabSeed :
                 }.let(::listOf)
             }
 
-            else -> episodes.map(::episodeFromElement)
+            else -> episodes.map(::episodeFromElement).reversed()
         }
     }
 
     private fun episodeFromElement(element: Element) = SEpisode.create().apply {
-        setUrlWithoutDomain(element.attr("href"))
+        setUrlWithoutDomain(element.absUrl("href"))
         name = element.text()
-        episode_number = element.selectFirst("em")?.text()?.toFloatOrNull() ?: 0F
+        episode_number = element.selectFirst("div.epi__num b")?.text()?.toFloatOrNull() ?: 0F
     }
 
     // ============================ Video Links =============================
@@ -192,24 +208,24 @@ abstract class ArabSeed :
             "نوع الفلم",
             arrayOf(
                 Pair("أختر", ""),
-                Pair("افلام عربي", "arabic-movies-5/"),
-                Pair("افلام اجنبى", "foreign-movies3/"),
-                Pair("افلام اسيوية", "%d8%a7%d9%81%d9%84%d8%a7%d9%85-%d8%a7%d8%b3%d9%8a%d9%88%d9%8a%d8%a9/"),
+                Pair("افلام عربي", "arabic-movies/"),
+                Pair("افلام اجنبى", "foreign-movies/"),
+                Pair("افلام اسيوية", "asian-movies/"),
                 Pair("افلام هندى", "indian-movies/"),
-                Pair("افلام تركية", "%d8%a7%d9%81%d9%84%d8%a7%d9%85-%d8%aa%d8%b1%d9%83%d9%8a%d8%a9/"),
-                Pair("افلام انيميشن", "%d8%a7%d9%81%d9%84%d8%a7%d9%85-%d8%a7%d9%86%d9%8a%d9%85%d9%8a%d8%b4%d9%86/"),
+                Pair("افلام تركية", "turkish-movies/"),
+                Pair("افلام انيميشن", "animation-movies/"),
                 Pair("افلام كلاسيكيه", "%d8%a7%d9%81%d9%84%d8%a7%d9%85-%d9%83%d9%84%d8%a7%d8%b3%d9%8a%d9%83%d9%8a%d9%87/"),
-                Pair("افلام مدبلجة", "%d8%a7%d9%81%d9%84%d8%a7%d9%85-%d9%85%d8%af%d8%a8%d9%84%d8%ac%d8%a9/"),
-                Pair("افلام Netfilx", "netfilx/افلام-netfilx/"),
-                Pair("مسلسلات عربي", "%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%b9%d8%b1%d8%a8%d9%8a/"),
+                Pair("افلام مدبلجة", "dubbed-movies/"),
+                Pair("افلام Netfilx", "netflix/netflix-movies/"),
+                Pair("مسلسلات عربي", "arabic-series/"),
                 Pair("مسلسلات اجنبي", "foreign-series/"),
-                Pair("مسلسلات تركيه", "turkish-series-1/"),
+                Pair("مسلسلات تركيه", "turkish-series/"),
                 Pair("برامج تلفزيونية", "%d8%a8%d8%b1%d8%a7%d9%85%d8%ac-%d8%aa%d9%84%d9%81%d8%b2%d9%8a%d9%88%d9%86%d9%8a%d8%a9/"),
-                Pair("مسلسلات كرتون", "%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d9%83%d8%b1%d8%aa%d9%88%d9%86/"),
-                Pair("مسلسلات رمضان 2019", "%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%b1%d9%85%d8%b6%d8%a7%d9%86-2019/"),
-                Pair("مسلسلات رمضان 2020", "%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%b1%d9%85%d8%b6%d8%a7%d9%86-2020-hd/"),
-                Pair("مسلسلات رمضان 2021", "%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%b1%d9%85%d8%b6%d8%a7%d9%86-2021/"),
-                Pair("مسلسلات Netfilx", "netfilx/%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-netfilz/"),
+                Pair("مسلسلات كرتون", "cartoon-series/"),
+                Pair("مسلسلات رمضان 2019", "%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%b1%d9%85%d8%b6%d8%a7%d9%86/%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%b1%d9%85%d8%b6%d8%a7%d9%86-2019/"),
+                Pair("مسلسلات رمضان 2020", "%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%b1%d9%85%d8%b6%d8%a7%d9%86/%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%b1%d9%85%d8%b6%d8%a7%d9%86-2020-hd/"),
+                Pair("مسلسلات رمضان 2021", "%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%b1%d9%85%d8%b6%d8%a7%d9%86/%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%b1%d9%85%d8%b6%d8%a7%d9%86-2021/"),
+                Pair("مسلسلات Netfilx", "netflix/netflix-series/"),
             ),
         )
 
@@ -228,9 +244,9 @@ abstract class ArabSeed :
 
     // ============================= Utilities ==============================
     companion object {
-        private const val ANIME_SELECTOR = "ul.Blocks-UL div.MovieBlock a"
-        private const val NEXT_PAGE_SELECTOR = "ul.page-numbers li a.next"
-        private const val EPISODE_SELECTOR = "div.ContainerEpisodesList a"
+        private const val ANIME_SELECTOR = "a.movie__block"
+        private const val NEXT_PAGE_SELECTOR = ".page-numbers a.next"
+        private const val EPISODE_SELECTOR = "ul.episodes__list li a"
         private const val SERVER_SELECTOR = "div.containerServers ul li"
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
