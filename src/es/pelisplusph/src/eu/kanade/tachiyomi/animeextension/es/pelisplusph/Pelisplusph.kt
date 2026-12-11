@@ -14,6 +14,7 @@ import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.utils.useAsJsoup
 import okhttp3.CacheControl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -91,7 +92,11 @@ abstract class Pelisplusph : PelisPlus() {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
         return when {
-            query.isNotBlank() -> "$baseUrl/search?s=$query&page=$page"
+            query.isNotBlank() -> "$baseUrl/search".toHttpUrl().newBuilder()
+                .addQueryParameter("s", query)
+                .addQueryParameter("page", page.toString())
+                .build()
+                .toString()
             genreFilter.state != 0 -> "$baseUrl/${genreFilter.toUriPart()}?page=$page"
             else -> throw IllegalStateException("Invalid query or filters")
         }

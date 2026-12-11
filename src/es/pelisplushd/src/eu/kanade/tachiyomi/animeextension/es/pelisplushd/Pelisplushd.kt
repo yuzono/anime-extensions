@@ -136,7 +136,11 @@ abstract class Pelisplushd : PelisPlus() {
         val tagFilter = filterList.find { it is Tags } as Tags
 
         return when {
-            query.isNotBlank() -> "$baseUrl/search?s=$query&page=$page"
+            query.isNotBlank() -> "$baseUrl/search".toHttpUrl().newBuilder()
+                .addQueryParameter("s", query)
+                .addQueryParameter("page", page.toString())
+                .build()
+                .toString()
             genreFilter.state != 0 -> "$baseUrl/${genreFilter.toUriPart()}?page=$page"
             tagFilter.state.isNotBlank() -> "$baseUrl/year/${tagFilter.state}?page=$page"
             else -> "$baseUrl/peliculas?page=$page"
