@@ -53,6 +53,7 @@ abstract class Asia2TV :
     private fun animeFromElement(element: Element): SAnime = SAnime.create().apply {
         setUrlWithoutDomain(element.attr("href"))
         title = element.attr("title")
+        thumbnail_url = element.selectFirst("img")?.absUrl("src")
     }
 
     // =============================== Search ===============================
