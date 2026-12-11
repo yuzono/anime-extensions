@@ -180,8 +180,8 @@ abstract class FASELHD :
         return withContext(Dispatchers.IO) {
             val script = doc.selectFirst("script:containsData(video), script:containsData(mainPlayer)")?.data()
                 ?.let(Deobfuscator::deobfuscateScript) ?: ""
-            val playlist = videoRegex.find(script)?.value
-            playlist?.let { playlistUtils.extractFromHls(it) } ?: emptyList()
+            val playlist = videoRegex.find(script)?.value ?: return@withContext emptyList()
+            playlistUtils.extractFromHls(if (playlist.startsWith("//")) "https:$playlist" else playlist)
         }
     }
 
