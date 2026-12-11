@@ -473,7 +473,7 @@ class GotakuStreamInterceptor(
     companion object {
         private const val MAX_ENTRIES = 16384
 
-        private const val MAX_CAPTION_BYTES = 512 * 1024
+        private const val MAX_CAPTION_BYTES = 4096 * 1024
 
         private val URI_REGEX = Regex("URI=\"(.*?)\"")
         private val RANGE_START_REGEX = Regex("""bytes=(\d+)-""")
