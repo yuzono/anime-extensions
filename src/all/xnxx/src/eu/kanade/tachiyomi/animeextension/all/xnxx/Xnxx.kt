@@ -83,7 +83,7 @@ abstract class Xnxx :
         anime.title = document.select("#video-content-metadata > div.clear-infobar strong").text()
         anime.author = document.select("#video-content-metadata > div.clear-infobar span a").text()
         anime.description = document.select("#video-content-metadata > p").text().replace("\n", "")
-        anime.genre = document.select("#video-content-metadata > div.metadata-row.video-tags > a").joinToString { it.text() }
+        anime.genre = document.select("#video-content-metadata > div.metadata-row.video-tags > a:not(.suggestion)").joinToString { it.text() }
         anime.status = SAnime.COMPLETED
         return anime
     }
