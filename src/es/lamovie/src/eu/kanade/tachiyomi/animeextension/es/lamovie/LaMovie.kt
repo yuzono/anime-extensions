@@ -211,7 +211,7 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
         return data.parseEmbeds().map { embed ->
             Hoster(
                 hosterUrl = embed.url,
-                hosterName = listOfNotNull(embed.server, embed.language, embed.quality)
+                hosterName = listOfNotNull(embed.serverLabel(), embed.language, embed.quality)
                     .filter(String::isNotBlank)
                     .joinToString(" | "),
                 internalData = embed.toJsonString(),
@@ -235,6 +235,12 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
     }
 
     private fun Hoster.embed(): EmbedItem = internalData.parseAs()
+
+    // Several embeds can share a server name, the host tells them apart
+    private fun EmbedItem.serverLabel(): String {
+        val host = url.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: return server
+        return if (host.contains(server, true)) server else "$server ($host)"
+    }
 
     private suspend fun resolveEmbedVideos(embed: EmbedItem): List<Video> {
         val prefix = buildString {

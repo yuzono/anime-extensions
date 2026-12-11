@@ -24,6 +24,8 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelFlatMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -355,7 +357,8 @@ abstract class DopeFlix(
             .parseAs<SourcesResponse>().link
             ?: return emptyList()
 
-        return extractVideo(VideoData(link, hoster.hosterName))
+        // The extractor makes blocking calls
+        return withContext(Dispatchers.IO) { extractVideo(VideoData(link, hoster.hosterName)) }
             .map { video ->
                 video.copy(
                     subtitleTracks = subLangOrder(video.subtitleTracks),
