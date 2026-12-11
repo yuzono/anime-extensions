@@ -120,7 +120,11 @@ abstract class DebridIndex :
     }
 
     // ============================ Video Links =============================
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(Video(videoUrl = episode.url, videoTitle = episode.name.split("/").last())).toHosterList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        // Episodes whose file had no stream were stored with an empty url
+        if (episode.url.isEmpty()) return emptyList()
+        return listOf(Video(videoUrl = episode.url, videoTitle = episode.name.split("/").last())).toHosterList()
+    }
 
     // ============================= Utilities ==============================
     // The preference screen stores PREF_TOKEN_DEFAULT until a token is entered
