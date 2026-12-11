@@ -22,6 +22,7 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
@@ -57,14 +58,11 @@ abstract class AnimeBase :
     // =============================== Search ===============================
     override fun getFilterList() = AnimeBaseFilters.FILTER_LIST
 
-    @Volatile
-    private var searchToken: String? = null
-
-    private suspend fun getSearchToken(): String = searchToken
-        ?: client.get("$baseUrl/searching").useAsJsoup()
-            .selectFirst("form > input[name=_token]")!!
-            .attr("value")
-            .also { searchToken = it }
+    // Fetched for every search: the token belongs to the session cookie, which expires
+    private suspend fun getSearchToken(): String = client.get("$baseUrl/searching", cacheControl = CacheControl.FORCE_NETWORK)
+        .useAsJsoup()
+        .selectFirst("form > input[name=_token]")!!
+        .attr("value")
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val params = AnimeBaseFilters.getSearchParameters(filters)
