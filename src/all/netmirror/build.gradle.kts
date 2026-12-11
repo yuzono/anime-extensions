@@ -6,14 +6,17 @@ plugins {
 
 yuzono {
     name = "NetMirror"
-    className = "NetMirror"
-    versionCode = 1099
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
-    source {
-        lang = "all"
-        baseUrl = "https://net52.cc"
+    // Keep in step with PLATFORMS in NetMirror.kt
+    listOf("Netflix", "Prime Video", "Hotstar", "Disney", "Marvel", "Star Wars", "Pixar").forEach {
+        source {
+            name = it
+            lang = "all"
+            baseUrl = "https://net89.cc"
+        }
     }
 }
 
