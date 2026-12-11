@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Bijoy"
-    className = "JellyfinBijoy"
     versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
@@ -14,6 +13,6 @@ yuzono {
 
     source {
         lang = "bn"
-        baseUrl { custom("https://example.com") }
+        baseUrl { custom("http://10.20.30.50") }
     }
 }
