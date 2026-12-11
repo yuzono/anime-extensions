@@ -6,24 +6,23 @@ plugins {
 
 yuzono {
     name = "Animostream"
-    className = "Animostream"
-    versionCode = 6
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://www.animostream.xyz"
+        baseUrl {
+            custom("https://www.animostream.xyz")
+        }
     }
 }
 
 dependencies {
-    implementation(project(":lib:synchrony"))
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:playlistutils"))
     implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:unpacker"))
     implementation(project(":lib:universalextractor"))
-    implementation(project(":lib:playlistutils"))
 }
