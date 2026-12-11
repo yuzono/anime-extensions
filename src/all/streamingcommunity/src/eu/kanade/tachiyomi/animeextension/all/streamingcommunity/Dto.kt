@@ -215,6 +215,7 @@ data class SingleShowResponse(
 @Serializable
 class StreamServer(
     val url: String,
+    val name: String? = null,
     private val active: JsonPrimitive? = null,
 ) {
     // `active` is not always a keyword - live pages emit the number 1 for the selected mirror.
