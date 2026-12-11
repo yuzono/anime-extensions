@@ -60,7 +60,8 @@ abstract class Tuktukcinema :
     )
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/main/").useAsJsoup().toAnimesPage()
+    // /main/ has a single page: a next page would be the same entries again
+    override suspend fun getPopularAnime(page: Int): AnimesPage = AnimesPage(client.get("$baseUrl/main/").useAsJsoup().parseAnimes(), false)
 
     // =============================== Latest ===============================
     override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get("$baseUrl/recent/page/$page/").useAsJsoup().toAnimesPage()
@@ -108,8 +109,10 @@ abstract class Tuktukcinema :
         }.build().toString()
     }
 
+    private fun Document.parseAnimes(): List<SAnime> = select("div.Block--Item, div.Small--Box").map(::animeFromElement)
+
     private fun Document.toAnimesPage(): AnimesPage = AnimesPage(
-        select("div.Block--Item, div.Small--Box").map(::animeFromElement),
+        parseAnimes(),
         selectFirst("div.pagination ul.page-numbers li a.next") != null,
     )
 
