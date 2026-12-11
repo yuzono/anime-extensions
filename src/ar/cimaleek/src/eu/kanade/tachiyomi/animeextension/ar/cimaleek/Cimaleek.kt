@@ -59,7 +59,7 @@ abstract class Cimaleek :
     }
 
     // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = animesPage("$baseUrl/recent/page/$page/")
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = animesPage("$baseUrl/recent-89541/page/$page/")
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
