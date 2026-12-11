@@ -33,6 +33,7 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.tryParse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -45,6 +46,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 @Source
 abstract class StreamingCommunity :
@@ -466,12 +468,15 @@ abstract class StreamingCommunity :
         private val PREF_QUALITY_VALUES = listOf("1080", "720", "480", "360")
         private val PREF_QUALITY_DEFAULT = PREF_QUALITY_VALUES.first()
 
+        // The API sends microseconds ("2023-08-21T19:51:07.000000Z"): parse up to the seconds
         private val DATE_TIME_FORMATTER by lazy {
-            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ENGLISH)
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ROOT).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
         }
 
         private val DATE_FORMATTER by lazy {
-            SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH)
+            SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
         }
 
         internal fun parseStatus(statusString: String?): Int = when (statusString) {
@@ -482,11 +487,9 @@ abstract class StreamingCommunity :
             else -> SAnime.UNKNOWN
         }
 
-        private fun parseDateTime(dateStr: String): Long = runCatching { DATE_TIME_FORMATTER.parse(dateStr)?.time }
-            .getOrNull() ?: 0L
+        private fun parseDateTime(dateStr: String): Long = DATE_TIME_FORMATTER.tryParse(dateStr)
 
-        private fun parseDate(dateStr: String): Long = runCatching { DATE_FORMATTER.parse(dateStr)?.time }
-            .getOrNull() ?: 0L
+        private fun parseDate(dateStr: String): Long = DATE_FORMATTER.tryParse(dateStr)
     }
 
     // ============================== Settings ==============================
