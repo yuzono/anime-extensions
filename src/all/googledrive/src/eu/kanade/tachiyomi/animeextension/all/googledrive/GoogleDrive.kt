@@ -167,11 +167,18 @@ abstract class GoogleDrive :
 
         val folderId = DRIVE_FOLDER_REGEX.matchEntire(parsed.url)!!.groups["id"]!!.value
 
-        val driveDocument = try {
-            client.get(parsed.url, getHeaders, ensureSuccess = false).asJsoup()
+        val driveResponse = try {
+            client.get(parsed.url, getHeaders, ensureSuccess = false)
         } catch (a: ProtocolException) {
             null
         } ?: return anime
+
+        if (driveResponse.code == 404) {
+            driveResponse.close()
+            return anime
+        }
+
+        val driveDocument = driveResponse.asJsoup()
 
         // Get cover
 
