@@ -149,7 +149,7 @@ abstract class Okanime :
         return client.get(baseUrl + episode.url).useAsJsoup()
             .select("a.ep-link")
             .mapNotNull { element ->
-                val url = element.attr("data-src")
+                val url = element.absUrl("data-src").ifEmpty { element.attr("data-src") }
                 val server = Server.of(url)?.takeIf { it.prefName in hosterSelection }
                     ?: return@mapNotNull null
                 val quality = when (element.selectFirst("span")?.text()) {
