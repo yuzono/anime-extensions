@@ -6,32 +6,22 @@ import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.uqloadextractor.UqloadExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.bodyString
-import keiyoushi.utils.catchingFlatMapBlocking
-import okhttp3.FormBody
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Element
 
 @Source
 abstract class Cineplus123 : DooPlay() {
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/tendencias/$page")
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/tendencias/$page"
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
     override fun popularAnimeNextPageSelector() = latestUpdatesNextPageSelector()
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/ano/2024/page/$page", headers)
-
-    override fun videoListSelector() = "li.dooplay_player_option" // ul#playeroptionsul
+    override fun latestUpdatesUrl(page: Int) = "$baseUrl/ano/2024/page/$page"
 
     override val episodeMovieText = "Película"
 
@@ -43,15 +33,11 @@ abstract class Cineplus123 : DooPlay() {
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        val players = document.select("ul#playeroptionsul li")
-        return players.catchingFlatMapBlocking { player ->
-            val name = player.selectFirst("span.title")!!.text()
-            val url = getPlayerUrl(player)
-                ?: return@catchingFlatMapBlocking emptyList()
-            extractVideos(url, name)
-        }
+    override val playerOptionSelector = "ul#playeroptionsul li"
+
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
+        val url = getPlayerUrl(player) ?: return emptyList()
+        return extractVideos(url, name)
     }
 
     private suspend fun extractVideos(url: String, lang: String): List<Video> = when {
@@ -60,28 +46,12 @@ abstract class Cineplus123 : DooPlay() {
         else -> universalExtractor.videosFromUrl(url, headers, prefix = lang)
     }
 
-    private suspend fun getPlayerUrl(player: Element): String? {
-        val body = FormBody.Builder()
-            .add("action", "doo_player_ajax")
-            .add("post", player.attr("data-post"))
-            .add("nume", player.attr("data-nume"))
-            .add("type", player.attr("data-type"))
-            .build()
-
-        return client.newCall(POST("$baseUrl/wp-admin/admin-ajax.php", headers, body))
-            .awaitSuccess().bodyString()
-            .substringAfter("\"embed_url\":\"")
-            .substringBefore("\",")
-            .replace("\\", "")
-            .takeIf(String::isNotBlank)
-    }
-
     // ============================== Filters ===============================
     override val fetchGenres = false
 
     override fun getFilterList() = Cineplus123Filters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = Cineplus123Filters.getSearchParameters(filters)
         val path = when {
             params.genre.isNotBlank() -> {
@@ -126,9 +96,9 @@ abstract class Cineplus123 : DooPlay() {
         }
 
         return if (path.startsWith("/?s=")) {
-            GET("$baseUrl/page/$page$path")
+            "$baseUrl/page/$page$path"
         } else {
-            GET("$baseUrl$path/page/$page")
+            "$baseUrl$path/page/$page"
         }
     }
 
@@ -170,6 +140,11 @@ abstract class Cineplus123 : DooPlay() {
 
     // ============================= Utilities ==============================
     override fun String.toDate() = 0L
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val lang = preferences.getString(PREF_LANG_KEY, PREF_LANG_DEFAULT)!!
+        return sortedByDescending { it.hosterName.contains(lang, true) }
+    }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(prefQualityKey, prefQualityDefault)!!

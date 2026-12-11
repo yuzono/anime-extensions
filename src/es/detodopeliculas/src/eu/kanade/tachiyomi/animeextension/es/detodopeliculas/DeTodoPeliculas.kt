@@ -10,33 +10,29 @@ import aniyomi.lib.vidguardextractor.VidGuardExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.utils.bodyString
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.useAsJsoup
+import okhttp3.CacheControl
 import okhttp3.FormBody
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
 @Source
 abstract class DeTodoPeliculas : DooPlay() {
 // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/novedades/page/$page")
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/novedades/page/$page"
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
     override fun popularAnimeNextPageSelector() = latestUpdatesNextPageSelector()
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/peliculas-de-estreno/page/$page", headers)
-
-    override fun videoListSelector() = "li.dooplay_player_option" // ul#playeroptionsul
+    override fun latestUpdatesUrl(page: Int) = "$baseUrl/peliculas-de-estreno/page/$page"
 
     override val episodeMovieText = "Película"
 
@@ -50,27 +46,26 @@ abstract class DeTodoPeliculas : DooPlay() {
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
 
 // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.useAsJsoup()
-        val referer = response.request.url.toString()
-        val players = document.select("ul#playeroptionsul li")
-        if (players.isEmpty()) return emptyList()
+    override val playerOptionSelector = "ul#playeroptionsul li"
 
-        return players.parallelCatchingFlatMapBlocking { player ->
-            val flagSrc = sequenceOf(
-                player.selectFirst("span.flag img")?.attr("data-lazy-src"),
-                player.selectFirst("span.flag img")?.attr("src"),
-            ).firstOrNull { !it.isNullOrBlank() }.orEmpty()
+    override fun playerName(player: Element): String = "${playerLang(player)} ${player.selectFirst("span.title")?.text().orEmpty()}".trim()
 
-            val lang = when {
-                "sub" in flagSrc.lowercase() -> "[SUB]"
-                "cas" in flagSrc.lowercase() -> "[CAST]"
-                "lat" in flagSrc.lowercase() -> "[LAT]"
-                else -> "UNKNOWN"
-            }
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
+        val url = getPlayerUrl(player, pageUrl) ?: return emptyList()
+        return extractVideos(url, playerLang(player), pageUrl)
+    }
 
-            val url = getPlayerUrl(player, referer) ?: return@parallelCatchingFlatMapBlocking emptyList<Video>()
-            extractVideos(url, lang, referer)
+    private fun playerLang(player: Element): String {
+        val flagSrc = sequenceOf(
+            player.selectFirst("span.flag img")?.attr("data-lazy-src"),
+            player.selectFirst("span.flag img")?.attr("src"),
+        ).firstOrNull { !it.isNullOrBlank() }.orEmpty()
+
+        return when {
+            "sub" in flagSrc.lowercase() -> "[SUB]"
+            "cas" in flagSrc.lowercase() -> "[CAST]"
+            "lat" in flagSrc.lowercase() -> "[LAT]"
+            else -> "UNKNOWN"
         }
     }
 
@@ -97,8 +92,7 @@ abstract class DeTodoPeliculas : DooPlay() {
                 .add("Origin", baseUrl)
                 .build()
 
-            val embedBody = client.newCall(GET(normalized, embedHeaders))
-                .awaitSuccess()
+            val embedBody = client.get(normalized, embedHeaders, CacheControl.FORCE_NETWORK)
                 .useAsJsoup()
 
             val iframeUrl = embedBody
@@ -166,8 +160,7 @@ abstract class DeTodoPeliculas : DooPlay() {
             .add("type", type)
             .build()
 
-        val responseBody = client.newCall(POST("$baseUrl/wp-admin/admin-ajax.php", ajaxHeaders, body))
-            .awaitSuccess()
+        val responseBody = client.post("$baseUrl/wp-admin/admin-ajax.php", ajaxHeaders, body)
             .bodyString()
         val jsoupBody = Jsoup.parse(responseBody)
 
@@ -224,7 +217,7 @@ abstract class DeTodoPeliculas : DooPlay() {
 
     override fun getFilterList() = DeTodoPeliculasFilters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = DeTodoPeliculasFilters.getSearchParameters(filters)
         val path = when {
             params.genre.isNotBlank() -> {
@@ -248,9 +241,9 @@ abstract class DeTodoPeliculas : DooPlay() {
         }
 
         return if (path.startsWith("/?s=")) {
-            GET("$baseUrl/page/$page$path")
+            "$baseUrl/page/$page$path"
         } else {
-            GET("$baseUrl$path/page/$page")
+            "$baseUrl$path/page/$page"
         }
     }
 
@@ -277,6 +270,11 @@ abstract class DeTodoPeliculas : DooPlay() {
     }
 
 // ============================= Utilities ==============================
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val lang = preferences.getString(PREF_LANG_KEY, PREF_LANG_DEFAULT)!!
+        return sortedByDescending { it.hosterName.contains(lang) }
+    }
+
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(prefQualityKey, prefQualityDefault)!!
         val lang = preferences.getString(PREF_LANG_KEY, PREF_LANG_DEFAULT)!!

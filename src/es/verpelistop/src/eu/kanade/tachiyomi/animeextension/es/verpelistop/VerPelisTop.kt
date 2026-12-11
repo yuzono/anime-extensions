@@ -13,18 +13,15 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.utils.bodyString
-import keiyoushi.utils.catchingFlatMapBlocking
 import keiyoushi.utils.flatMapCatching
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.useAsJsoup
+import okhttp3.CacheControl
 import okhttp3.FormBody
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -34,19 +31,15 @@ import java.text.Normalizer
 abstract class VerPelisTop : DooPlay() {
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET(baseUrl)
-
     override fun popularAnimeSelector() = "#featured-titles article > div.poster"
 
     override fun popularAnimeNextPageSelector() = null
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/online/page/$page")
+    override fun latestUpdatesUrl(page: Int) = "$baseUrl/online/page/$page"
 
     override fun latestUpdatesSelector() = "#archive-content article > div.poster"
 
     override fun latestUpdatesNextPageSelector() = "#nextpagination"
-
-    override fun videoListSelector() = "li.dooplay_player_option" // ul#playeroptionsul
 
     override val episodeMovieText = "Película"
 
@@ -57,11 +50,10 @@ abstract class VerPelisTop : DooPlay() {
     override fun Document.getDescription(): String = Jsoup.parse(select("$additionalInfoSelector p").joinToString(" ") { it.text() }).text().trim()
 
     override fun animeDetailsParse(document: Document): SAnime {
-        val doc = getRealAnimeDoc(document)
-        val sheader = doc.selectFirst("div.sheader")!!
+        val sheader = document.selectFirst("div.sheader")!!
         val genres = GENRE_LIST.map { it.first }
         return SAnime.create().apply {
-            setUrlWithoutDomain(doc.location())
+            setUrlWithoutDomain(document.location())
             sheader.selectFirst("div.poster > img")!!.let {
                 thumbnail_url = it.getImageUrl()
                 title = it.attr("alt").ifEmpty {
@@ -72,18 +64,14 @@ abstract class VerPelisTop : DooPlay() {
                 .map { it.text().lowercase().normalize() }
                 .filter { genres.contains(it) }
                 .joinToString()
-            description = Jsoup.parse(doc.select("$additionalInfoSelector p").joinToString(" ") { it.text() }).text().trim()
+            description = Jsoup.parse(document.select("$additionalInfoSelector p").joinToString(" ") { it.text() }).text().trim()
         }
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.useAsJsoup()
-        val players = document.select("ul#playeroptionsul li")
-        return players.catchingFlatMapBlocking { player ->
-            serverVideoResolver(player)
-        }
-    }
+    override val playerOptionSelector = "ul#playeroptionsul li"
+
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> = serverVideoResolver(player)
 
     private val uqloadExtractor by lazy { UqloadExtractor(client) }
     private val hexloadExtractor by lazy { HexloadExtractor(client, headers) }
@@ -101,13 +89,13 @@ abstract class VerPelisTop : DooPlay() {
             .add("type", player.attr("data-type"))
             .build()
 
-        val iframeSource = client.newCall(POST("$baseUrl/wp-admin/admin-ajax.php", headers, body))
-            .awaitSuccess().bodyString()
+        val iframeSource = client.post("$baseUrl/wp-admin/admin-ajax.php", body)
+            .bodyString()
             .substringAfter("src='")
             .substringBefore("'")
             .replace("\\", "").ifEmpty { return emptyList() }
 
-        val frameDoc = client.newCall(GET(iframeSource)).awaitSuccess().useAsJsoup()
+        val frameDoc = client.get(iframeSource, CacheControl.FORCE_NETWORK).useAsJsoup()
 
         return frameDoc.select(".OD li[onclick]")
             .map { hoster ->
@@ -169,14 +157,14 @@ abstract class VerPelisTop : DooPlay() {
         fun toUriPart() = vals[state].second
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.filterIsInstance<GenreFilter>().firstOrNull()
 
         return when {
-            query.isNotBlank() -> GET("$baseUrl/?s=$query", headers)
-            genreFilter?.let { it.state != 0 } == true -> GET("$baseUrl/${genreFilter.toUriPart()}/page/$page")
-            else -> popularAnimeRequest(page)
+            query.isNotBlank() -> "$baseUrl/?s=$query"
+            genreFilter?.let { it.state != 0 } == true -> "$baseUrl/${genreFilter.toUriPart()}/page/$page"
+            else -> popularAnimeUrl(page)
         }
     }
 

@@ -8,18 +8,17 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import okhttp3.Response
+import keiyoushi.network.get
+import keiyoushi.utils.bodyString
+import okhttp3.CacheControl
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 @Source
 abstract class JetAnime : DooPlay() {
 
     // ============================== Popular ===============================
-
-    override fun popularAnimeRequest(page: Int) = GET(baseUrl, headers)
 
     override fun popularAnimeSelector(): String = "aside#dtw_content_views-2 div.dtw_content > article"
 
@@ -40,9 +39,8 @@ abstract class JetAnime : DooPlay() {
 
     // =============================== Search ===============================
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
-        val url = response.request.url.toString()
+    override fun searchAnimeParse(document: Document): AnimesPage {
+        val url = document.location()
 
         val animeList = when {
             "/?s=" in url -> { // Search by name.
@@ -119,41 +117,35 @@ abstract class JetAnime : DooPlay() {
 
     // ============================ Video Links =============================
 
-    private val noRedirects = client.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
-
-    override fun videoListParse(response: Response): List<Video> {
-        val players = response.asJsoup().select("ul#playeroptionsul li")
-
-        val videoList = players.mapNotNull { player ->
-            runCatching {
-                val url = getPlayerUrl(player).ifEmpty { return@mapNotNull null }
-                val redirected = noRedirects.newCall(
-                    GET(url),
-                ).execute().headers["location"] ?: url
-
-                val name = player.text().trim()
-                getPlayerVideos(redirected, name)
-            }.getOrNull()
-        }.flatten()
-
-        require(videoList.isNotEmpty()) { "Failed to fetch videos" }
-        return videoList
+    private val noRedirects by lazy {
+        client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
     }
 
-    private fun getPlayerUrl(player: Element): String {
+    override val playerOptionSelector = "ul#playeroptionsul li:not([data-nume=trailer])"
+
+    override fun playerName(player: Element): String = player.text().trim()
+
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
+        val url = getPlayerUrl(player) ?: return emptyList()
+        val redirected = noRedirects.get(url, CacheControl.FORCE_NETWORK, ensureSuccess = false)
+            .use { it.headers["location"] } ?: url
+
+        return getPlayerVideos(redirected, name)
+    }
+
+    override suspend fun getPlayerUrl(player: Element): String? {
         val type = player.attr("data-type")
         val id = player.attr("data-post")
         val num = player.attr("data-nume")
-        if (num == "trailer") return ""
-        return client.newCall(GET("$baseUrl/wp-json/dooplayer/v1/post/$id?type=$type&source=$num"))
-            .execute()
-            .body.string()
+        return client.get("$baseUrl/wp-json/dooplayer/v1/post/$id?type=$type&source=$num", CacheControl.FORCE_NETWORK)
+            .bodyString()
             .substringAfter("\"embed_url\":\"")
             .substringBefore("\",")
             .replace("\\", "")
+            .takeIf(String::isNotBlank)
     }
 
     private fun getPlayerVideos(url: String, name: String): List<Video> = when {
