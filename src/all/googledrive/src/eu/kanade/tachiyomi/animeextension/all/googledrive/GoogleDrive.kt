@@ -89,7 +89,9 @@ abstract class GoogleDrive :
                 parsePage(url, page)
             } else {
                 val parentId = url.toHttpUrl().pathSegments.last()
-                val cleanQuery = URLEncoder.encode(query, "UTF-8")
+                // Drive's query syntax quotes the title in single quotes
+                val escapedQuery = query.replace("\\", "\\\\").replace("'", "\\'")
+                val cleanQuery = URLEncoder.encode(escapedQuery, "UTF-8")
                 val genMultiFormReq = searchReq(parentId, cleanQuery)
 
                 parsePage(url, page, genMultiFormReq)
