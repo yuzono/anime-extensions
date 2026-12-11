@@ -10,7 +10,6 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
-import keiyoushi.utils.bodyString
 import okhttp3.CacheControl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -134,18 +133,6 @@ abstract class JetAnime : DooPlay() {
             .use { it.headers["location"] } ?: url
 
         return getPlayerVideos(redirected, name)
-    }
-
-    override suspend fun getPlayerUrl(player: Element): String? {
-        val type = player.attr("data-type")
-        val id = player.attr("data-post")
-        val num = player.attr("data-nume")
-        return client.get("$baseUrl/wp-json/dooplayer/v1/post/$id?type=$type&source=$num", CacheControl.FORCE_NETWORK)
-            .bodyString()
-            .substringAfter("\"embed_url\":\"")
-            .substringBefore("\",")
-            .replace("\\", "")
-            .takeIf(String::isNotBlank)
     }
 
     private fun getPlayerVideos(url: String, name: String): List<Video> = when {
