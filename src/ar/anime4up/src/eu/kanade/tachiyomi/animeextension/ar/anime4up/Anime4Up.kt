@@ -46,7 +46,7 @@ abstract class Anime4Up :
     override fun headersBuilder() = super.headersBuilder().add("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/anime-list-3/page/$page/")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/$ANIME_LIST_PATH/page/$page/")
         .useAsJsoup()
         .toAnimesPage()
 
@@ -241,8 +241,10 @@ abstract class Anime4Up :
     }
 
     companion object {
-        private const val ANIME_SELECTOR = "div.anime-list-content div.anime-card-poster > div.hover"
-        private const val NEXT_PAGE_SELECTOR = "ul.pagination > li > a.next"
+        // "قائمة-الانمي"
+        private const val ANIME_LIST_PATH = "%d9%82%d8%a7%d8%a6%d9%85%d8%a9-%d8%a7%d9%84%d8%a7%d9%86%d9%85%d9%8a"
+        private const val ANIME_SELECTOR = "div.anime-grid div.anime-card-poster > div.hover"
+        private const val NEXT_PAGE_SELECTOR = "div.pagination a.next"
         private const val EPISODE_SELECTOR = "div.ehover6 > div.episodes-card-title > h3 > a, ul.all-episodes-list li > a"
 
         private val SUPPORTED_HOSTS = listOf("drive.google", "vidyard", "ok.ru", "mp4upload", "uqload", "voe", "shared")
