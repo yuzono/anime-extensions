@@ -15,13 +15,3 @@ yuzono {
         baseUrl = "https://narto-drama.com"
     }
 }
-
-dependencies {
-    implementation(project(":lib:voeextractor"))
-    implementation(project(":lib:mp4uploadextractor"))
-    implementation(project(":lib:megaextractor"))
-    implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:doodextractor"))
-    implementation(project(":lib:vidhideextractor"))
-    implementation(project(":lib:youruploadextractor"))
-}
