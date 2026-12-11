@@ -14,35 +14,34 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.commonEmptyRequestBody
 import keiyoushi.utils.formatBytes
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toHex
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import keiyoushi.utils.toJsonString
+import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import okio.ProtocolException
 import org.jsoup.nodes.Document
-import uy.kohesive.injekt.injectLazy
 import java.net.URLEncoder
 import java.security.MessageDigest
 
 @Source
 abstract class GoogleDrive :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override var baseUrl = "https://drive.google.com"
@@ -54,49 +53,28 @@ abstract class GoogleDrive :
 
     override val supportsLatest = false
 
-    private val json: Json by injectLazy()
-
     private val preferences by getPreferencesLazy()
 
     // Overriding headersBuilder() seems to cause issues with webview
-    private val getHeaders = headers.newBuilder().apply {
-        add("Accept", "*/*")
-        add("Connection", "keep-alive")
-        add("Cookie", getCookie("https://drive.google.com"))
-        add("Host", "drive.google.com")
-    }.build()
+    private val getHeaders: Headers
+        get() = headers.newBuilder().apply {
+            add("Accept", "*/*")
+            add("Connection", "keep-alive")
+            add("Cookie", getCookie("https://drive.google.com"))
+            add("Host", "drive.google.com")
+        }.build()
 
     private var nextPageToken: String? = ""
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = parsePage(popularAnimeRequest(page), page)
-
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
         require(!baseUrlInternal.isNullOrEmpty()) { "Enter drive path(s) in extension settings." }
 
-        val match = DRIVE_FOLDER_REGEX.matchEntire(baseUrlInternal!!)!!
-        val folderId = match.groups["id"]!!.value
-        val recurDepth = match.groups["depth"]?.value ?: ""
-        baseUrl = "https://drive.google.com/drive/folders/$folderId"
-
-        return GET(
-            "https://drive.google.com/drive/folders/$folderId$recurDepth",
-            headers = getHeaders,
-        )
+        return parsePage(folderUrl(baseUrlInternal!!), page)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-
-    // =============================== Latest ===============================
-
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-
     // =============================== Search ===============================
-
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchAnime(
         page: Int,
@@ -107,38 +85,36 @@ abstract class GoogleDrive :
         val urlFilter = filterList.find { it is URLFilter } as URLFilter
 
         return if (urlFilter.state.isEmpty()) {
-            val req = searchAnimeRequest(page, query, filters)
+            val url = searchFolderUrl(filterList)
 
             if (query.isEmpty()) {
-                parsePage(req, page)
+                parsePage(url, page)
             } else {
-                val parentId = req.url.pathSegments.last()
+                val parentId = url.toHttpUrl().pathSegments.last()
                 val cleanQuery = URLEncoder.encode(query, "UTF-8")
                 val genMultiFormReq = searchReq(parentId, cleanQuery)
 
-                parsePage(req, page, genMultiFormReq)
+                parsePage(url, page, genMultiFormReq)
             }
         } else {
             addSinglePage(urlFilter.state)
         }
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchFolderUrl(filters: AnimeFilterList): String {
         require(!baseUrlInternal.isNullOrEmpty()) { "Enter drive path(s) in extension settings." }
 
-        val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val serverFilter = filterList.find { it is ServerFilter } as ServerFilter
-        val serverUrl = serverFilter.toUriPart()
+        val serverFilter = filters.find { it is ServerFilter } as ServerFilter
+        return folderUrl(serverFilter.toUriPart())
+    }
 
-        val match = DRIVE_FOLDER_REGEX.matchEntire(serverUrl)!!
+    private fun folderUrl(driveUrl: String): String {
+        val match = DRIVE_FOLDER_REGEX.matchEntire(driveUrl)!!
         val folderId = match.groups["id"]!!.value
         val recurDepth = match.groups["depth"]?.value ?: ""
         baseUrl = "https://drive.google.com/drive/folders/$folderId"
 
-        return GET(
-            "https://drive.google.com/drive/folders/$folderId$recurDepth",
-            headers = getHeaders,
-        )
+        return "https://drive.google.com/drive/folders/$folderId$recurDepth"
     }
 
     // ============================== FILTERS ===============================
@@ -174,29 +150,34 @@ abstract class GoogleDrive :
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
-        val parsed = json.decodeFromString<LinkData>(anime.url)
-        return GET(parsed.url, headers = getHeaders)
-    }
+    override fun getAnimeUrl(anime: SAnime): String = anime.url.parseAs<LinkData>().url
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val parsed = json.decodeFromString<LinkData>(anime.url)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ) = SAnimeUpdate(
+        anime = if (fetchDetails) fetchDetails(anime) else anime,
+        episodes = if (fetchEpisodes) fetchEpisodes(anime) else episodes,
+    )
+
+    private suspend fun fetchDetails(anime: SAnime): SAnime {
+        val parsed = anime.url.parseAs<LinkData>()
 
         if (parsed.type == "single") return anime
 
         val folderId = DRIVE_FOLDER_REGEX.matchEntire(parsed.url)!!.groups["id"]!!.value
 
         val driveDocument = try {
-            client.newCall(GET(parsed.url, headers = getHeaders)).execute().asJsoup()
+            client.get(parsed.url, getHeaders, ensureSuccess = false).asJsoup()
         } catch (a: ProtocolException) {
             null
         } ?: return anime
 
         // Get cover
 
-        val coverResponse = client.newCall(
-            createPost(driveDocument, folderId, nextPageToken, searchReqWithType(folderId, "cover", IMAGE_MIMETYPE)),
-        ).execute().parseAs<PostResponse> { JSON_REGEX.find(it)!!.groupValues[1] }
+        val coverResponse = fetchItems(driveDocument, folderId, nextPageToken, searchReqWithType(folderId, "cover", IMAGE_MIMETYPE))
 
         coverResponse.items?.firstOrNull()?.let {
             anime.thumbnail_url = "https://drive.google.com/uc?id=${it.id}"
@@ -204,9 +185,7 @@ abstract class GoogleDrive :
 
         // Get details
 
-        val detailsResponse = client.newCall(
-            createPost(driveDocument, folderId, nextPageToken, searchReqWithType(folderId, "details.json", "")),
-        ).execute().parseAs<PostResponse> { JSON_REGEX.find(it)!!.groupValues[1] }
+        val detailsResponse = fetchItems(driveDocument, folderId, nextPageToken, searchReqWithType(folderId, "details.json", ""))
 
         detailsResponse.items?.firstOrNull()?.let {
             val newPostHeaders = getHeaders.newBuilder().apply {
@@ -220,9 +199,8 @@ abstract class GoogleDrive :
 
             val newPostUrl = "https://drive.usercontent.google.com/uc?id=${it.id}&authuser=0&export=download"
 
-            val newResponse = client.newCall(
-                POST(newPostUrl, headers = newPostHeaders, body = commonEmptyRequestBody),
-            ).execute().parseAs<DownloadResponse> { JSON_REGEX.find(it)!!.groupValues[1] }
+            val newResponse = client.post(newPostUrl, newPostHeaders, commonEmptyRequestBody, ensureSuccess = false)
+                .parseAs<DownloadResponse> { JSON_REGEX.find(it)!!.groupValues[1] }
 
             val downloadHeaders = headers.newBuilder().apply {
                 add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
@@ -231,28 +209,25 @@ abstract class GoogleDrive :
                 add("Host", "drive.usercontent.google.com")
             }.build()
 
-            client.newCall(
-                GET(newResponse.downloadUrl, headers = downloadHeaders),
-            ).execute().parseAs<DetailsJson>().let { t ->
-                t.title?.let { anime.title = it }
-                t.author?.let { anime.author = it }
-                t.artist?.let { anime.artist = it }
-                t.description?.let { anime.description = it }
-                t.genre?.let { anime.genre = it.joinToString(", ") }
-                t.status?.let { anime.status = it.toIntOrNull() ?: SAnime.UNKNOWN }
-            }
+            client.get(newResponse.downloadUrl, downloadHeaders, ensureSuccess = false)
+                .parseAs<DetailsJson>().let { t ->
+                    t.title?.let { anime.title = it }
+                    t.author?.let { anime.author = it }
+                    t.artist?.let { anime.artist = it }
+                    t.description?.let { anime.description = it }
+                    t.genre?.let { anime.genre = it.joinToString(", ") }
+                    t.status?.let { anime.status = it.toIntOrNull() ?: SAnime.UNKNOWN }
+                }
         }
 
         return anime
     }
 
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
-
     // ============================== Episodes ==============================
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
         val episodeList = mutableListOf<SEpisode>()
-        val parsed = json.decodeFromString<LinkData>(anime.url)
+        val parsed = anime.url.parseAs<LinkData>()
 
         if (parsed.type == "single") {
             return listOf(
@@ -274,13 +249,13 @@ abstract class GoogleDrive :
             it.value.substringAfter(",").split(",").map { it.toInt() }
         } ?: listOf(null, null)
 
-        fun traverseFolder(folderUrl: String, path: String, recursionDepth: Int = 0) {
+        suspend fun traverseFolder(folderUrl: String, path: String, recursionDepth: Int = 0) {
             if (recursionDepth == maxRecursionDepth) return
 
             val folderId = DRIVE_FOLDER_REGEX.matchEntire(folderUrl)!!.groups["id"]!!.value
 
             val driveDocument = try {
-                client.newCall(GET(folderUrl, headers = getHeaders)).execute().asJsoup()
+                client.get(folderUrl, getHeaders, ensureSuccess = false).asJsoup()
             } catch (a: ProtocolException) {
                 throw Exception("Unable to get items, check webview")
             }
@@ -291,13 +266,7 @@ abstract class GoogleDrive :
             var counter = 1
 
             while (pageToken != null) {
-                val response = client.newCall(
-                    createPost(driveDocument, folderId, pageToken),
-                ).execute()
-
-                val parsed = response.parseAs<PostResponse> {
-                    JSON_REGEX.find(it)!!.groupValues[1]
-                }
+                val parsed = fetchItems(driveDocument, folderId, pageToken)
 
                 if (parsed.items == null) throw Exception("Failed to load items, please log in through webview")
                 parsed.items.forEachIndexed { index, it ->
@@ -347,11 +316,11 @@ abstract class GoogleDrive :
         return episodeList.reversed()
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
     // ============================ Video Links =============================
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> = GoogleDriveExtractor(client, headers).videosFromUrl(episode.url.substringAfter("?id="))
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = GoogleDriveExtractor(client, headers)
+        .videosFromUrl(episode.url.substringAfter("?id="))
+        .toHosterList()
 
     // ============================= Utilities ==============================
 
@@ -372,14 +341,14 @@ abstract class GoogleDrive :
         return AnimesPage(listOf(anime), false)
     }
 
-    private fun createPost(
+    private suspend fun fetchItems(
         document: Document,
         folderId: String,
         pageToken: String?,
         getMultiFormPath: (String, String, String) -> String = { folderIdStr, nextPageTokenStr, keyStr ->
             defaultGetRequest(folderIdStr, nextPageTokenStr, keyStr)
         },
-    ): Request {
+    ): PostResponse {
         val keyScript = document.select("script").first { script ->
             KEY_REGEX.find(script.data()) != null
         }.data()
@@ -419,22 +388,24 @@ abstract class GoogleDrive :
             add("Cookie", getCookie("https://drive.google.com"))
         }.build()
 
-        return POST(postUrl, body = body, headers = postHeaders)
+        return client.post(postUrl, postHeaders, body, ensureSuccess = false)
+            .parseAs<PostResponse> { JSON_REGEX.find(it)!!.groupValues[1] }
     }
 
-    private fun parsePage(
-        request: Request,
+    private suspend fun parsePage(
+        folderUrl: String,
         page: Int,
         genMultiFormReq: ((String, String, String) -> String)? = null,
     ): AnimesPage {
         val animeList = mutableListOf<SAnime>()
 
-        val recurDepth = request.url.encodedFragment?.let { "#$it" } ?: ""
+        val httpUrl = folderUrl.toHttpUrl()
+        val recurDepth = httpUrl.encodedFragment?.let { "#$it" } ?: ""
 
-        val folderId = DRIVE_FOLDER_REGEX.matchEntire(request.url.toString())!!.groups["id"]!!.value
+        val folderId = DRIVE_FOLDER_REGEX.matchEntire(httpUrl.toString())!!.groups["id"]!!.value
 
         val driveDocument = try {
-            client.newCall(request).execute().asJsoup()
+            client.get(httpUrl, getHeaders, ensureSuccess = false).asJsoup()
         } catch (a: ProtocolException) {
             throw Exception("Unable to get items, check webview")
         }
@@ -444,20 +415,15 @@ abstract class GoogleDrive :
         }
 
         if (page == 1) nextPageToken = ""
-        val post = if (genMultiFormReq == null) {
-            createPost(driveDocument, folderId, nextPageToken)
+        val parsed = if (genMultiFormReq == null) {
+            fetchItems(driveDocument, folderId, nextPageToken)
         } else {
-            createPost(
+            fetchItems(
                 driveDocument,
                 folderId,
                 nextPageToken,
                 genMultiFormReq,
             )
-        }
-        val response = client.newCall(post).execute()
-
-        val parsed = response.parseAs<PostResponse> {
-            JSON_REGEX.find(it)!!.groupValues[1]
         }
 
         if (parsed.items == null) throw Exception("Failed to load items, please log in through webview")
@@ -532,8 +498,6 @@ abstract class GoogleDrive :
             ""
         }
     }
-
-    private fun LinkData.toJsonString(): String = json.encodeToString(this)
 
     private fun isFolder(text: String) = DRIVE_FOLDER_REGEX matches text
 
