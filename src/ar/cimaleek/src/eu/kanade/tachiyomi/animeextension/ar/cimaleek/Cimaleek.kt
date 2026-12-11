@@ -169,7 +169,14 @@ abstract class Cimaleek :
         val pageUrl = response.request.url
         val document = response.use { it.asJsoup() }
         return SAnimeUpdate(
-            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            anime = if (fetchDetails) {
+                animeDetailsParse(document).apply {
+                    url = anime.url
+                    title = title.ifEmpty { anime.title }
+                }
+            } else {
+                anime
+            },
             episodes = if (fetchEpisodes) episodeListParse(document, pageUrl) else episodes,
         )
     }
