@@ -134,7 +134,7 @@ abstract class Asia2TV :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(baseUrl + episode.url).useAsJsoup()
         return document.select("ul.server-list-menu li").mapNotNull { element ->
-            val url = element.attr("data-server").takeIf(String::isNotEmpty) ?: return@mapNotNull null
+            val url = element.absUrl("data-server").takeIf(String::isNotEmpty) ?: return@mapNotNull null
             val name = element.text().ifEmpty { url.toHttpUrlOrNull()?.host ?: url }
             serverFor(url, name) ?: return@mapNotNull null
             Hoster(hosterUrl = url, hosterName = name)
