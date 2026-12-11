@@ -55,16 +55,18 @@ abstract class Xvideos :
 
     private suspend fun fetchAnimesPage(url: HttpUrl): AnimesPage {
         val document = client.get(url).useAsJsoup()
-        val animes = document.select(ANIME_SELECTOR).map(::animeFromElement)
+        val animes = document.select(ANIME_SELECTOR).mapNotNull(::animeFromElement)
         return AnimesPage(animes, document.selectFirst(NEXT_PAGE_SELECTOR) != null)
     }
 
-    private fun animeFromElement(element: Element): SAnime = SAnime.create().apply {
-        setUrlWithoutDomain(
-            "$baseUrl${element.select("div.thumb-inside div.thumb a").attr("href")}",
-        )
-        title = element.selectFirst("div.thumb-under p.title a")!!.ownText()
-        thumbnail_url = element.select("div.thumb-inside div.thumb a img").attr("data-src")
+    // Search results also hold pornstar and channel profiles, which have no title link
+    private fun animeFromElement(element: Element): SAnime? {
+        val titleLink = element.selectFirst("div.thumb-under p.title a") ?: return null
+        return SAnime.create().apply {
+            setUrlWithoutDomain(element.selectFirst("div.thumb-inside div.thumb a")!!.absUrl("href"))
+            title = titleLink.ownText()
+            thumbnail_url = element.select("div.thumb-inside div.thumb a img").attr("data-src")
+        }
     }
 
     override suspend fun fetchAnimeUpdate(
