@@ -1,915 +1,609 @@
 package eu.kanade.tachiyomi.animeextension.all.fourkhdhub
 
-import android.app.Application
-import androidx.preference.ListPreference
+import android.util.Base64
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.vidhideextractor.VidHideExtractor
+import eu.kanade.tachiyomi.animeextension.BuildConfig
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
-import eu.kanade.tachiyomi.animesource.model.FetchType
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.Headers
+import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonString
+import keiyoushi.utils.tryParse
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import okhttp3.CacheControl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.OkHttpClient
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URLDecoder
-import java.util.Calendar
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.TimeZone
 
-class FourKHDHub : Source() {
+@Source
+abstract class FourKHDHub :
+    AniSource(),
+    ConfigurableAnimeSource {
 
-    override val name = "4KHDHub"
-    override val baseUrl = "https://4khdhub.one"
-    override val lang = "all"
-    override val supportsLatest = true
-    override val id: Long = 1358941295719324683L
+    override val supportsLatest = false
 
-    private var dynamic4khdhub = "https://4khdhub.one"
-    private var dynamicHubcloud = "https://hubcloud.foo"
-    private var domainsFetched = false
+    override val hasRelatedAnime = true
 
-    private fun getRealBaseUrl(): String {
-        if (!domainsFetched) {
-            try {
-                val response = client.newCall(
-                    GET("https://raw.githubusercontent.com/phisher98/TVVVV/refs/heads/main/domains.json", headers),
-                ).execute()
-                val body = response.body.string()
-                response.close()
+    private val preferences by getPreferencesLazy()
 
-                val match4k = Regex(""""4khdhub"\s*:\s*"([^"]+)"""").find(body)
-                if (match4k != null) {
-                    dynamic4khdhub = match4k.groupValues[1]
-                }
-                val matchHub = Regex(""""hubcloud"\s*:\s*"([^"]+)"""").find(body)
-                if (matchHub != null) {
-                    dynamicHubcloud = matchHub.groupValues[1]
-                }
-                domainsFetched = true
-            } catch (e: Exception) {
-                // fallback
-            }
-        }
-        return dynamic4khdhub
+    private val noRedirectClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
     }
 
-    override fun popularAnimeRequest(page: Int): Request = if (page == 1) {
-        GET(getRealBaseUrl(), headers)
-    } else {
-        GET("${getRealBaseUrl()}/?pagex=$page", headers)
+    private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val url = if (page == 1) baseUrl else "$baseUrl/?pagex=$page"
+        return parseAnimePage(client.get(url).asJsoup())
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val doc = response.asJsoup()
-        val animeList = parseMovieCards(doc)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        if (query.isBlank()) return getPopularAnime(page)
 
-        val hasNextPage = doc.select("link[rel=next]").isNotEmpty() ||
-            doc.select("a.pagination-item:contains(Next), a:contains(Next), a.next").isNotEmpty()
-
-        return AnimesPage(animeList, hasNextPage)
-    }
-
-    private fun parseMovieCards(doc: Document, selector: String = "a.movie-card"): List<SAnime> {
-        val realBase = getRealBaseUrl()
-        return doc.select(selector).map { element ->
-            SAnime.create().apply {
-                val href = element.attr("href")
-                url = href
-                title = element.selectFirst(".movie-card-title")?.text()
-                    ?: element.selectFirst("img")?.attr("alt")?.takeIf { it.isNotBlank() }
-                    ?: "Unknown"
-
-                val posterImg = element.selectFirst("img")
-                val rawImg = posterImg?.attr("src") ?: posterImg?.attr("data-src") ?: ""
-                thumbnail_url = if (rawImg.startsWith("http")) rawImg else "$realBase/${rawImg.trimStart('/')}"
-
-                val formats = element.select(".movie-card-format").map { it.text() }
-                genre = formats.joinToString(", ")
-
-                status = SAnime.COMPLETED
-                fetch_type = FetchType.Episodes
-            }
-        }
-    }
-
-    override fun relatedAnimeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> = parseMovieCards(response.asJsoup(), ".card-grid-small a.movie-card")
-
-    override fun latestUpdatesRequest(page: Int): Request = popularAnimeRequest(page)
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotBlank()) {
-        val url = getRealBaseUrl().toHttpUrlOrNull()!!.newBuilder()
+        val url = baseUrl.toHttpUrl().newBuilder()
             .addQueryParameter("s", query)
-        if (page > 1) {
-            url.addQueryParameter("pagex", page.toString())
+            .apply { if (page > 1) addQueryParameter("pagex", page.toString()) }
+            .build()
+        return parseAnimePage(client.get(url).asJsoup())
+    }
+
+    private fun parseAnimePage(document: Document): AnimesPage {
+        val hasNextPage = document.selectFirst("link[rel=next], a.pagination-item:contains(Next), a.next") != null
+        return AnimesPage(parseMovieCards(document, "a.movie-card"), hasNextPage)
+    }
+
+    private fun parseMovieCards(document: Document, selector: String): List<SAnime> = document.select(selector).mapNotNull { element ->
+        val img = element.selectFirst("img")
+        val href = element.absUrl("href").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val cardTitle = element.selectFirst(".movie-card-title")?.text()?.takeIf { it.isNotEmpty() }
+            ?: img?.attr("alt")?.takeIf { it.isNotBlank() }
+            ?: return@mapNotNull null
+
+        SAnime.create().apply {
+            setUrlWithoutDomain(href)
+            title = cardTitle
+            thumbnail_url = img?.imageUrl()
+            genre = element.select(".movie-card-format").joinToString { it.text() }.ifEmpty { null }
         }
-        GET(url.toString(), headers)
-    } else {
-        popularAnimeRequest(page)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
-        val url = if (anime.url.startsWith("/")) anime.url else "/${anime.url}"
-        return GET(getRealBaseUrl() + url, headers)
-    }
-
-    override fun animeDetailsParse(response: Response): SAnime {
-        val doc = response.asJsoup()
-        val realBase = getRealBaseUrl()
-        val anime = SAnime.create().apply {
-            title = doc.selectFirst(".page-title")?.text() ?: doc.selectFirst("title")?.text()?.replace(" - 4KHDHub", "") ?: "Unknown"
-
-            val synopsis = doc.selectFirst(".content-section p.mt-4")?.text() ?: ""
-
-            val detailsImg = doc.selectFirst(".poster-container img")
-            val rawDetailsImg = detailsImg?.attr("src") ?: detailsImg?.attr("data-src")
-            thumbnail_url = rawDetailsImg?.let {
-                if (it.startsWith("http")) it else "$realBase/${it.trimStart('/')}"
-            }
-
-            genre = doc.select(".badge.badge-outline a").joinToString { it.text() }
-
-            val stars = doc.select(".metadata-item").firstOrNull {
-                it.selectFirst(".metadata-label")?.text()?.contains("Stars", ignoreCase = true) == true
-            }
-            artist = stars?.selectFirst(".metadata-value")?.text()
-
-            status = SAnime.COMPLETED
-
-            var descriptionText = synopsis
-            doc.select(".metadata-item").forEach { item ->
-                val label = item.selectFirst(".metadata-label")?.text() ?: ""
-                val value = item.selectFirst(".metadata-value")?.text() ?: ""
-                if (label.isNotBlank() && value.isNotBlank() && !label.contains("Stars", ignoreCase = true)) {
-                    descriptionText += "\n$label $value"
-                }
-            }
-            description = descriptionText.trim()
-            fetch_type = FetchType.Episodes
-        }
-        return anime
-    }
-
-    override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val doc = response.asJsoup()
-        val episodes = mutableListOf<SEpisode>()
+        val response = client.get(baseUrl + anime.url)
         val pagePath = response.request.url.encodedPath
-        val animeTitle = doc.selectFirst(".page-title")?.text()
-            ?: doc.selectFirst("title")?.text()?.replace(" - 4KHDHub", "")
-            ?: "Unknown"
+        val document = response.asJsoup()
 
-        val showThumbnails = preferences.getBoolean(PREF_SHOW_THUMBNAILS_KEY, true)
-
-        // 1. Series/Individual Episodes logic
-        val seriesItems = doc.select(".episode-download-item")
-        if (seriesItems.isNotEmpty()) {
-            val itemsData = seriesItems.mapNotNull { element ->
-                val titleEl = element.selectFirst(".episode-file-title") ?: element.selectFirst(".file-title")
-                val filename = titleEl?.text()?.trim() ?: ""
-
-                if (filename.endsWith(".zip", ignoreCase = true) || filename.isEmpty()) {
-                    return@mapNotNull null
-                }
-
-                val seasonItem = element.parents().firstOrNull { it.hasClass("season-item") || it.hasClass("episode-item") }
-                val seasonPrefix = seasonItem?.selectFirst(".episode-number")?.text()?.trim() ?: "S1"
-
-                val epBadge = element.selectFirst(".badge-psa")?.text() ?: ""
-                var epNum = epBadge.replace("Episode-", "", ignoreCase = true).trim().toFloatOrNull()
-
-                if (epNum == null) {
-                    val match = Regex("""(?i)[SE](\d+)""").find(filename)
-                    epNum = match?.groupValues?.get(1)?.toFloatOrNull()
-                }
-
-                if (epNum == null) return@mapNotNull null
-
-                val cleanName = if (epBadge.isNotBlank()) epBadge else "Episode ${epNum.toInt()}"
-
-                Triple(seasonPrefix, epNum, cleanName)
-            }
-
-            // Fetch TMDB episode details
-            val tmdbId = fetchTmdbId(animeTitle, isMovie = false)
-            val tmdbEpisodes = mutableMapOf<Pair<Int, Int>, TmdbEpisode>()
-
-            if (tmdbId != null) {
-                val seasonsToFetch = itemsData.map { it.first }.distinct().mapNotNull {
-                    Regex("""\d+""").find(it)?.value?.toIntOrNull()
-                }
-                seasonsToFetch.forEach { season ->
-                    try {
-                        val url = "https://api.themoviedb.org/3/tv/$tmdbId/season/$season?api_key=1865f43a0549ca50d341dd9ab8b29f49"
-                        val resp = client.newCall(GET(url, headers)).execute()
-                        val text = resp.body.string()
-                        resp.close()
-
-                        val root = org.json.JSONObject(text)
-                        val episodesArr = root.optJSONArray("episodes")
-                        if (episodesArr != null) {
-                            for (i in 0 until episodesArr.length()) {
-                                val ep = episodesArr.optJSONObject(i) ?: continue
-                                val epNum = ep.optInt("episode_number")
-                                val name = ep.optString("name").takeIf { it.isNotBlank() }
-                                val overview = ep.optString("overview").takeIf { it.isNotBlank() }
-                                val stillPath = ep.optString("still_path").takeIf { it.isNotBlank() }
-                                val airDateStr = ep.optString("air_date").takeIf { it.isNotBlank() }
-                                val airDateMs = parseAirDate(airDateStr)
-
-                                tmdbEpisodes[Pair(season, epNum)] = TmdbEpisode(name, overview, stillPath, airDateMs)
-                            }
-                        }
-                    } catch (e: Exception) {
-                        // ignore
-                    }
-                }
-            }
-
-            val grouped = itemsData.groupBy { Pair(it.first, it.second) }
-
-            grouped.forEach { (key, list) ->
-                val seasonPrefix = key.first
-                val epNum = key.second
-                val firstItem = list.first()
-
-                val seasonNumber = Regex("""\d+""").find(seasonPrefix)?.value?.toIntOrNull() ?: 1
-                val tmdbEp = tmdbEpisodes[Pair(seasonNumber, epNum.toInt())]
-
-                episodes.add(
-                    SEpisode.create().apply {
-                        name = tmdbEp?.name?.let { "$seasonPrefix - Episode ${epNum.toInt()}: $it" }
-                            ?: "$seasonPrefix - ${firstItem.third}"
-                        episode_number = epNum
-                        url = "$pagePath?season=${URLDecoder.decode(seasonPrefix, "UTF-8")}&episode=$epNum"
-                        summary = tmdbEp?.overview
-                        preview_url = if (showThumbnails && !tmdbEp?.stillPath.isNullOrEmpty()) {
-                            "https://image.tmdb.org/t/p/original${tmdbEp!!.stillPath}"
-                        } else {
-                            null
-                        }
-                        date_upload = tmdbEp?.airDate ?: 0L
-                    },
-                )
-            }
-        } else {
-            // 2. Movie/Download item logic
-            val movieItems = doc.select(".download-item")
-            if (movieItems.isNotEmpty()) {
-                val validMovieItems = movieItems.filter { element ->
-                    val titleEl = element.selectFirst(".file-title") ?: element.selectFirst(".download-header")
-                    val filename = titleEl?.text()?.trim() ?: ""
-                    !filename.endsWith(".zip", ignoreCase = true)
-                }
-
-                if (validMovieItems.isNotEmpty()) {
-                    var movieOverview: String? = null
-                    var moviePoster: String? = null
-                    var movieReleaseDate: Long = 0L
-
-                    val tmdbId = fetchTmdbId(animeTitle, isMovie = true)
-                    if (tmdbId != null) {
-                        try {
-                            val url = "https://api.themoviedb.org/3/movie/$tmdbId?api_key=1865f43a0549ca50d341dd9ab8b29f49"
-                            val resp = client.newCall(GET(url, headers)).execute()
-                            val text = resp.body.string()
-                            resp.close()
-
-                            val root = org.json.JSONObject(text)
-                            movieOverview = root.optString("overview").takeIf { it.isNotBlank() }
-                            val backdropPath = root.optString("backdrop_path").takeIf { it.isNotBlank() }
-                                ?: root.optString("poster_path").takeIf { it.isNotBlank() }
-                            moviePoster = backdropPath?.let { "https://image.tmdb.org/t/p/original$it" }
-                            val releaseDateStr = root.optString("release_date").takeIf { it.isNotBlank() }
-                            movieReleaseDate = parseAirDate(releaseDateStr)
-                        } catch (e: Exception) {
-                            // ignore
-                        }
-                    }
-
-                    episodes.add(
-                        SEpisode.create().apply {
-                            name = "Movie"
-                            episode_number = 1f
-                            url = "$pagePath?movie=true"
-                            summary = movieOverview
-                            preview_url = if (showThumbnails) moviePoster else null
-                            date_upload = movieReleaseDate
-                        },
-                    )
-                }
-            }
-        }
-
-        return episodes.sortedByDescending { it.episode_number }
+        return SAnimeUpdate(
+            anime = if (fetchDetails) parseDetails(document, anime) else anime,
+            episodes = if (fetchEpisodes) parseEpisodes(document, pagePath, document.pageTitle() ?: anime.title) else episodes,
+        )
     }
 
-    private data class TmdbEpisode(
-        val name: String?,
-        val overview: String?,
-        val stillPath: String?,
-        val airDate: Long,
-    )
+    private fun parseDetails(document: Document, anime: SAnime): SAnime = SAnime.create().apply {
+        url = anime.url
+        title = document.pageTitle() ?: anime.title
+        thumbnail_url = document.selectFirst(".poster-container img")?.imageUrl() ?: anime.thumbnail_url
+        genre = document.select(".badge.badge-outline a").joinToString { it.text() }.ifEmpty { null }
+        // Series pages don't say whether they are still airing
+        status = if (document.episodeFiles().isEmpty() && document.movieFiles().isNotEmpty()) SAnime.COMPLETED else SAnime.UNKNOWN
+
+        val metadata = document.select(".metadata-item").mapNotNull { item ->
+            val label = item.selectFirst(".metadata-label")?.text().orEmpty()
+            val value = item.selectFirst(".metadata-value")?.text().orEmpty()
+            if (label.isEmpty() || value.isEmpty()) null else label to value
+        }
+        artist = metadata.firstOrNull { it.first.contains("Stars", ignoreCase = true) }?.second
+        description = buildString {
+            document.selectFirst(".content-section p.mt-4")?.text()?.let(::append)
+            metadata.filterNot { it.first.contains("Stars", ignoreCase = true) }.forEach { (label, value) ->
+                append("\n$label $value")
+            }
+        }.trim().ifEmpty { null }
+    }
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        val document = client.get(baseUrl + anime.url).asJsoup()
+        val related = parseMovieCards(document, ".card-grid-small a.movie-card")
+        return if (related.isEmpty()) emptyList() else listOf(Related("Related", related))
+    }
+
+    private suspend fun parseEpisodes(document: Document, pagePath: String, animeTitle: String): List<SEpisode> {
+        val showThumbnails = preferences.getBoolean(PREF_SHOW_THUMBNAILS_KEY, PREF_SHOW_THUMBNAILS_DEFAULT)
+        // Not shared: SimpleDateFormat isn't thread-safe and episode lists can be fetched concurrently
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+
+        val files = document.episodeFiles()
+        if (files.isNotEmpty()) {
+            val grouped = files.groupBy { it.season to it.number }
+            val tmdbEpisodes = fetchTmdbEpisodes(animeTitle, grouped.keys.map { it.first.seasonNumber() }.distinct())
+
+            return grouped.map { (key, list) ->
+                val (season, number) = key
+                val seasonNumber = season.seasonNumber()
+                val numberText = number.toString().removeSuffix(".0")
+                val tmdbEpisode = tmdbEpisodes[seasonNumber to number.toInt()]
+
+                SEpisode.create().apply {
+                    name = tmdbEpisode?.name?.let { "$season - Episode $numberText: $it" }
+                        ?: "$season - ${list.first().badge.ifEmpty { "Episode $numberText" }}"
+                    episode_number = number
+                    url = "$pagePath?season=${URLEncoder.encode(season, "UTF-8")}&episode=$number"
+                    summary = tmdbEpisode?.overview
+                    preview_url = tmdbEpisode?.stillPath?.takeIf { showThumbnails }?.let { "$TMDB_IMAGE_URL$it" }
+                    date_upload = dateFormat.tryParse(tmdbEpisode?.airDate)
+                } to seasonNumber
+            }
+                .sortedWith(compareByDescending<Pair<SEpisode, Int>> { it.second }.thenByDescending { it.first.episode_number })
+                .map { it.first }
+        }
+
+        if (document.movieFiles().isEmpty()) return emptyList()
+
+        val movie = fetchTmdbId(animeTitle, isMovie = true)?.let { id ->
+            tryOrNull { client.get("$TMDB_API_URL/movie/$id?api_key=$TMDB_API_KEY").parseAs<TmdbMovie>() }
+        }
+        return listOf(
+            SEpisode.create().apply {
+                name = "Movie"
+                episode_number = 1f
+                url = "$pagePath?movie=true"
+                summary = movie?.overview?.takeIf { it.isNotBlank() }
+                preview_url = (movie?.backdropPath ?: movie?.posterPath)
+                    ?.takeIf { showThumbnails && it.isNotBlank() }
+                    ?.let { "$TMDB_IMAGE_URL$it" }
+                date_upload = dateFormat.tryParse(movie?.releaseDate)
+            },
+        )
+    }
+
+    private suspend fun fetchTmdbEpisodes(title: String, seasons: List<Int>): Map<Pair<Int, Int>, TmdbEpisode> {
+        val tmdbId = fetchTmdbId(title, isMovie = false) ?: return emptyMap()
+        return coroutineScope {
+            seasons.map { season ->
+                async {
+                    tryOrNull {
+                        client.get("$TMDB_API_URL/tv/$tmdbId/season/$season?api_key=$TMDB_API_KEY")
+                            .parseAs<TmdbSeason>()
+                            .episodes
+                            .map { (season to it.episodeNumber) to it }
+                    }.orEmpty()
+                }
+            }.awaitAll().flatten().toMap()
+        }
+    }
+
+    private suspend fun fetchTmdbId(title: String, isMovie: Boolean): Int? = tryOrNull {
+        if (TMDB_API_KEY.isBlank() || TMDB_API_KEY == "null") return@tryOrNull null
+        val query = cleanTitleForTmdb(title)
+        val year = YEAR_REGEX.find(title)?.groupValues?.get(1)
+        val url = "$TMDB_API_URL/search/multi".toHttpUrl().newBuilder()
+            .addQueryParameter("api_key", TMDB_API_KEY)
+            .addQueryParameter("query", query)
+            .build()
+        val type = if (isMovie) "movie" else "tv"
+        val results = client.get(url).parseAs<TmdbSearchResponse>().results.filter { it.mediaType == type }
+        val sameTitle = results.filter { (it.name ?: it.title).equals(query, ignoreCase = true) }
+        val sameYear = { result: TmdbSearchResult -> year != null && (result.releaseDate ?: result.firstAirDate)?.startsWith(year) == true }
+        (sameTitle.firstOrNull(sameYear) ?: results.firstOrNull(sameYear) ?: sameTitle.firstOrNull() ?: results.firstOrNull())?.id
+    }
 
     private fun cleanTitleForTmdb(title: String): String = title
-        .replace(Regex("""\(\d{4}\)"""), "")
-        .replace(Regex("""(?i)\b(season|series|s)\b\s*\d+"""), "")
-        .replace(Regex("""\s+"""), " ")
+        .replace(YEAR_REGEX, "")
+        .replace(SEASON_REGEX, "")
+        .replace(WHITESPACE_REGEX, " ")
         .trim()
 
-    private fun fetchTmdbId(title: String, isMovie: Boolean): Int? {
-        try {
-            val query = cleanTitleForTmdb(title)
-            val url = "https://api.themoviedb.org/3/search/multi?api_key=1865f43a0549ca50d341dd9ab8b29f49&query=${java.net.URLEncoder.encode(query, "UTF-8")}"
-            val response = client.newCall(GET(url, headers)).execute()
-            val text = response.body.string()
-            response.close()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val url = (baseUrl + episode.url).toHttpUrl()
+        val document = client.get(url.newBuilder().query(null).build()).asJsoup()
 
-            val root = org.json.JSONObject(text)
-            val results = root.optJSONArray("results") ?: return null
-            val targetType = if (isMovie) "movie" else "tv"
-
-            for (i in 0 until results.length()) {
-                val item = results.optJSONObject(i) ?: continue
-                if (item.optString("media_type") == targetType) {
-                    return item.optInt("id")
-                }
-            }
-        } catch (e: Exception) {
-            // ignore
+        val files = if (url.queryParameter("movie") != null) {
+            document.movieFiles()
+        } else {
+            val season = url.queryParameter("season") ?: return emptyList()
+            val number = url.queryParameter("episode")?.toFloatOrNull() ?: return emptyList()
+            document.episodeFiles()
+                .filter { it.season.equals(season, ignoreCase = true) && it.number == number }
+                .map { it.filename to it.element }
         }
-        return null
-    }
 
-    private fun parseAirDate(dateStr: String?): Long {
-        if (dateStr.isNullOrBlank()) return 0L
-        return try {
-            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-            sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
-            sdf.parse(dateStr)?.time ?: 0L
-        } catch (e: Exception) {
-            0L
+        return files.mapIndexedNotNull { index, (filename, element) ->
+            val links = element.downloadLinks().ifEmpty {
+                // Movie items may keep their links in a separate collapsible block
+                element.selectFirst(".download-header")?.attr("data-file-id")
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { document.selectFirst("#content-$it")?.downloadLinks() }
+                    .orEmpty()
+            }.distinct()
+            if (links.isEmpty()) return@mapIndexedNotNull null
+
+            val data = HosterData(labelSuffix(filename, element.sizeText()), links)
+            val name = filename.ifEmpty { data.suffix.trim().ifEmpty { "Download ${index + 1}" } }
+            Hoster(hosterName = name, internalData = data.toJsonString())
         }
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val list = mutableListOf<Video>()
-        val urlParam = episode.url
-        val pagePath = urlParam.substringBefore("?")
-        val query = urlParam.substringAfter("?", "")
-
-        if (query.isEmpty()) return emptyList()
-
-        try {
-            val response = client.newCall(GET(getRealBaseUrl() + pagePath, headers)).execute()
-            val html = response.body.string()
-            response.close()
-
-            val doc = Jsoup.parse(html)
-
-            if (query.contains("movie=true")) {
-                doc.select(".download-item").forEach { element ->
-                    val titleEl = element.selectFirst(".file-title") ?: element.selectFirst(".download-header")
-                    val filename = titleEl?.text()?.trim() ?: ""
-
-                    if (filename.endsWith(".zip", ignoreCase = true)) {
-                        return@forEach
-                    }
-
-                    val sizeText = element.selectFirst(".badge-size")?.text()?.trim()
-                        ?: element.select(".badge")
-                            .firstOrNull {
-                                it.text().contains("GB", ignoreCase = true) ||
-                                    it.text().contains("MB", ignoreCase = true)
-                            }?.text()?.trim()
-                        ?: ""
-
-                    val suffix = parseLabelSuffix(filename, sizeText)
-
-                    val links = mutableListOf<String>()
-                    element.select("a").forEach {
-                        val href = it.attr("href")
-                        if (href.isNotEmpty() && !href.startsWith("javascript") && !href.startsWith("#")) {
-                            links.add(href)
-                        }
-                    }
-
-                    if (links.isEmpty()) {
-                        val fileId = element.selectFirst(".download-header")?.attr("data-file-id")
-                        if (fileId != null) {
-                            doc.select("#content-$fileId a").forEach {
-                                val href = it.attr("href")
-                                if (href.isNotEmpty() && !href.startsWith("javascript") && !href.startsWith("#")) {
-                                    links.add(href)
-                                }
-                            }
-                        }
-                    }
-
-                    links.distinct().forEach { link ->
-                        try {
-                            list.addAll(resolveVideoUrl(link, suffix))
-                        } catch (e: Exception) {
-                            // ignore
-                        }
-                    }
-                }
-            } else if (query.contains("season=") && query.contains("episode=")) {
-                val params = query.split("&").associate {
-                    val parts = it.split("=")
-                    parts[0] to URLDecoder.decode(parts[1], "UTF-8")
-                }
-                val targetSeason = params["season"] ?: ""
-                val targetEpisode = params["episode"]?.toFloatOrNull() ?: -1f
-
-                if (targetSeason.isNotEmpty() && targetEpisode != -1f) {
-                    doc.select(".episode-download-item").forEach { element ->
-                        val titleEl = element.selectFirst(".episode-file-title") ?: element.selectFirst(".file-title")
-                        val filename = titleEl?.text()?.trim() ?: ""
-
-                        if (filename.endsWith(".zip", ignoreCase = true) || filename.isEmpty()) {
-                            return@forEach
-                        }
-
-                        val seasonItem = element.parents().firstOrNull { it.hasClass("season-item") || it.hasClass("episode-item") }
-                        val seasonPrefix = seasonItem?.selectFirst(".episode-number")?.text()?.trim() ?: "S1"
-
-                        if (seasonPrefix.equals(targetSeason, ignoreCase = true)) {
-                            val epBadge = element.selectFirst(".badge-psa")?.text() ?: ""
-                            var epNum = epBadge.replace("Episode-", "", ignoreCase = true).trim().toFloatOrNull()
-
-                            if (epNum == null) {
-                                val match = Regex("""(?i)[SE](\d+)""").find(filename)
-                                epNum = match?.groupValues?.get(1)?.toFloatOrNull()
-                            }
-
-                            if (epNum == targetEpisode) {
-                                val sizeText = element.selectFirst(".badge-size")?.text()?.trim()
-                                    ?: element.select(".badge")
-                                        .firstOrNull {
-                                            it.text().contains("GB", ignoreCase = true) ||
-                                                it.text().contains("MB", ignoreCase = true)
-                                        }?.text()?.trim()
-                                    ?: ""
-
-                                val suffix = parseLabelSuffix(filename, sizeText)
-
-                                val links = mutableListOf<String>()
-                                element.select("a").forEach {
-                                    val href = it.attr("href")
-                                    if (href.isNotEmpty() && !href.startsWith("javascript") && !href.startsWith("#")) {
-                                        links.add(href)
-                                    }
-                                }
-
-                                links.distinct().forEach { link ->
-                                    try {
-                                        list.addAll(resolveVideoUrl(link, suffix))
-                                    } catch (e: Exception) {
-                                        // ignore
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            // ignore
-        }
-
-        return list.sortVideos()
-    }
-
-    private fun parseLabelSuffix(filename: String, sizeText: String): String {
-        val quality = when {
-            filename.contains("2160p", ignoreCase = true) || filename.contains("4K", ignoreCase = true) -> "4K"
-            filename.contains("1080p", ignoreCase = true) -> "1080p"
-            filename.contains("720p", ignoreCase = true) -> "720p"
-            else -> ""
-        }
-
-        val format = when {
-            filename.contains("HEVC", ignoreCase = true) || filename.contains("x265", ignoreCase = true) -> "H.265"
-            filename.contains("AV1", ignoreCase = true) -> "AV1"
-            else -> "H.264"
-        }
-
-        return buildString {
-            if (quality.isNotEmpty()) {
-                append(" [$quality - $format]")
-            }
-            if (sizeText.isNotEmpty()) {
-                append(" ($sizeText)")
-            }
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val data = hoster.internalData.parseAs<HosterData>()
+        return coroutineScope {
+            data.links.map { link ->
+                async { tryOrNull { resolveVideoUrl(link, data.suffix) }.orEmpty() }
+            }.awaitAll().flatten()
         }
     }
 
-    private val redirectRegex = Regex("""s\('o','([A-Za-z0-9+/=]+)'|ck\('_wp_http_\d+','([^']+)'""")
-
-    private suspend fun getRedirectLinks(url: String): String = withContext(Dispatchers.IO) {
-        try {
-            val response = client.newCall(GET(url, headers)).execute()
-            val html = response.body.string()
-            response.close()
-
-            val combined = StringBuilder(128)
-            for (m in redirectRegex.findAll(html)) {
-                val g1 = m.groups[1]?.value
-                val g2 = m.groups[2]?.value
-                if (g1 != null) {
-                    combined.append(g1)
-                } else if (g2 != null) {
-                    combined.append(g2)
-                }
-            }
-
-            if (combined.isEmpty()) return@withContext ""
-
-            val step1 = decodeBase64(combined.toString())
-            val step2 = decodeBase64(step1)
-            val step3 = pen(step2)
-            val decoded = decodeBase64(step3)
-
-            val json = org.json.JSONObject(decoded)
-            val encodedUrl = decodeBase64(json.optString("o"))
-            if (encodedUrl.isNotBlank()) return@withContext encodedUrl.trim()
-
-            val data = decodeBase64(json.optString("data"))
-            val wp = json.optString("blog_url")
-            if (wp.isBlank() || data.isBlank()) return@withContext ""
-
-            val followResp = client.newCall(GET("$wp?re=$data", headers)).execute()
-            val followText = followResp.body.string()
-            followResp.close()
-
-            val textDoc = Jsoup.parse(followText)
-            textDoc.text().trim()
-        } catch (e: Exception) {
-            url
-        }
-    }
-
-    private fun decodeBase64(value: String): String = try {
-        val decodedBytes = android.util.Base64.decode(value, android.util.Base64.DEFAULT)
-        String(decodedBytes)
-    } catch (e: Exception) {
-        ""
-    }
-
-    private fun pen(value: String): String {
-        val out = StringBuilder(value.length)
-        for (c in value) {
-            out.append(
-                when (c) {
-                    in 'A'..'Z' -> ((c - 'A' + 13) % 26 + 'A'.code).toChar()
-                    in 'a'..'z' -> ((c - 'a' + 13) % 26 + 'a'.code).toChar()
-                    else -> c
-                },
-            )
-        }
-        return out.toString()
-    }
-
-    private suspend fun resolveVideoUrl(url: String, suffix: String): List<Video> {
-        val lower = url.lowercase()
+    private suspend fun resolveVideoUrl(url: String, suffix: String, depth: Int = 0): List<Video> {
+        if (depth > MAX_RESOLVE_DEPTH) return emptyList()
+        val httpUrl = url.toHttpUrlOrNull() ?: return emptyList()
+        val host = httpUrl.host.lowercase()
+        val path = httpUrl.encodedPath.lowercase()
         return when {
-            lower.contains("id=") -> {
-                val redirected = getRedirectLinks(url)
+            host.contains("hubcloud") || path.contains("hubcloud.php") -> resolveHubCloud(url, suffix)
+            host.contains("hubdrive") -> resolveHubDrive(url, suffix, depth)
+            host.contains("hubcdn") -> resolveHubCdn(url, suffix)
+            host.contains("hblinks") -> resolveHblinks(url, suffix, depth)
+            host.contains("pixeldrain") || host.contains("pixelserver") -> listOfNotNull(pixeldrainVideo(url, "PixelDrain$suffix"))
+            host.contains("hdstream4u") || host.contains("hubstream") ->
+                vidHideExtractor.videosFromUrl(url) { quality -> "VidHide - $quality$suffix" }
+            path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".m3u8") ->
+                listOf(Video(videoUrl = url, videoTitle = "Direct Link$suffix", headers = headers))
+            httpUrl.queryParameter("id") != null -> {
+                val redirected = getRedirectLink(url)
                 if (redirected.isNotEmpty() && redirected != url) {
-                    resolveVideoUrl(redirected, suffix)
+                    resolveVideoUrl(redirected, suffix, depth + 1)
                 } else {
                     emptyList()
                 }
             }
-
-            lower.contains("hubcloud") -> resolveHubCloud(url, suffix)
-
-            lower.contains("hubdrive") -> resolveHubDrive(url, suffix)
-
-            lower.contains("hubcdn") -> resolveHubCdn(url, suffix)
-
-            lower.contains("hblinks") -> resolveHblinks(url, suffix)
-
-            lower.contains("pixeldrain") || lower.contains("pixelserver") -> resolvePixelDrain(url, suffix)
-
-            lower.contains("hdstream4u") || lower.contains("hubstream") -> {
-                try {
-                    VidHideExtractor(client, headers).videosFromUrl(url) { quality ->
-                        "VidHide - $quality$suffix"
-                    }
-                } catch (e: Exception) {
-                    emptyList()
-                }
-            }
-
-            else -> {
-                if (lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".m3u8")) {
-                    listOf(Video(videoUrl = url, videoTitle = "Direct Link$suffix", headers = headers))
-                } else {
-                    emptyList()
-                }
-            }
+            else -> emptyList()
         }
     }
 
-    private suspend fun resolveHubCloud(hubCloudUrl: String, suffix: String): List<Video> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<Video>()
-        try {
-            val uri = java.net.URI(hubCloudUrl)
-            val realUrl = uri.toString()
-            val hostBase = "${uri.scheme}://${uri.host}"
+    private suspend fun getRedirectLink(url: String): String {
+        val html = client.get(url).use { it.body.string() }
+        val combined = REDIRECT_REGEX.findAll(html).joinToString("") { match ->
+            match.groupValues[1].ifEmpty { match.groupValues[2] }
+        }
+        if (combined.isEmpty()) return ""
 
-            val href = if (realUrl.contains("hubcloud.php")) {
-                realUrl
+        val decoded = decodeBase64(rot13(decodeBase64(decodeBase64(combined))))
+        val data = decoded.parseAs<RedirectData>()
+
+        data.o?.let(::decodeBase64)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+
+        val target = data.data?.let(::decodeBase64).orEmpty()
+        val blogUrl = data.blogUrl.orEmpty()
+        if (blogUrl.isBlank() || target.isBlank()) return ""
+
+        val followUrl = blogUrl.toHttpUrl().newBuilder().addQueryParameter("re", target).build()
+        return client.get(followUrl).asJsoup().text()
+    }
+
+    private suspend fun resolveHubCloud(url: String, suffix: String): List<Video> {
+        val href = if (url.contains("hubcloud.php")) {
+            url
+        } else {
+            val raw = client.get(url).asJsoup().selectFirst("#download")?.attr("href")
+                ?.takeIf { it.isNotEmpty() }
+                ?: return emptyList()
+            if (raw.startsWith("http", ignoreCase = true)) {
+                raw
             } else {
-                val resp = client.newCall(GET(realUrl, headers)).execute()
-                val doc = resp.asJsoup()
-                resp.close()
-                val raw = doc.selectFirst("#download")?.attr("href") ?: ""
-                if (raw.startsWith("http", true)) {
-                    raw
+                url.toHttpUrl().resolve("/" + raw.trimStart('/'))?.toString() ?: return emptyList()
+            }
+        }
+
+        val document = client.get(href).asJsoup()
+        val size = document.selectFirst("i#size")?.text().orEmpty()
+        val quality = document.selectFirst("div.card-header")?.text()
+            ?.let { QUALITY_REGEX.find(it)?.groupValues?.get(1) }
+            .orEmpty()
+        val labelExtras = buildString {
+            if (quality.isNotEmpty()) append(" [$quality]")
+            if (size.isNotEmpty()) append(" [$size]")
+            append(suffix)
+        }
+
+        return document.select("a.btn, a[class*=btn]").mapNotNull { element ->
+            val link = element.absUrl("href").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val label = element.ownText().lowercase()
+            tryOrNull { hubCloudVideo(document, link, label, href, labelExtras) }
+        }
+    }
+
+    private suspend fun hubCloudVideo(document: Document, link: String, label: String, referer: String, labelExtras: String): Video? {
+        fun video(server: String, videoUrl: String) = Video(videoUrl = videoUrl, videoTitle = "HubCloud ($server)$labelExtras", headers = headers)
+
+        suspend fun directLink() = if (link.contains("r2.cloudflarestorage.com")) link else getRedirectUrl(link, referer)
+
+        return when {
+            label.contains("fsl server") || label.contains("fslv2") -> video("FSL Server", directLink())
+            label.contains("download file") -> video("Download", getRedirectUrl(link, referer))
+            label.contains("buzzserver") -> {
+                val buzzHeaders = headers.newBuilder().set("Referer", link).build()
+                val location = noRedirectClient.get("${link.trimEnd('/')}/download", buzzHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false)
+                    .use { it.header("hx-redirect") }
+                location?.takeIf { it.isNotBlank() }?.let { video("BuzzServer", it) }
+            }
+            label.contains("pixeldra") || label.contains("pixelserver") || label.contains("pixel server") -> {
+                val realLink = PIXELDRAIN_VAR_REGEX.find(document.html())?.groupValues?.get(1) ?: link
+                pixeldrainVideo(realLink, "HubCloud (Pixeldrain)$labelExtras")
+            }
+            label.contains("s3 server") -> video("S3 Server", directLink())
+            label.contains("mega server") -> video("Mega Server", directLink())
+            label.contains("pdl server") -> video("PDL Server", directLink())
+            label.contains("10gbps") || label.contains("10 gbps") || label.contains("10gb") -> {
+                val finalUrl = client.get(link, headers, CacheControl.FORCE_NETWORK, ensureSuccess = false)
+                    .use { it.request.url }
+                // The download can land on a dl.php wrapper page that carries the media url in its link parameter
+                val mediaUrl = if (finalUrl.encodedPath.endsWith("/dl.php")) {
+                    finalUrl.queryParameter("link")?.toHttpUrlOrNull()
                 } else {
-                    hostBase.trimEnd('/') + "/" + raw.trimStart('/')
+                    finalUrl.takeIf { it.host.endsWith("googleusercontent.com") }
                 }
+                mediaUrl?.let { video("10Gbps", it.toString()) }
             }
-
-            if (href.isBlank()) return@withContext emptyList()
-
-            val resp2 = client.newCall(GET(href, headers)).execute()
-            val doc2 = resp2.asJsoup()
-            resp2.close()
-
-            val size = doc2.selectFirst("i#size")?.text() ?: ""
-            val header = doc2.selectFirst("div.card-header")?.text() ?: ""
-            val quality = getIndexQuality(header)
-
-            val labelExtras = buildString {
-                if (quality.isNotEmpty()) append(" [$quality]")
-                if (size.isNotEmpty()) append(" [$size]")
-                if (suffix.isNotEmpty()) append(suffix)
-            }
-
-            doc2.select("a.btn, a[class*=btn]").forEach { element ->
-                val link = element.attr("href")
-                val text = element.ownText()
-                val label = text.lowercase()
-
-                when {
-                    label.contains("fsl server") || label.contains("fslv2") -> {
-                        val directLink = if (link.contains("r2.cloudflarestorage.com")) link else getRedirectUrl(link, href)
-                        list.add(Video(videoUrl = directLink, videoTitle = "HubCloud (FSL)$labelExtras", headers = headers))
-                    }
-
-                    label.contains("download file") -> {
-                        val directLink = getRedirectUrl(link, href)
-                        list.add(Video(videoUrl = directLink, videoTitle = "HubCloud (Download)$labelExtras", headers = headers))
-                    }
-
-                    label.contains("buzzserver") -> {
-                        try {
-                            val noRedirectClient = client.newBuilder()
-                                .followRedirects(false)
-                                .followSslRedirects(false)
-                                .build()
-                            val buzzReq = Request.Builder().url("$link/download").header("Referer", link).build()
-                            val buzzResp = noRedirectClient.newCall(buzzReq).execute()
-                            val dlink = buzzResp.header("hx-redirect") ?: buzzResp.header("HX-Redirect") ?: ""
-                            buzzResp.close()
-                            if (dlink.isNotBlank()) {
-                                list.add(Video(videoUrl = dlink, videoTitle = "HubCloud (BuzzServer)$labelExtras", headers = headers))
-                            }
-                        } catch (e: Exception) {
-                            // ignore
-                        }
-                    }
-
-                    label.contains("pixeldra") || label.contains("pixelserver") || label.contains("pixel server") || label.contains("pixeldrain") -> {
-                        val pxlMatch = Regex("""var\s+pxl\s*=\s*"([^"]+)"""").find(doc2.html())
-                        val realLink = pxlMatch?.groupValues?.get(1) ?: link
-                        val finalUrl = "https://pixeldrain.com/api/file/${getPixeldrainFileId(realLink)}?download"
-                        list.add(Video(videoUrl = finalUrl, videoTitle = "HubCloud (Pixeldrain)$labelExtras", headers = headers))
-                    }
-
-                    label.contains("s3 server") -> {
-                        val directLink = if (link.contains("r2.cloudflarestorage.com")) link else getRedirectUrl(link, href)
-                        list.add(Video(videoUrl = directLink, videoTitle = "HubCloud (S3 Server)$labelExtras", headers = headers))
-                    }
-
-                    label.contains("mega server") -> {
-                        val directLink = if (link.contains("r2.cloudflarestorage.com")) link else getRedirectUrl(link, href)
-                        list.add(Video(videoUrl = directLink, videoTitle = "HubCloud (Mega Server)$labelExtras", headers = headers))
-                    }
-
-                    label.contains("pdl server") -> {
-                        val directLink = if (link.contains("r2.cloudflarestorage.com")) link else getRedirectUrl(link, href)
-                        list.add(Video(videoUrl = directLink, videoTitle = "HubCloud (PDL Server)$labelExtras", headers = headers))
-                    }
-
-                    label.contains("10gbps") || label.contains("10 gbps") || label.contains("10gb") -> {
-                        try {
-                            val gpdlResp = client.newCall(GET(link, headers)).execute()
-                            val finalUrl = gpdlResp.request.url.toString()
-                            gpdlResp.close()
-
-                            if (finalUrl.contains("gamerxyt.com/dl.php?link=")) {
-                                val directLink = URLDecoder.decode(finalUrl.substringAfter("dl.php?link="), "UTF-8")
-                                if (directLink.isNotEmpty()) {
-                                    list.add(Video(videoUrl = directLink, videoTitle = "HubCloud (10Gbps)$labelExtras", headers = headers))
-                                }
-                            } else if (finalUrl.contains("video-downloads.googleusercontent.com")) {
-                                list.add(Video(videoUrl = finalUrl, videoTitle = "HubCloud (10Gbps)$labelExtras", headers = headers))
-                            }
-                        } catch (e: Exception) {
-                            // ignore
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            // ignore
+            else -> null
         }
-        list
     }
 
-    private suspend fun resolveHubDrive(hubDriveUrl: String, suffix: String): List<Video> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<Video>()
-        try {
-            val resp = client.newCall(GET(hubDriveUrl, headers)).execute()
-            val html = resp.body.string()
-            resp.close()
-
-            val doc = Jsoup.parse(html)
-            val href = doc.select(".btn.btn-primary.btn-user.btn-success1.m-1").attr("href")
-            if (href.isNotEmpty()) {
-                if (href.contains("hubcloud", ignoreCase = true)) {
-                    return@withContext resolveHubCloud(href, suffix)
-                } else {
-                    return@withContext resolveVideoUrl(href, suffix)
-                }
-            }
-        } catch (e: Exception) {
-            // ignore
+    private suspend fun resolveHubDrive(url: String, suffix: String, depth: Int): List<Video> {
+        val href = client.get(url).asJsoup()
+            .selectFirst(".btn.btn-primary.btn-user.btn-success1.m-1")
+            ?.absUrl("href")
+            ?.takeIf { it.isNotEmpty() }
+            ?: return emptyList()
+        return if (href.contains("hubcloud", ignoreCase = true)) {
+            resolveHubCloud(href, suffix)
+        } else {
+            resolveVideoUrl(href, suffix, depth + 1)
         }
-        list
     }
 
-    private suspend fun resolveHubCdn(url: String, suffix: String): List<Video> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<Video>()
-        try {
-            val response = client.newCall(GET(url, headers)).execute()
-            val html = response.body.string()
-            response.close()
+    private suspend fun resolveHubCdn(url: String, suffix: String): List<Video> {
+        val html = client.get(url).use { it.body.string() }
+        val script = Jsoup.parse(html).selectFirst("script:containsData(var reurl)")?.data().orEmpty()
+        val encoded = REURL_REGEX.find(script)?.groupValues?.get(1)?.substringAfter("?r=")?.takeIf { it.isNotEmpty() }
+            ?: HUBCDN_PARAM_REGEX.find(html)?.groupValues?.get(1)
+            ?: return emptyList()
 
-            val doc = Jsoup.parse(html)
-            val scriptText = doc.selectFirst("script:containsData(var reurl)")?.data() ?: ""
-            var encodedUrl = Regex("""reurl\s*=\s*"([^"]+)"""")
-                .find(scriptText)
-                ?.groupValues?.getOrNull(1)
-                ?.substringAfter("?r=")
-
-            if (encodedUrl.isNullOrEmpty()) {
-                encodedUrl = Regex("""r=([A-Za-z0-9+/=]+)""").find(html)?.groupValues?.getOrNull(1)
-            }
-
-            val decodedUrl = encodedUrl?.let {
-                val decodedBytes = android.util.Base64.decode(it, android.util.Base64.DEFAULT)
-                val decodedStr = String(decodedBytes)
-                if (decodedStr.contains("link=")) decodedStr.substringAfterLast("link=") else decodedStr
-            }
-
-            if (!decodedUrl.isNullOrEmpty()) {
-                list.add(Video(videoUrl = decodedUrl, videoTitle = "HubCDN$suffix", headers = headers))
-            }
-        } catch (e: Exception) {
-            // ignore
-        }
-        list
+        val decoded = decodeBase64(encoded)
+        val videoUrl = if (decoded.contains("link=")) decoded.substringAfterLast("link=") else decoded
+        if (videoUrl.isEmpty()) return emptyList()
+        return listOf(Video(videoUrl = videoUrl, videoTitle = "HubCDN$suffix", headers = headers))
     }
 
-    private suspend fun resolveHblinks(url: String, suffix: String): List<Video> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<Video>()
-        try {
-            val response = client.newCall(GET(url, headers)).execute()
-            val doc = response.asJsoup()
-            response.close()
+    private suspend fun resolveHblinks(url: String, suffix: String, depth: Int): List<Video> = client.get(url).asJsoup()
+        .select("h3 a, h5 a, div.entry-content p a")
+        .map { it.absUrl("href") }
+        .filter { it.isNotEmpty() }
+        .flatMap { tryOrNull { resolveVideoUrl(it, suffix, depth + 1) }.orEmpty() }
 
-            val elements = doc.select("h3 a, h5 a, div.entry-content p a")
-            elements.forEach { el ->
-                val href = el.attr("abs:href").ifBlank { el.attr("href") }.trim()
-                if (href.isNotEmpty()) {
-                    list.addAll(resolveVideoUrl(href, suffix))
-                }
-            }
-        } catch (e: Exception) {
-            // ignore
-        }
-        list
+    private suspend fun getRedirectUrl(url: String, referer: String): String {
+        val redirectHeaders = headers.newBuilder().set("Referer", referer).build()
+        return tryOrNull {
+            client.get(url, redirectHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false)
+                .use { it.request.url.toString() }
+        } ?: url
     }
 
-    private fun resolvePixelDrain(url: String, suffix: String): List<Video> {
-        val fileId = getPixeldrainFileId(url)
-        val finalUrl = "https://pixeldrain.com/api/file/$fileId?download"
-        return listOf(Video(videoUrl = finalUrl, videoTitle = "PixelDrain$suffix", headers = headers))
+    private fun pixeldrainVideo(url: String, title: String): Video? {
+        val httpUrl = url.toHttpUrlOrNull()
+        val fileId = if (httpUrl == null) {
+            url.trim().takeIf { it.isNotEmpty() && '/' !in it }
+        } else {
+            val segments = httpUrl.pathSegments.filter { it.isNotEmpty() }
+            val marker = segments.indexOfFirst { it == "u" || it == "file" }
+            if (marker >= 0) segments.getOrNull(marker + 1) else segments.lastOrNull()
+        } ?: return null
+        return Video(videoUrl = "https://pixeldrain.com/api/file/$fileId?download", videoTitle = title, headers = headers)
     }
 
-    private fun getPixeldrainFileId(url: String): String {
-        val cleanUrl = url.substringBefore("?")
-        val pathPart = when {
-            cleanUrl.contains("/api/file/") -> cleanUrl.substringAfter("/api/file/")
-            cleanUrl.contains("/u/") -> cleanUrl.substringAfter("/u/")
-            cleanUrl.contains("/file/") -> cleanUrl.substringAfter("/file/")
-            else -> cleanUrl.substringAfterLast("/")
-        }
-        return pathPart.substringBefore("/").trim()
-    }
-
-    private fun getIndexQuality(str: String): String = Regex("""(\d{3,4})[pP]""")
-        .find(str)
-        ?.groupValues
-        ?.getOrNull(1) ?: ""
-
-    private fun getBaseUrl(url: String): String = try {
-        val uri = java.net.URI(url)
-        "${uri.scheme}://${uri.host}"
-    } catch (e: Exception) {
-        ""
-    }
-
-    private fun getRedirectUrl(url: String, referer: String): String = try {
-        val redirectClient = client.newBuilder()
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-        val reqHeaders = headers.newBuilder()
-            .add("Referer", referer)
-            .build()
-        val resp = redirectClient.newCall(GET(url, reqHeaders)).execute()
-        val finalUrl = resp.request.url.toString()
-        resp.close()
-        finalUrl
-    } catch (e: Exception) {
-        url
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
+        return sortedByDescending { qualityOf(it.hosterName) == quality }
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
-        val preferredQuality = preferences.getString(PREF_PREFERRED_QUALITY, DEFAULT_PREFERRED_QUALITY) ?: DEFAULT_PREFERRED_QUALITY
-        val preferredServer = preferences.getString(PREF_PREFERRED_SERVER, DEFAULT_PREFERRED_SERVER) ?: DEFAULT_PREFERRED_SERVER
-
+        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
+        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
         return sortedWith(
-            compareByDescending<Video> { it.videoTitle.contains(preferredQuality, ignoreCase = true) }
-                .thenByDescending { it.videoTitle.contains(preferredServer, ignoreCase = true) },
+            compareByDescending<Video> { it.videoTitle.contains(quality, ignoreCase = true) }
+                .thenByDescending { it.videoTitle.contains(server, ignoreCase = true) },
         )
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        ListPreference(screen.context).apply {
-            key = PREF_PREFERRED_QUALITY
-            title = "Preferred Quality"
-            entries = arrayOf("4K", "1080p", "720p")
-            entryValues = arrayOf("4K", "1080p", "720p")
-            setDefaultValue(DEFAULT_PREFERRED_QUALITY)
-            summary = "%s"
-        }.also(screen::addPreference)
-
-        ListPreference(screen.context).apply {
-            key = PREF_PREFERRED_SERVER
-            title = "Preferred Server"
-            entries = arrayOf("FSL Server", "Download", "BuzzServer", "Pixeldrain", "S3 Server", "Mega Server", "PDL Server", "10Gbps")
-            entryValues = arrayOf("FSL Server", "Download", "BuzzServer", "Pixeldrain", "S3 Server", "Mega Server", "PDL Server", "10Gbps")
-            setDefaultValue(DEFAULT_PREFERRED_SERVER)
-            summary = "%s"
-        }.also(screen::addPreference)
-
+        screen.addListPreference(
+            key = PREF_QUALITY_KEY,
+            default = PREF_QUALITY_DEFAULT,
+            title = "Preferred quality",
+            summary = "%s",
+            entries = QUALITIES,
+            entryValues = QUALITIES,
+        )
+        screen.addListPreference(
+            key = PREF_SERVER_KEY,
+            default = PREF_SERVER_DEFAULT,
+            title = "Preferred server",
+            summary = "%s",
+            entries = SERVERS,
+            entryValues = SERVERS,
+        )
         screen.addSwitchPreference(
             key = PREF_SHOW_THUMBNAILS_KEY,
-            default = true,
+            default = PREF_SHOW_THUMBNAILS_DEFAULT,
             title = "Show episode thumbnails",
             summary = "Fetch and display images in the episode list from TMDB.",
         )
     }
 
+    private class EpisodeFile(
+        val element: Element,
+        val filename: String,
+        val season: String,
+        val number: Float,
+        val badge: String,
+    )
+
+    private fun Document.episodeFiles(): List<EpisodeFile> = select(".episode-download-item").mapNotNull { element ->
+        val filename = (element.selectFirst(".episode-file-title") ?: element.selectFirst(".file-title"))?.text().orEmpty()
+        if (filename.isEmpty() || filename.endsWith(".zip", ignoreCase = true)) return@mapNotNull null
+
+        val season = element.parents()
+            .let { parents -> parents.firstOrNull { it.hasClass("season-item") } ?: parents.firstOrNull { it.hasClass("episode-item") } }
+            ?.selectFirst(".episode-number")?.text()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "S1"
+        val badge = element.selectFirst(".badge-psa")?.text().orEmpty()
+        val number = badge.replace("Episode-", "", ignoreCase = true).trim().toFloatOrNull()
+            ?: SXXEXX_REGEX.find(filename)?.groupValues?.get(1)?.toFloatOrNull()
+            ?: EPISODE_WORD_REGEX.find(filename)?.groupValues?.get(1)?.toFloatOrNull()
+            ?: EPISODE_REGEX.find(filename)?.groupValues?.get(1)?.toFloatOrNull()
+            ?: return@mapNotNull null
+
+        EpisodeFile(element, filename, season, number, badge)
+    }
+
+    private fun Document.movieFiles(): List<Pair<String, Element>> = select(".download-item").mapNotNull { element ->
+        val filename = (element.selectFirst(".file-title") ?: element.selectFirst(".download-header"))?.text().orEmpty()
+        if (filename.endsWith(".zip", ignoreCase = true)) null else filename to element
+    }
+
+    private fun Element.downloadLinks(): List<String> = select("a[href]")
+        .filterNot { link ->
+            val href = link.attr("href")
+            href.startsWith("javascript") || href.startsWith("#")
+        }
+        .map { it.absUrl("href") }
+        .filter { it.isNotEmpty() }
+
+    private fun Element.sizeText(): String = selectFirst(".badge-size")?.text()
+        ?: select(".badge").firstOrNull {
+            val text = it.text()
+            text.contains("GB", ignoreCase = true) || text.contains("MB", ignoreCase = true)
+        }?.text()
+        ?: ""
+
+    private fun Element.imageUrl(): String? = absUrl("src").ifEmpty { absUrl("data-src") }.ifEmpty { null }
+
+    private fun Document.pageTitle(): String? = selectFirst(".page-title")?.text()?.takeIf { it.isNotEmpty() }
+        ?: title().replace(" - 4KHDHub", "").takeIf { it.isNotEmpty() }
+
+    private fun String.seasonNumber(): Int = NUMBER_REGEX.find(this)?.value?.toIntOrNull() ?: 1
+
+    private fun qualityOf(filename: String): String = when {
+        UHD_REGEX.containsMatchIn(filename) -> "4K"
+        filename.contains("1080p", ignoreCase = true) -> "1080p"
+        filename.contains("720p", ignoreCase = true) -> "720p"
+        else -> ""
+    }
+
+    private fun labelSuffix(filename: String, sizeText: String): String {
+        val quality = qualityOf(filename)
+        val format = when {
+            H265_REGEX.containsMatchIn(filename) -> "H.265"
+            filename.contains("AV1", ignoreCase = true) -> "AV1"
+            else -> "H.264"
+        }
+        return buildString {
+            if (quality.isNotEmpty()) append(" [$quality - $format]")
+            if (sizeText.isNotEmpty()) append(" ($sizeText)")
+        }
+    }
+
+    private fun decodeBase64(value: String): String = try {
+        String(Base64.decode(value, Base64.DEFAULT))
+    } catch (_: IllegalArgumentException) {
+        ""
+    }
+
+    private fun rot13(value: String): String = buildString(value.length) {
+        for (c in value) {
+            append(
+                when (c) {
+                    in 'A'..'Z' -> 'A' + (c - 'A' + 13) % 26
+                    in 'a'..'z' -> 'a' + (c - 'a' + 13) % 26
+                    else -> c
+                },
+            )
+        }
+    }
+
+    private inline fun <T> tryOrNull(block: () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
     companion object {
-        private const val PREF_PREFERRED_QUALITY = "pref_preferred_quality"
-        private const val DEFAULT_PREFERRED_QUALITY = "1080p"
-        private const val PREF_PREFERRED_SERVER = "pref_preferred_server"
-        private const val DEFAULT_PREFERRED_SERVER = "FSL Server"
+        private const val TMDB_API_URL = "https://api.themoviedb.org/3"
+        private const val TMDB_API_KEY = BuildConfig.TMDB_API
+        private const val TMDB_IMAGE_URL = "https://image.tmdb.org/t/p/original"
+
+        private const val MAX_RESOLVE_DEPTH = 5
+
+        private val REDIRECT_REGEX = Regex("""s\('o','([A-Za-z0-9+/=]+)'|ck\('_wp_http_\d+','([^']+)'""")
+        private val REURL_REGEX = Regex("""reurl\s*=\s*"([^"]+)"""")
+        private val HUBCDN_PARAM_REGEX = Regex("""r=([A-Za-z0-9+/=]+)""")
+        private val PIXELDRAIN_VAR_REGEX = Regex("""var\s+pxl\s*=\s*"([^"]+)"""")
+        private val QUALITY_REGEX = Regex("""(\d{3,4})[pP]""")
+        private val SXXEXX_REGEX = Regex("""(?i)\bS\d+[\s._-]*E(\d+)""")
+        private val EPISODE_WORD_REGEX = Regex("""(?i)\b(?:Episode|Ep)[\s._-]*(\d+)""")
+        private val EPISODE_REGEX = Regex("""(?i)[SE](\d+)""")
+        private val NUMBER_REGEX = Regex("""\d+""")
+        private val YEAR_REGEX = Regex("""\((\d{4})[^)]*\)""")
+        private val H265_REGEX = Regex("""(?i)HEVC|x265|H\.?265""")
+        private val SEASON_REGEX = Regex("""(?i)\b(?:season|series|s)\s*\d+\b""")
+        private val UHD_REGEX = Regex("""(?i)\b(?:2160p|4K)\b""")
+        private val WHITESPACE_REGEX = Regex("""\s+""")
+
+        private const val PREF_QUALITY_KEY = "pref_preferred_quality"
+        private const val PREF_QUALITY_DEFAULT = "1080p"
+        private val QUALITIES = listOf("4K", "1080p", "720p")
+
+        private const val PREF_SERVER_KEY = "pref_preferred_server"
+        private const val PREF_SERVER_DEFAULT = "FSL Server"
+        private val SERVERS = listOf("FSL Server", "Download", "BuzzServer", "Pixeldrain", "S3 Server", "Mega Server", "PDL Server", "10Gbps")
+
         private const val PREF_SHOW_THUMBNAILS_KEY = "pref_show_thumbnails"
+        private const val PREF_SHOW_THUMBNAILS_DEFAULT = true
     }
 }
