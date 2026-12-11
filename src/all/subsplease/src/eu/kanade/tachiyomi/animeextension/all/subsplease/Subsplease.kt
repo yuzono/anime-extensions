@@ -80,7 +80,9 @@ abstract class Subsplease :
     // Search
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        // One entry per release: keep each show once
         val animeList = client.get(apiUrl("search", "s" to query)).parseAs<JsonElement>().toReleases()
+            .distinctBy { it.page }
             .mapNotNull { it.toSAnime() }
         return AnimesPage(animeList, hasNextPage = false)
     }
