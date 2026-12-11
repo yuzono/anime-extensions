@@ -89,7 +89,7 @@ abstract class AnimeBlkom :
         val document = client.get(getAnimeUrl(anime), headers, CacheControl.FORCE_NETWORK)
             .use { it.asJsoup() }
         return SAnimeUpdate(
-            anime = if (fetchDetails) animeDetailsParse(document) else anime,
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
             episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
         )
     }
