@@ -266,9 +266,7 @@ abstract class Anime4Up :
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
 
-        return sortedWith(
-            compareBy { it.videoTitle.contains(quality) },
-        ).reversed()
+        return sortedByDescending { it.videoTitle.contains(quality) }
     }
 
     companion object {
