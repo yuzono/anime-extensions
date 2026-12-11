@@ -23,6 +23,7 @@ import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -74,7 +75,10 @@ abstract class EgyDead :
 
     private fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         if (query.isNotBlank()) {
-            return "$baseUrl/page/$page/?s=$query"
+            return "$baseUrl/page/$page/".toHttpUrl().newBuilder()
+                .addQueryParameter("s", query)
+                .build()
+                .toString()
         }
         (if (filters.isEmpty()) getFilterList() else filters).forEach { filter ->
             when (filter) {
