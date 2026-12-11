@@ -96,15 +96,14 @@ abstract class Xnxx :
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(baseUrl + episode.url).asJsoup()
-        val sourcesJson = document.select("script:containsData(html5player.setVideoUrl)").toString()
-        val lowQuality = sourcesJson.substringAfter("VideoUrlLow('").substringBefore("')")
-        val hlsQuality = sourcesJson.substringAfter("setVideoHLS('").substringBefore("')")
-        val highQuality = sourcesJson.substringAfter("VideoUrlHigh('").substringBefore("')")
-        return listOf(
-            Video(videoUrl = lowQuality, videoTitle = "Low", headers = headers),
-            Video(videoUrl = hlsQuality, videoTitle = "HLS", headers = headers),
-            Video(videoUrl = highQuality, videoTitle = "High", headers = headers),
-        ).toHosterList()
+        val script = document.selectFirst("script:containsData(html5player.setVideoUrl)")?.data()
+            ?: return emptyList()
+        val videos = VIDEO_SETTERS.mapNotNull { (title, setter) ->
+            val videoUrl = script.substringAfter("html5player.$setter('", "").substringBefore("')")
+            if (videoUrl.isEmpty()) return@mapNotNull null
+            Video(videoUrl = videoUrl, videoTitle = title, headers = headers)
+        }
+        return if (videos.isEmpty()) emptyList() else videos.toHosterList()
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
@@ -154,5 +153,11 @@ abstract class Xnxx :
     companion object {
         private const val POPULAR_SELECTOR = "div.thumb-block"
         private const val NEXT_PAGE_SELECTOR = "div.pagination a.next"
+
+        private val VIDEO_SETTERS = listOf(
+            "Low" to "setVideoUrlLow",
+            "HLS" to "setVideoHLS",
+            "High" to "setVideoUrlHigh",
+        )
     }
 }
