@@ -130,7 +130,7 @@ abstract class AnimeBase :
         else -> SAnime.UNKNOWN
     }
 
-    private fun Element.getInfo(selector: String) = selectFirst("strong:contains($selector) + p")?.text()?.trim()
+    private fun Element.getInfo(selector: String) = selectFirst("strong:contains($selector) + p")?.text()
 
     // ============================== Episodes ==============================
     private fun episodeListParse(document: Document) = document.select("div.tab-content > div > div.panel")
@@ -236,7 +236,7 @@ abstract class AnimeBase :
             compareBy(
                 { it.videoTitle.contains(lang) },
                 { it.videoTitle.contains(quality) },
-                { Regex("""(\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+                { RESOLUTION_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
             ),
         ).reversed()
     }
@@ -265,6 +265,7 @@ abstract class AnimeBase :
     // ============================= Utilities ==============================
     companion object {
         private const val POPULAR_SELECTOR = "div.table-responsive > a"
+        private val RESOLUTION_REGEX = Regex("""(\d+)p""")
 
         private const val PREF_LANG_KEY = "preferred_sub"
         private const val PREF_LANG_TITLE = "Standardmäßig Sub oder Dub?"
