@@ -578,10 +578,10 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
     }
 
     private fun webPageUrl(type: String, slug: String): String {
-        val section = when (normalizeListingType(type)) {
+        val section = when (val normalized = normalizeListingType(type)) {
             "movies" -> "peliculas"
             "tvshows" -> "series"
-            else -> type
+            else -> normalized
         }
         return "$baseUrl/$section/$slug/"
     }

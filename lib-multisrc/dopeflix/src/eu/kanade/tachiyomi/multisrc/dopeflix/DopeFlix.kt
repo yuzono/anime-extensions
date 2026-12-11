@@ -201,7 +201,7 @@ abstract class DopeFlix(
     )
 
     protected open suspend fun fetchAnimeDetails(anime: SAnime): SAnime {
-        val document = client.get(getAnimeUrl(anime)).useAsJsoup()
+        val document = client.get(getAnimeUrl(anime), CacheControl.FORCE_NETWORK).useAsJsoup()
         return animeDetailsParse(document).apply {
             url = anime.url
             title = anime.title
@@ -289,7 +289,7 @@ abstract class DopeFlix(
             )
         }
 
-        return client.get("$baseUrl/ajax/season/list/$id", apiHeaders(baseUrl + anime.url)).useAsJsoup()
+        return client.get("$baseUrl/ajax/season/list/$id", apiHeaders(baseUrl + anime.url), CacheControl.FORCE_NETWORK).useAsJsoup()
             .select(".ss-item")
             .parallelFlatMap(::episodesFromElement)
             .reversed()
@@ -298,7 +298,7 @@ abstract class DopeFlix(
     protected open suspend fun episodesFromElement(element: Element): List<SEpisode> = runCatching {
         val season = element.elementSiblingIndex() + 1
         val seasonId = element.attr("data-id")
-        client.get("$baseUrl/ajax/season/episodes/$seasonId", apiHeaders()).useAsJsoup()
+        client.get("$baseUrl/ajax/season/episodes/$seasonId", apiHeaders(), CacheControl.FORCE_NETWORK).useAsJsoup()
             .select(episodeListSelector())
             .map { it.attr("data-season", "%02d".format(season)).let(::episodeFromElement) }
     }.getOrElse {
@@ -335,7 +335,7 @@ abstract class DopeFlix(
         val hosterSelection = preferences.hostToggle
         val episodeUrl = "$baseUrl${episode.url}"
 
-        return client.get(episodeUrl, apiHeaders(episodeUrl)).useAsJsoup()
+        return client.get(episodeUrl, apiHeaders(episodeUrl), CacheControl.FORCE_NETWORK).useAsJsoup()
             .select(hosterListSelector())
             .mapNotNull { elm ->
                 val id = elm.attr("data-linkid")
@@ -353,7 +353,7 @@ abstract class DopeFlix(
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val link = client.get(hoster.hosterUrl, apiHeaders(hoster.internalData), ensureSuccess = false)
+        val link = client.get(hoster.hosterUrl, apiHeaders(hoster.internalData), CacheControl.FORCE_NETWORK, ensureSuccess = false)
             .parseAs<SourcesResponse>().link
             ?: return emptyList()
 
