@@ -3,7 +3,6 @@ package eu.kanade.tachiyomi.animeextension.en.animegg
 import android.annotation.SuppressLint
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
-import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -70,18 +69,11 @@ abstract class AnimeGG :
     }
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
+        if (query.isBlank()) return getPopularAnime(page)
 
-        if (query.isBlank() && genreFilter.state == 0) return getPopularAnime(page)
-
-        val url = if (query.isNotBlank()) {
-            "$baseUrl/search/".toHttpUrl().newBuilder()
-                .addQueryParameter("q", query)
-                .build()
-        } else {
-            "$baseUrl/${genreFilter.toUriPart()}/page/$page".toHttpUrl()
-        }
+        val url = "$baseUrl/search/".toHttpUrl().newBuilder()
+            .addQueryParameter("q", query)
+            .build()
         val document = client.get(url).useAsJsoup()
         val animeList = document.select(".mse").mapNotNull { element ->
             SAnime.create().apply {
@@ -201,21 +193,6 @@ abstract class AnimeGG :
         ).reversed()
     }
 
-    override fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        AnimeFilter.Header("La busqueda por texto ignora el filtro"),
-        GenreFilter(),
-    )
-
-    private class GenreFilter :
-        UriPartFilter(
-            "Genre",
-            arrayOf(
-                Pair("<Seleccionar>", ""),
-                Pair("Películas", "peliculas"),
-                Pair("Series", "series"),
-            ),
-        )
-
     private fun Element?.getEpNumber(): Float? {
         val input = this?.text() ?: return null
         val regex = Regex("""(\d+(\.\d+)?)(?:-\d+(\.\d+)?)?$""")
@@ -228,10 +205,6 @@ abstract class AnimeGG :
         String.format(Locale.US, "%.0f", this)
     } else {
         String.format(Locale.US, "%.1f", this)
-    }
-
-    private open class UriPartFilter(displayName: String, val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
-        fun toUriPart() = vals[state].second
     }
 
     @Serializable
