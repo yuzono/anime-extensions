@@ -339,7 +339,7 @@ abstract class MyReadingManga :
     /*
      * ========== Videos ==========
      */
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.get(baseUrl + episode.url).use(::videoListParse).toHosterList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.get(baseUrl + episode.url, ensureSuccess = false).use(::videoListParse).toHosterList()
 
     private fun videoListParse(response: Response): List<Video> {
         if (!response.isSuccessful) {
