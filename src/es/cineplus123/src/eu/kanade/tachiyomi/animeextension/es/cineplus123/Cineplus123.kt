@@ -76,21 +76,17 @@ abstract class Cineplus123 : DooPlay() {
             }
 
             else -> buildString {
-                append(
-                    when {
-                        query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
-                        else -> "/"
-                    },
-                )
-
-                append(
-                    when (params.type) {
-                        "serie" -> "serie-de-tv"
-                        "pelicula" -> "peliculas"
-                        else -> "tendencias"
-                    },
-
-                )
+                if (query.isNotBlank()) {
+                    append("/?s=${URLEncoder.encode(query, "UTF-8")}")
+                } else {
+                    append(
+                        when (params.type) {
+                            "serie" -> "/serie-de-tv"
+                            "pelicula" -> "/peliculas"
+                            else -> "/tendencias"
+                        },
+                    )
+                }
 
                 if (params.isInverted) append("&orden=asc")
             }
