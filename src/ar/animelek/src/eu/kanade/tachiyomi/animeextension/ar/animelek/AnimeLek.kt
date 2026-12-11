@@ -45,7 +45,7 @@ abstract class AnimeLek :
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val document = client.get(baseUrl).useAsJsoup()
-        val animes = document.select(POPULAR_SELECTOR).map(::animeFromElement)
+        val animes = document.select(POPULAR_SELECTOR).map(::animeFromElement).distinctBy { it.url }
         return AnimesPage(animes, false)
     }
 
@@ -57,7 +57,7 @@ abstract class AnimeLek :
     }
 
     private fun Document.toAnimesPage(selector: String): AnimesPage {
-        val animes = select(selector).map(::animeFromElement)
+        val animes = select(selector).map(::animeFromElement).distinctBy { it.url }
         return AnimesPage(animes, selectFirst(NEXT_PAGE_SELECTOR) != null)
     }
 
@@ -213,7 +213,7 @@ abstract class AnimeLek :
 
         private val EPISODE_NUMBER_REGEX = Regex("""\d+(?:\.\d+)?""")
 
-        private val VIDBOM_SERVERS =listOf("vidbam", "vadbam", "vidbom", "vidbm")
+        private val VIDBOM_SERVERS = listOf("vidbam", "vadbam", "vidbom", "vidbm")
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_TITLE = "Preferred quality"
