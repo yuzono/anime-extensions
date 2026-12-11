@@ -17,6 +17,7 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
+import okhttp3.CacheControl
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -136,7 +137,7 @@ abstract class DataLifeEngine :
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
 
-        val document = client.get("$baseUrl${anime.url}").use { it.asJsoup() }
+        val document = client.get("$baseUrl${anime.url}", CacheControl.FORCE_NETWORK).use { it.asJsoup() }
         return SAnimeUpdate(
             anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
             episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
