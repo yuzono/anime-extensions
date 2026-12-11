@@ -44,7 +44,7 @@ abstract class ArabSeed :
 
     override val supportsLatest = false
 
-    override fun headersBuilder() = super.headersBuilder().add("Referer", baseUrl)
+    override fun headersBuilder() = super.headersBuilder().add("Referer", "$baseUrl/")
 
     private val preferences by getPreferencesLazy()
 
