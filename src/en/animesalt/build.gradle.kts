@@ -6,23 +6,21 @@ plugins {
 
 yuzono {
     name = "Animesalt"
-    className = "Animesalt"
-    versionCode = 17
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
+        name = "AnimeSalt"
         lang = "en"
-        baseUrl = "https://animesalt.me"
+        baseUrl {
+            custom("https://animesalt.me")
+        }
     }
 }
 
 dependencies {
-    implementation(project(":lib:unpacker"))
-    implementation(project(":lib:doodextractor"))
-    implementation(project(":lib:filemoonextractor"))
-    implementation(project(":lib:streamtapeextractor"))
-    implementation(project(":lib:universalextractor"))
     implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:universalextractor"))
     implementation(project(":lib:vidmolyextractor"))
 }
