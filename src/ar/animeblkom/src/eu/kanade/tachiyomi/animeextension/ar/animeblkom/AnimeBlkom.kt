@@ -155,7 +155,7 @@ abstract class AnimeBlkom :
             ServerType.BLKOM -> client.get(url, headers)
                 .use { it.asJsoup() }
                 .select("source")
-                .map(::videoFromElement)
+                .mapNotNull(::videoFromElement)
 
             ServerType.OKRU -> okruExtractor.videosFromUrl(url)
 
@@ -176,8 +176,8 @@ abstract class AnimeBlkom :
         else -> null
     }
 
-    private fun videoFromElement(element: Element): Video {
-        val videoUrl = element.attr("src")
+    private fun videoFromElement(element: Element): Video? {
+        val videoUrl = element.absUrl("src").takeIf { it.isNotEmpty() } ?: return null
         return Video(videoUrl = videoUrl, videoTitle = "Blkom - " + element.attr("label"), headers = headers)
     }
 
