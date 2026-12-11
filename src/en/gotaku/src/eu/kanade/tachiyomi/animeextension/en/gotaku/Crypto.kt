@@ -123,15 +123,30 @@ object Crypto {
     }
 
     private fun decompressGzip(bytes: ByteArray): ByteArray? = try {
-        GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
+        GZIPInputStream(ByteArrayInputStream(bytes)).use { readBounded(it) }
     } catch (_: Exception) {
         null
     }
 
     private fun decompressZlib(bytes: ByteArray): ByteArray? = try {
-        InflaterInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
+        InflaterInputStream(ByteArrayInputStream(bytes)).use { readBounded(it) }
     } catch (_: Exception) {
         null
+    }
+
+    /** Reads the stream fully, or returns null once [MAX_INFLATED_BYTES] is exceeded. */
+    private fun readBounded(input: java.io.InputStream): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n == -1) break
+            total += n
+            if (total > MAX_INFLATED_BYTES) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun tryDecompress(bytes: ByteArray): ByteArray {
