@@ -145,6 +145,8 @@ abstract class FASELHD :
         while (true) {
             val elements = current.select(EPISODE_SELECTOR)
             if (elements.isEmpty()) {
+                // A movie has no episode list, only its short link. A later season with no episodes yet adds nothing
+                if (current !== document) break
                 current.select("div.shortLink").mapTo(episodes) { element ->
                     SEpisode.create().apply {
                         setUrlWithoutDomain(element.select("span#liskSh").text())
