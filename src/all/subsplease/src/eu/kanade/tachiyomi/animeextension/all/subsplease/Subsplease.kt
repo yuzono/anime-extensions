@@ -175,8 +175,7 @@ abstract class Subsplease :
 
     override fun videoListParse(response: Response): List<Video> {
         val responseString = response.body.string()
-        val num = response.request.url.toString()
-            .substringAfter("num=")
+        val num = response.request.url.queryParameter("num").orEmpty()
         return videosFromElement(responseString, num)
     }
 
