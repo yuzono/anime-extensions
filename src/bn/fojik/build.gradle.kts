@@ -6,13 +6,12 @@ plugins {
 
 yuzono {
     name = "Fojik"
-    className = "Fojik"
-    versionCode = 14
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "bn"
-        baseUrl = "https://fojik.com"
+        baseUrl = "https://fojik.site"
     }
 }
