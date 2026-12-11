@@ -152,7 +152,7 @@ object Crypto {
         return false
     }
 
-    private fun isRealSubtitleText(text: String): Boolean {
+    fun isRealSubtitleText(text: String): Boolean {
         if (text.length < 6) return false
         val trimmed = text.trim()
         if (trimmed.startsWith("WEBVTT", ignoreCase = true) ||
@@ -165,18 +165,19 @@ object Crypto {
         return !hasBinaryControlChars(sample) && (sample.contains(" --> ") || (sample.contains(":") && sample.contains(",")))
     }
 
+    private val SRT_TIME = Regex("""(\d{2}):(\d{2}):(\d{2})[,.](\d{3})""")
+
+    private fun srtTimestampsToVtt(text: String): String = SRT_TIME.replace(text) { m -> m.value.replace(',', '.') }
+
     private fun formatSubtitleText(rawText: String): String {
         val trimmed = rawText.trim()
-        if (trimmed.startsWith("WEBVTT", ignoreCase = true) ||
-            trimmed.startsWith("[Script Info]", ignoreCase = true) ||
+        if (trimmed.startsWith("WEBVTT", ignoreCase = true)) return trimmed
+        if (trimmed.startsWith("[Script Info]", ignoreCase = true) ||
             trimmed.startsWith("{\\rtf", ignoreCase = true)
         ) {
             return trimmed
         }
-        if (trimmed.contains("-->")) {
-            return "WEBVTT\n\n$trimmed"
-        }
-        return trimmed
+        return "WEBVTT\n\n" + srtTimestampsToVtt(trimmed)
     }
 
     fun decryptCaption(bodyString: String, nonce: ByteArray): String? {
@@ -225,8 +226,7 @@ object Crypto {
         if (rawText != null && isRealSubtitleText(rawText)) {
             return formatSubtitleText(rawText)
         }
-
-        return rawText?.takeIf { it.isNotBlank() }?.let { formatSubtitleText(it) }
+        return null
     }
 
     private fun decryptCaptionWithSegmentObf(

@@ -651,8 +651,9 @@ abstract class Gotaku :
 
     private fun resolveCaptionsBase(raw: String?, pageUrl: String): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return pageUrl.toHttpUrlOrNull()?.resolve(trimmed)?.toString()
+        val resolved = pageUrl.toHttpUrlOrNull()?.resolve(trimmed)?.toString()
             ?: trimmed.takeIf { it.startsWith("https://") }
+        return resolved?.takeIf { it.startsWith("https://") }
     }
 
     private fun extractManifestAttrs(html: String, pageUrl: String): ManifestAttrs? {
@@ -722,28 +723,43 @@ abstract class Gotaku :
         val segmentBytes = manifest.obf?.segmentBytes ?: 0 // 0 => passthrough
 
         val manifestUrl = streamUrl.toHttpUrlOrNull() ?: return emptyList()
-        gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes)
+        val cdnHosts = manifest.hosts + manifest.fallbacks
+        gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes, cdnHosts = cdnHosts)
         val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
 
         val embedId = EMBED_ID_REGEX.find(html)?.groupValues?.get(1)
         val capBase = attrs.captionsBase
-            ?: embedUrl.takeIf { it.contains("/embed/") }?.substringBefore("?")?.removeSuffix("/")?.let { "$it/captions" }
+            ?: embedUrl.toHttpUrlOrNull()
+                ?.takeIf { it.encodedPath.contains("/embed/") }
+                ?.newBuilder()
+                ?.query(null)
+                ?.fragment(null)
+                ?.addPathSegment("captions")
+                ?.build()?.toString()
             ?: embedId?.let { id ->
                 embedUrl.toHttpUrlOrNull()?.let { u -> "${u.scheme}://${u.host}/embed/$id/captions" }
             }
-        val cdnHosts = manifest.hosts + manifest.fallbacks
-        val captionUrls = mutableListOf<String>()
         val subtitleTracks = manifest.subtitles.orEmpty().mapNotNull { s ->
             val langCode = s.lang ?: s.language
             val genUrl = generatedCaptionUrl(capBase, handshake, langCode)
             val rawSubUrl = s.src ?: s.url ?: s.file ?: genUrl
             rawSubUrl?.takeIf { it.isNotBlank() }?.let { url ->
                 val resolvedUrl = embedUrl.toHttpUrlOrNull()?.resolve(url)?.toString() ?: url
-                captionUrls += resolvedUrl
                 if (s.src != null) {
-                    gotakuStream.registerCaptions(listOf(resolvedUrl), keySeed = keySeed, segmentBytes = segmentBytes, cdnHosts = cdnHosts, referer = embedUrl)
+                    gotakuStream.registerCaptions(
+                        listOf(resolvedUrl),
+                        keySeed = keySeed,
+                        segmentBytes = segmentBytes,
+                        cdnHosts = cdnHosts,
+                        referer = embedUrl,
+                    )
                 } else {
-                    gotakuStream.registerCaptions(listOf(resolvedUrl), nonce = handshake.nonce, referer = embedUrl)
+                    gotakuStream.registerCaptions(
+                        listOf(resolvedUrl),
+                        nonce = handshake.nonce,
+                        cdnHosts = cdnHosts,
+                        referer = embedUrl,
+                    )
                 }
                 Track(resolvedUrl, s.label ?: s.name ?: s.language ?: s.lang ?: "Unknown")
             }
@@ -861,29 +877,43 @@ abstract class Gotaku :
         // 7. Register the download manifest: its requests need the CDN root as Referer/Origin
         val downloadReferer = dlBase.toHttpUrl().let { "${it.scheme}://${it.host}/" }
         val manifestUrl = streamUrl.toHttpUrlOrNull() ?: return emptyList()
-        gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes, referer = downloadReferer)
+        val cdnHosts = manifest.hosts + manifest.fallbacks
+        gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes, cdnHosts = cdnHosts, referer = downloadReferer)
         val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
 
         val downloadId = EMBED_ID_REGEX.find(downloadHtml)?.groupValues?.get(1)
         val capBase = attrs.captionsBase
-            ?: finalDownloadUrl.takeIf { it.contains("/embed/") || it.contains("/download/") }
-                ?.substringBefore("?")?.removeSuffix("/")?.let { "$it/captions" }
+            ?: finalDownloadUrl.toHttpUrlOrNull()
+                ?.takeIf { it.encodedPath.contains("/download/") || it.encodedPath.contains("/embed/") }
+                ?.newBuilder()
+                ?.query(null)
+                ?.fragment(null)
+                ?.addPathSegment("captions")
+                ?.build()?.toString()
             ?: downloadId?.let { id ->
                 finalDownloadUrl.toHttpUrlOrNull()?.let { u -> "${u.scheme}://${u.host}/embed/$id/captions" }
             }
-        val cdnHosts = manifest.hosts + manifest.fallbacks
-        val captionUrls = mutableListOf<String>()
         val subtitleTracks = manifest.subtitles.orEmpty().mapNotNull { s ->
             val langCode = s.lang ?: s.language
             val genUrl = generatedCaptionUrl(capBase, handshake, langCode)
             val rawSubUrl = s.src ?: s.url ?: s.file ?: genUrl
             rawSubUrl?.takeIf { it.isNotBlank() }?.let { url ->
                 val resolvedUrl = finalDownloadUrl.toHttpUrlOrNull()?.resolve(url)?.toString() ?: url
-                captionUrls += resolvedUrl
                 if (s.src != null) {
-                    gotakuStream.registerCaptions(listOf(resolvedUrl), keySeed = keySeed, segmentBytes = segmentBytes, cdnHosts = cdnHosts, referer = downloadReferer)
+                    gotakuStream.registerCaptions(
+                        listOf(resolvedUrl),
+                        keySeed = keySeed,
+                        segmentBytes = segmentBytes,
+                        cdnHosts = cdnHosts,
+                        referer = downloadReferer,
+                    )
                 } else {
-                    gotakuStream.registerCaptions(listOf(resolvedUrl), nonce = handshake.nonce, referer = downloadReferer)
+                    gotakuStream.registerCaptions(
+                        listOf(resolvedUrl),
+                        nonce = handshake.nonce,
+                        cdnHosts = cdnHosts,
+                        referer = downloadReferer,
+                    )
                 }
                 Track(resolvedUrl, s.label ?: s.name ?: s.language ?: s.lang ?: "Unknown")
             }

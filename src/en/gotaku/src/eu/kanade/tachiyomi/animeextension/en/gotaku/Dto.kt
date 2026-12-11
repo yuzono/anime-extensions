@@ -185,10 +185,10 @@ class EpisodeDto(
 @Serializable
 class ManifestDto(
     val source: String? = null, // m3u8 URL on the CDN
-    @SerialName("keySeed") val keySeed: String? = null,
+    val keySeed: String? = null,
     val token: String? = null,
-    @SerialName("viewerKey") val viewerKey: String? = null,
-    @SerialName("expiresAt") val expiresAt: Long? = null,
+    val viewerKey: String? = null,
+    val expiresAt: Long? = null,
     val hosts: List<String> = emptyList(),
     val fallbacks: List<String> = emptyList(),
     val obf: ObfDto? = null,

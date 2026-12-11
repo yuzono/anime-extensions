@@ -270,18 +270,29 @@ class GotakuStreamInterceptor(
         }.toList()
 
         var lastResponse: Response? = null
+        fun dropSaved() {
+            lastResponse?.close()
+            lastResponse = null
+        }
         for ((index, host) in hostsToTry.withIndex()) {
             val targetUrl = originalUrl.newBuilder().host(host).build()
-            val upstream = request.newBuilder().url(targetUrl).headers(headers).build()
+            val upstream = request.newBuilder()
+                .url(targetUrl)
+                .headers(upstreamHeaders(request, headers))
+                .build()
             try {
                 val response = proxyClient.newCall(upstream).execute()
                 if (response.isSuccessful || index == hostsToTry.size - 1) {
+                    dropSaved()
                     return response
                 }
-                lastResponse?.close()
+                dropSaved()
                 lastResponse = response
             } catch (e: Exception) {
-                if (index == hostsToTry.size - 1) throw e
+                if (index == hostsToTry.size - 1) {
+                    dropSaved()
+                    throw e
+                }
             }
         }
         return lastResponse ?: proxyClient.newCall(request.newBuilder().headers(headers).build()).execute()
@@ -365,8 +376,11 @@ class GotakuStreamInterceptor(
     private var counterFullPath: Boolean? = null
 
     // ====================== Passthrough & Subtitles =======================
-    private fun passthrough(request: Request, headers: Headers): Response = proxyClient.newCall(request.newBuilder().headers(headers).build()).execute()
+    private fun upstreamHeaders(request: Request, headers: Headers): Headers = headers.newBuilder()
+        .apply { request.header("Range")?.let { set("Range", it) } }
+        .build()
 
+    private fun passthrough(request: Request, headers: Headers): Response = proxyClient.newCall(request.newBuilder().headers(upstreamHeaders(request, headers)).build()).execute()
     private fun fetchCaption(request: Request, headers: Headers, state: CaptionState?): Response {
         val reqHeaders = headers.newBuilder()
             .set("Accept", "*/*")
@@ -408,7 +422,10 @@ class GotakuStreamInterceptor(
             }
         }
 
-        val plaintext = decrypted ?: runCatching { String(bodyBytes, Charsets.UTF_8) }.getOrDefault("")
+        val plaintext = decrypted
+            ?: String(bodyBytes, Charsets.UTF_8)
+                .takeIf { Crypto.isRealSubtitleText(it) }
+                .orEmpty()
 
         val bytes = plaintext.toByteArray(Charsets.UTF_8)
         val contentType = when {
