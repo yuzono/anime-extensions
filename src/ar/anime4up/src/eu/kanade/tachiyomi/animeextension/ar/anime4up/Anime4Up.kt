@@ -31,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -69,16 +70,21 @@ abstract class Anime4Up :
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val url = if (query.isNotBlank()) {
-            "$baseUrl/?search_param=animes&s=$query"
+            baseUrl.toHttpUrl().newBuilder()
+                .addQueryParameter("search_param", "animes")
+                .addQueryParameter("s", query)
+                .build()
         } else {
-            with(Anime4UpFilters.getSearchParameters(filters)) {
+            val path = with(Anime4UpFilters.getSearchParameters(filters)) {
                 when {
-                    genre.isNotBlank() -> "$baseUrl/anime-genre/$genre"
-                    type.isNotBlank() -> "$baseUrl/anime-type/$type"
-                    status.isNotBlank() -> "$baseUrl/anime-status/$status"
+                    genre.isNotBlank() -> "anime-genre/${genre.removeSuffix("/")}"
+                    type.isNotBlank() -> "anime-type/$type"
                     else -> throw Exception("اختر فلتر")
                 }
             }
+            "$baseUrl/$path/".toHttpUrl().newBuilder()
+                .apply { if (page > 1) addQueryParameter("page", page.toString()) }
+                .build()
         }
         return client.get(url).useAsJsoup().toAnimesPage()
     }
