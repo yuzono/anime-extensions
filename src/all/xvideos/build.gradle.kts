@@ -8,7 +8,7 @@ yuzono {
     name = "Xvideos"
     versionCode = 4
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "all"
