@@ -235,6 +235,9 @@ abstract class Torbox :
         )
     }
 
+    // baseUrl is the api host
+    override val homePageUrl = "https://torbox.app"
+
     // There is no web page for an item
     override fun getAnimeUrl(anime: SAnime): String = throw UnsupportedOperationException()
 
