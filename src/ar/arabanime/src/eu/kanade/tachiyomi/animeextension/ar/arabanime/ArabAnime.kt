@@ -177,14 +177,19 @@ abstract class ArabAnime :
             ?.decodeBase64()
             ?: return emptyList()
 
-        val serversJson = watchData.parseAs<Episode>()
-        val selectServer = serversJson.ep_info[0].stream_servers[0].decodeBase64()
+        val selectServer = watchData.parseAs<Episode>().ep_info.firstOrNull()
+            ?.stream_servers?.firstOrNull()
+            ?.decodeBase64()
+            ?: return emptyList()
 
         return client.get(selectServer).useAsJsoup()
             .select("option")
-            .map { it.text() to it.attr("data-src").decodeBase64() } // server : url
-            .filter { it.second.contains("$baseUrl/embed") } // filter urls
-            .map { (name, url) -> Hoster(hosterUrl = url, hosterName = name) }
+            .mapNotNull { option ->
+                val url = runCatching { option.attr("data-src").decodeBase64() }.getOrNull()
+                    ?.takeIf { it.contains("$baseUrl/embed") }
+                    ?: return@mapNotNull null
+                Hoster(hosterUrl = url, hosterName = option.text())
+            }
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = client.get(hoster.hosterUrl)
