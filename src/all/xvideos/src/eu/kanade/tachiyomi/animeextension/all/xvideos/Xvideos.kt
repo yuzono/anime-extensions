@@ -56,7 +56,7 @@ abstract class Xvideos :
         setUrlWithoutDomain(
             "$baseUrl${element.select("div.thumb-inside div.thumb a").attr("href")}",
         )
-        title = element.select("div.thumb-under p.title").text()
+        title = element.selectFirst("div.thumb-under p.title a")!!.ownText()
         thumbnail_url = element.select("div.thumb-inside div.thumb a img").attr("data-src")
     }
 
@@ -85,7 +85,7 @@ abstract class Xvideos :
         return SAnime.create().apply {
             url = anime.url
             thumbnail_url = anime.thumbnail_url
-            title = document.select("h2.page-title").text()
+            title = document.selectFirst("h2.page-title")!!.ownText()
             description = ""
             genre = document.select("div.video-metadata ul li a span").joinToString { it.text() }
             status = SAnime.COMPLETED
