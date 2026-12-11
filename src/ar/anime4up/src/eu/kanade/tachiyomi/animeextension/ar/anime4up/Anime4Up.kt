@@ -281,7 +281,7 @@ abstract class Anime4Up :
         private val EPISODE_ID_REGEX = Regex("""episodeId\s*=\s*(\d+)""")
         private val SUPPORTED_HOSTS = listOf("drive.google", "vidyard", "ok.ru", "mp4upload", "uqload", "voe", "shared")
         private val VIDBOM_REGEX = Regex("(?:v[aie]d[bp][aoe]?m|myvii?d|segavid|v[aei]{1,2}dshar[er]?)\\.(?:com|net|org|xyz)(?::\\d+)?/(?:embed[/-])?([A-Za-z0-9]+)")
-        private val DOOD_REGEX = Regex("(do*d(?:stream)?\\.(?:com?|watch|to|s[ho]|cx|la|w[sf]|pm|re|yt|stream))/[de]/([0-9a-zA-Z]+)")
+        private val DOOD_REGEX = Regex("((?:do*d(?:stream)?|playmogo)\\.(?:com?|watch|to|s[ho]|cx|la|w[sf]|pm|re|yt|stream))/[de]/([0-9a-zA-Z]+)")
         private val STREAMWISH_REGEX = Regex("((?:streamwish|anime7u|animezd|ajmidyad|khadhnayad|yadmalik|hayaatieadhab)\\.(?:com|to|sbs))/(?:e/|v/|f/)?([0-9a-zA-Z]+)")
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
