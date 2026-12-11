@@ -161,7 +161,7 @@ abstract class AnimeGG :
         val embedPlayer = client.get(link).useAsJsoup()
         val scriptData = embedPlayer.selectFirst("script:containsData(var videoSources =)")?.data() ?: return emptyList()
         val host = link.toHttpUrlOrNull()?.host ?: ""
-        val videoHeaders = headers.newBuilder().add("referer", "https://$host").build()
+        val videoHeaders = headers.newBuilder().add("referer", "https://$host/").build()
         val jsonString = fixJsonString(scriptData.substringAfter("var videoSources = ").substringBefore(";"))
         return jsonString.parseAs<Array<GgVideo>>().map { video ->
             val videoUrl = if (video.file.startsWith("http")) video.file else "https://$host${video.file}"
