@@ -6,8 +6,7 @@ plugins {
 
 yuzono {
     name = "Dramanice"
-    className = "Dramanice"
-    versionCode = 5
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -18,7 +17,6 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:unpacker"))
     implementation(project(":lib:cryptoaes"))
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:filemoonextractor"))
