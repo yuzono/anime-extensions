@@ -420,7 +420,7 @@ abstract class GoogleDriveIndex :
 
     // ============================= Utilities ==============================
     private fun HttpUrl.hostAndCred(): String = if (this.password.isNotBlank() && this.username.isNotBlank()) {
-        "${this.username}:${this.password}@${this.host}"
+        "${this.encodedUsername}:${this.encodedPassword}@${this.host}"
     } else {
         this.host
     }
