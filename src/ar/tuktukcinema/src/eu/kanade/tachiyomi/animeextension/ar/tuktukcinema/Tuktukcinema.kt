@@ -69,7 +69,11 @@ abstract class Tuktukcinema :
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.get(searchAnimeUrl(page, query, filters)).useAsJsoup().toAnimesPage()
 
     private fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String = if (query.isNotBlank()) {
-        "$baseUrl/?s=$query&page=$page"
+        baseUrl.toHttpUrl().newBuilder()
+            .addQueryParameter("s", query)
+            .addQueryParameter("page", page.toString())
+            .build()
+            .toString()
     } else {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val sectionFilter = filterList.firstInstance<SectionFilter>()
