@@ -111,7 +111,7 @@ abstract class DebridIndex :
                 } else {
                     video.title.trim()
                         .replace("[", "(")
-                        .replace(Regex("]"), ")")
+                        .replace("]", ")")
                         .replace("/", "\uD83D\uDCC2 ")
                 }
                 url = video.streams.firstOrNull()?.url.orEmpty()
