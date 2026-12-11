@@ -16,7 +16,10 @@ import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
@@ -35,10 +38,10 @@ abstract class Xnxx :
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
         val currentDate = sdf.format(Date())
-        return animesPage("$baseUrl/best/$currentDate/${page - 1}")
+        return animesPage("$baseUrl/best/$currentDate/${page - 1}".toHttpUrl())
     }
 
-    private suspend fun animesPage(url: String): AnimesPage {
+    private suspend fun animesPage(url: HttpUrl): AnimesPage {
         val document = client.get(url).asJsoup()
         val animes = document.select(POPULAR_SELECTOR).map(::animeFromElement)
         val hasNextPage = document.selectFirst(NEXT_PAGE_SELECTOR) != null
@@ -54,13 +57,15 @@ abstract class Xnxx :
     }
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val tagFilter = filters.find { it is Tags } as Tags
-        val calcPage = page - 1
-        return when {
-            query.isNotBlank() -> animesPage("$baseUrl/search/hits/$query/$calcPage")
-            tagFilter.state.isNotBlank() -> animesPage("$baseUrl/search/hits/${tagFilter.state}/$calcPage")
-            else -> getPopularAnime(page)
-        }
+        val tag = filters.firstInstanceOrNull<Tags>()?.state.orEmpty()
+        val text = query.ifBlank { tag }
+        if (text.isBlank()) return getPopularAnime(page)
+        val url = baseUrl.toHttpUrl().newBuilder()
+            .addPathSegments("search/hits")
+            .addPathSegment(text)
+            .addPathSegment((page - 1).toString())
+            .build()
+        return animesPage(url)
     }
 
     override suspend fun fetchAnimeUpdate(
