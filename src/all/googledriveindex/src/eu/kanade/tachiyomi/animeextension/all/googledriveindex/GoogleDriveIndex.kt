@@ -390,7 +390,8 @@ abstract class GoogleDriveIndex :
     private suspend fun fetchVideos(episode: SEpisode): List<Video> {
         val url = episode.url
 
-        val doc = client.get("$url?a=view").useAsJsoup()
+        // Not every index has a view page: fall back to the file url
+        val doc = client.get("$url?a=view", ensureSuccess = false).useAsJsoup()
 
         val script = doc.selectFirst("script:containsData(videodomain)")?.data()
             ?: doc.selectFirst("script:containsData(downloaddomain)")?.data()
