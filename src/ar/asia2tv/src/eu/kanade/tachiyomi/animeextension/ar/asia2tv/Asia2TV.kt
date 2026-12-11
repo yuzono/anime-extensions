@@ -121,8 +121,12 @@ abstract class Asia2TV :
         .reversed()
 
     private fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
-        setUrlWithoutDomain(element.attr("href"))
-        name = element.attr("href").substringAfterLast("-").substringBeforeLast("/") + " : الحلقة"
+        val href = element.absUrl("href")
+        setUrlWithoutDomain(href)
+        val slug = href.toHttpUrlOrNull()?.pathSegments?.lastOrNull { it.isNotEmpty() }.orEmpty()
+        val number = (EPISODE_NUMBER_REGEX.find(slug) ?: LAST_NUMBER_REGEX.find(slug))?.groupValues?.get(1)
+        name = (number ?: href.substringAfterLast("-").substringBeforeLast("/")) + " : الحلقة"
+        number?.toFloatOrNull()?.let { episode_number = it }
     }
 
     // ============================ Video Links =============================
@@ -255,5 +259,7 @@ abstract class Asia2TV :
     companion object {
         private val STREAM_WISH_DOMAINS by lazy { listOf("wishfast", "fviplions", "filelions", "streamwish", "dwish") }
         private val VID_BOM_DOMAINS by lazy { listOf("vidbam", "vadbam", "vidbom", "vidbm") }
+        private val EPISODE_NUMBER_REGEX = Regex("""الحلقة-(\d+)""")
+        private val LAST_NUMBER_REGEX = Regex("""(\d+)\D*$""")
     }
 }
