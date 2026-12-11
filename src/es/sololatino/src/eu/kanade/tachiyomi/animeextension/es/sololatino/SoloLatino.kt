@@ -400,34 +400,28 @@ abstract class SoloLatino : DooPlay() {
 
             params.year.isNotBlank() -> "/year/${params.year}"
 
-            else -> buildString {
-                append(
-                    when {
-                        query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
-                        else -> "/"
-                    },
-                )
+            query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
 
-                append(
-                    when (params.type) {
-                        "serie" -> "series"
-                        "pelicula" -> "peliculas"
-                        "anime" -> "animes"
-                        "toon" -> "genre_series/toons"
-                        "todos" -> ""
-                        else -> "tendencias"
-                    },
-
-                )
-
-                if (params.isInverted) append("&orden=asc")
+            else -> when (params.type) {
+                "serie" -> "/series"
+                "pelicula" -> "/peliculas"
+                "anime" -> "/animes"
+                "toon" -> "/genre_series/toons"
+                "todos" -> ""
+                else -> "/tendencias"
             }
         }
 
-        return if (path.startsWith("/?s=")) {
+        val url = if (path.startsWith("/?s=")) {
             "$baseUrl/page/$page$path"
         } else {
             "$baseUrl$path/page/$page"
+        }
+
+        return when {
+            !params.isInverted || params.genre.isNotBlank() || params.platform.isNotBlank() || params.year.isNotBlank() -> url
+            path.startsWith("/?s=") -> "$url&orden=asc"
+            else -> "$url?orden=asc"
         }
     }
 

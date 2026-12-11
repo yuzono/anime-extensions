@@ -229,22 +229,21 @@ abstract class DeTodoPeliculas : DooPlay() {
                 }
             }
 
-            else -> buildString {
-                append(
-                    when {
-                        query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
-                        else -> "/"
-                    },
-                )
+            query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
 
-                if (params.isInverted) append("&orden=asc")
-            }
+            else -> ""
         }
 
-        return if (path.startsWith("/?s=")) {
+        val url = if (path.startsWith("/?s=")) {
             "$baseUrl/page/$page$path"
         } else {
             "$baseUrl$path/page/$page"
+        }
+
+        return when {
+            !params.isInverted || params.genre.isNotBlank() -> url
+            path.startsWith("/?s=") -> "$url&orden=asc"
+            else -> "$url?orden=asc"
         }
     }
 
