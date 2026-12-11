@@ -10,47 +10,43 @@ import eu.kanade.tachiyomi.animeextension.all.debridindex.dto.SubFiles
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
-import kotlinx.serialization.json.Json
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.tryParse
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
-import uy.kohesive.injekt.injectLazy
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Source
 abstract class DebridIndex :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = false
 
-    private val json: Json by injectLazy()
-
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
         val tokenKey = preferences.getString(PREF_TOKEN_KEY, null)
-        val debridProvider = preferences.getString(PREF_DEBRID_KEY, "RealDebrid")
-        when {
-            tokenKey.isNullOrBlank() -> throw Exception("Please enter the token in extension settings.")
-
-            else -> {
-                return GET("$baseUrl/${debridProvider!!.lowercase()}=$tokenKey/catalog/other/torrentio-${debridProvider.lowercase()}.json")
-            }
-        }
+        if (tokenKey.isNullOrBlank()) throw Exception("Please enter the token in extension settings.")
+        val debridProvider = preferences.getString(PREF_DEBRID_KEY, "RealDebrid")!!.lowercase()
+        return client.get("$baseUrl/$debridProvider=$tokenKey/catalog/other/torrentio-$debridProvider.json")
+            .parseAs<RootFiles>()
+            .toAnimesPage()
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val animeList = json.decodeFromString<RootFiles>(response.body.string()).metas?.map { meta ->
+    private fun RootFiles.toAnimesPage(): AnimesPage {
+        val animeList = metas?.map { meta ->
             SAnime.create().apply {
                 title = meta.name
                 url = meta.id
@@ -64,10 +60,7 @@ abstract class DebridIndex :
         return AnimesPage(animeList, false)
     }
 
-    // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request = throw Exception("Not used")
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw Exception("Not used")
-
+    // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (query.startsWith("https://")) {
             val url = query.toHttpUrl()
@@ -78,43 +71,35 @@ abstract class DebridIndex :
                 ?: throw Exception("Unsupported url")
             return getSearchAnime(page, "$PREFIX_SEARCH$id", filters)
         }
-        if (query.startsWith(PREFIX_SEARCH)) {
-            val id = query.removePrefix(PREFIX_SEARCH)
-            return super.getSearchAnime(page, id, filters)
-        }
-        return super.getSearchAnime(page, query, filters)
-    }
+        val searchQuery = query.removePrefix(PREFIX_SEARCH)
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val tokenKey = preferences.getString(PREF_TOKEN_KEY, null)
+        if (tokenKey.isNullOrBlank()) throw Exception("Please enter the token in extension settings.")
         val debridProvider = preferences.getString(PREF_DEBRID_KEY, "RealDebrid")
-        when {
-            tokenKey.isNullOrBlank() -> throw Exception("Please enter the token in extension settings.")
-
-            else -> {
-                // Used Debrid Search v0.1.8 https://68d69db7dc40-debrid-search.baby-beamup.club/configure
-                return GET("https://68d69db7dc40-debrid-search.baby-beamup.club/%7B%22DebridProvider%22%3A%22$debridProvider%22%2C%22DebridApiKey%22%3A%22$tokenKey%22%7D/catalog/other/debridsearch/search=$query.json")
-            }
-        }
+        // Used Debrid Search v0.1.8 https://68d69db7dc40-debrid-search.baby-beamup.club/configure
+        return client.get("https://68d69db7dc40-debrid-search.baby-beamup.club/%7B%22DebridProvider%22%3A%22$debridProvider%22%2C%22DebridApiKey%22%3A%22$tokenKey%22%7D/catalog/other/debridsearch/search=$searchQuery.json")
+            .parseAs<RootFiles>()
+            .toAnimesPage()
     }
 
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
-    // =========================== Anime Details ============================
-
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
-
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime = anime
+    // ============================== Details ===============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ) = SAnimeUpdate(
+        anime = anime,
+        episodes = if (fetchEpisodes) fetchEpisodes(anime) else episodes,
+    )
 
     // ============================== Episodes ==============================
-    override fun episodeListRequest(anime: SAnime): Request {
+    private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
         val tokenKey = preferences.getString(PREF_TOKEN_KEY, null)
-        val debridProvider = preferences.getString(PREF_DEBRID_KEY, "RealDebrid")
-        return GET("$baseUrl/${debridProvider!!.lowercase()}=$tokenKey/meta/other/${anime.url}.json")
-    }
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val jsonData = response.body.string()
-        return json.decodeFromString<SubFiles>(jsonData).meta?.videos?.mapIndexed { index, video ->
+        val debridProvider = preferences.getString(PREF_DEBRID_KEY, "RealDebrid")!!.lowercase()
+        val files = client.get("$baseUrl/$debridProvider=$tokenKey/meta/other/${anime.url}.json")
+            .parseAs<SubFiles>()
+        return files.meta?.videos?.mapIndexed { index, video ->
             SEpisode.create().apply {
                 episode_number = (index + 1).toFloat()
                 name = if (preferences.getBoolean(IS_FILENAME_KEY, IS_FILENAME_DEFAULT)) {
@@ -126,15 +111,13 @@ abstract class DebridIndex :
                         .replace("/", "\uD83D\uDCC2 ")
                 }
                 url = video.streams.firstOrNull()?.url.orEmpty()
-                date_upload = parseDate(video.released)
+                date_upload = DATE_FORMATTER.tryParse(video.released)
             }
         }?.reversed() ?: emptyList()
     }
 
-    private fun parseDate(dateStr: String): Long = runCatching { DATE_FORMATTER.parse(dateStr)?.time }
-        .getOrNull() ?: 0L
-
-    override suspend fun getVideoList(episode: SEpisode): List<Video> = listOf(Video(videoUrl = episode.url, videoTitle = episode.name.split("/").last()))
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(Video(videoUrl = episode.url, videoTitle = episode.name.split("/").last())).toHosterList()
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         // Debrid provider
