@@ -90,7 +90,7 @@ abstract class StreamingCommunity :
                 response = chain.proceed(request)
                 redirectCount++
             }
-            if (redirectCount >= maxRedirects) {
+            if (response.isRedirect && redirectCount >= maxRedirects) {
                 response.close()
                 throw java.io.IOException("Too many redirects: $maxRedirects")
             }
