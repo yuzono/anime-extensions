@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
@@ -29,10 +30,17 @@ abstract class NartoDrama : AniSource() {
 
     override val supportsLatest = true
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3).addInterceptor(::requireBrowserCheck)
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3)
+        .addCookie(COOKIE_CHECK_NAME to cookieCheckValue)
+        .addInterceptor(::requireBrowserCheck)
 
-    // Until a browser has run the site's check script and stored its cookie, every page is a short
-    // "Loading" stub instead of the real HTML.
+    // The site's check script only stores a random value to prove cookies work, then reloads; this is
+    // the same value it would write.
+    private val cookieCheckValue by lazy {
+        System.currentTimeMillis().toString(36) + (1..8).map { "0123456789abcdefghijklmnopqrstuvwxyz".random() }.joinToString("")
+    }
+
+    // Kept for when the check changes: the page is then a short "Loading" stub instead of the real HTML.
     private fun requireBrowserCheck(chain: Interceptor.Chain): Response {
         val response = chain.proceed(chain.request())
         val isHtml = response.header("Content-Type")?.startsWith("text/html") == true
@@ -201,6 +209,7 @@ abstract class NartoDrama : AniSource() {
     companion object {
         private const val LANG = "es-ES"
         private const val BROWSER_CHECK_PEEK = 2048L
+        private const val COOKIE_CHECK_NAME = "nd_ck"
         private const val SEARCH_PAGE_SIZE = 24
         private const val PROVIDER_PAGE_SIZE = 24
     }
