@@ -188,11 +188,23 @@ abstract class AnimeLek :
     }
 
     // ============================= Utilities ==============================
+    private val preferredQuality get() = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val quality = preferredQuality
+        val server = when (quality) {
+            "Doodstream" -> Server.DOOD
+            "StreamTape" -> Server.STREAMTAPE
+            else -> null
+        }
+        return sortedByDescending {
+            if (server != null) serverOf(it.hosterUrl) == server else it.hosterName.contains(quality, ignoreCase = true)
+        }
+    }
+
     override fun List<Video>.sortVideos(): List<Video> {
-        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
-        return sortedWith(
-            compareBy { it.videoTitle.contains(quality) },
-        ).reversed()
+        val quality = preferredQuality
+        return sortedByDescending { it.videoTitle.contains(quality, ignoreCase = true) }
     }
 
     companion object {
