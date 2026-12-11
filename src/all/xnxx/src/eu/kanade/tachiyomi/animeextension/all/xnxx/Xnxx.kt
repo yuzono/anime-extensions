@@ -47,9 +47,9 @@ abstract class Xnxx :
 
     private fun animeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
-        anime.setUrlWithoutDomain("$baseUrl${element.select("div.thumb-inside div.thumb > a").attr("href")}")
-        anime.title = element.select("div.thumb-under > p > a").text()
-        anime.thumbnail_url = element.select("div.thumb-inside div.thumb img[id*='pic_']").attr("data-src")
+        anime.setUrlWithoutDomain(element.selectFirst("div.thumb > a")!!.absUrl("href"))
+        anime.title = element.selectFirst("div.thumb-under > p > a, div.thumb-under > a.title")!!.text()
+        anime.thumbnail_url = element.selectFirst("div.thumb img")?.attr("abs:data-src")
         return anime
     }
 
@@ -147,7 +147,7 @@ abstract class Xnxx :
     }
 
     companion object {
-        private const val POPULAR_SELECTOR = "div[id*='video_'].thumb-block"
-        private const val NEXT_PAGE_SELECTOR = "#content-thumbs div.pagination ul li a.next"
+        private const val POPULAR_SELECTOR = "div.thumb-block"
+        private const val NEXT_PAGE_SELECTOR = "div.pagination a.next"
     }
 }
