@@ -77,7 +77,7 @@ abstract class RouVideo : AniSource() {
 
     private suspend fun browseVideos(page: Int, order: String): AnimesPage {
         fetchTagsListOnce()
-        if (page == 0) updateHotSearch()
+        if (page == 1) updateHotSearch()
 
         val url = videoUrl.toHttpUrl().newBuilder().apply {
             addPathSegment(VIDEO_SLUG)
@@ -134,7 +134,7 @@ abstract class RouVideo : AniSource() {
 
         // For other search/browse types, ensure tags and hot searches are fetched
         fetchTagsListOnce()
-        if (page == 0) updateHotSearch()
+        if (page == 1) updateHotSearch()
 
         val categoryFilter = filters.firstInstanceOrNull<RouVideoFilter.CategoryFilter>()
         val sortFilter = filters.firstInstanceOrNull<RouVideoFilter.SortFilter>()
