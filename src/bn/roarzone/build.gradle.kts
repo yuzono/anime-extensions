@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "RoarZone"
-    className = "RoarZone"
     versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
@@ -14,6 +13,6 @@ yuzono {
 
     source {
         lang = "bn"
-        baseUrl = "https://play.roarzone.net"
+        baseUrl { custom("https://play.roarzone.net") }
     }
 }
