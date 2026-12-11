@@ -201,6 +201,12 @@ abstract class GoogleDriveIndex :
         )
     }
 
+    // A search result only stores the file id, so open the search it came from
+    override fun getAnimeUrl(anime: SAnime): String {
+        val linkData = anime.url.parseAs<LinkData>()
+        return if (linkData.type == "search") linkData.url.parseAs<IdUrl>().referer else linkData.url
+    }
+
     /** Search results only store the file id: look up its path. */
     private suspend fun resolveLinkData(parsed: LinkData): LinkData {
         if (parsed.type != "search") return parsed
