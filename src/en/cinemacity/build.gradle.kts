@@ -6,8 +6,7 @@ plugins {
 
 yuzono {
     name = "CinemaCity"
-    className = "CinemaCity"
-    versionCode = 20
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -19,5 +18,4 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:cloudflareinterceptor"))
 }
