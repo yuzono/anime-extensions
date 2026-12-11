@@ -151,7 +151,7 @@ abstract class Xnxx :
     }
 
     companion object {
-        private const val POPULAR_SELECTOR = "div.thumb-block"
+        private const val POPULAR_SELECTOR = "div.thumb-block[id^=video]"
         private const val NEXT_PAGE_SELECTOR = "div.pagination a.next"
 
         private val VIDEO_SETTERS = listOf(
