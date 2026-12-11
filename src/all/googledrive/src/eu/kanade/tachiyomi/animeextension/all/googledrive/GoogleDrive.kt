@@ -5,7 +5,6 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.widget.Button
 import android.widget.EditText
-import android.widget.Toast
 import androidx.preference.EditTextPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
@@ -47,9 +46,8 @@ abstract class GoogleDrive :
     override var baseUrl = "https://drive.google.com"
 
     // Hack to manipulate what gets opened in webview
-    private val baseUrlInternal by lazy {
-        preferences.domainList.split(";").firstOrNull()
-    }
+    private val baseUrlInternal
+        get() = preferences.domainList.split(";").firstOrNull()
 
     override val supportsLatest = false
 
@@ -608,22 +606,6 @@ abstract class GoogleDrive :
             """.trimMargin()
 
             setOnBindEditTextListener(::setupEditTextFolderValidator)
-
-            setOnPreferenceChangeListener { _, newValue ->
-                try {
-                    val res =
-                        preferences.edit().putString(DOMAIN_PREF_KEY, newValue as String).commit()
-                    Toast.makeText(
-                        screen.context,
-                        "Restart App to apply changes",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                    res
-                } catch (e: java.lang.Exception) {
-                    e.printStackTrace()
-                    false
-                }
-            }
         }.also(screen::addPreference)
 
         SwitchPreferenceCompat(screen.context).apply {
