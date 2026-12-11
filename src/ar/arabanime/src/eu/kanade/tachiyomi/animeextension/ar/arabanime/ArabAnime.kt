@@ -196,8 +196,8 @@ abstract class ArabAnime :
         .useAsJsoup()
         .select("source")
         .mapNotNull { source ->
-            val videoUrl = source.attr("src")
-            if (!videoUrl.contains("static")) {
+            val videoUrl = source.absUrl("src")
+            if (videoUrl.isNotEmpty() && !videoUrl.contains("static")) {
                 val quality = source.attr("label").let { q ->
                     if (q.contains("p")) q else q + "p"
                 }
