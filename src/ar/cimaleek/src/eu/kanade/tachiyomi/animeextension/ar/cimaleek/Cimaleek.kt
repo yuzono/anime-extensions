@@ -7,25 +7,29 @@ import eu.kanade.tachiyomi.animeextension.ar.cimaleek.interceptor.WebViewResolve
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import keiyoushi.utils.parallelCatchingFlatMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 @Source
 abstract class Cimaleek :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -37,7 +41,16 @@ abstract class Cimaleek :
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     // ============================== Popular ===============================
-    override fun popularAnimeFromElement(element: Element): SAnime {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = animesPage("$baseUrl/trending/page/$page/")
+
+    private suspend fun animesPage(url: String): AnimesPage {
+        val document = client.get(url, headers).use { it.asJsoup() }
+        val animes = document.select(POPULAR_SELECTOR).map(::animeFromElement)
+        val hasNextPage = document.selectFirst(NEXT_PAGE_SELECTOR) != null
+        return AnimesPage(animes, hasNextPage)
+    }
+
+    private fun animeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         anime.title = element.select("div.data .title").text()
         anime.thumbnail_url = element.select("img").attr("data-src")
@@ -45,131 +58,17 @@ abstract class Cimaleek :
         return anime
     }
 
-    override fun popularAnimeNextPageSelector(): String = "div.pagination div.pagination-num i#nextpagination"
-
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/trending/page/$page/", headers)
-
-    override fun popularAnimeSelector(): String = "div.film_list-wrap div.item"
-
-    // ============================== Episodes ==============================
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val episodes = mutableListOf<SEpisode>()
-        val document = response.asJsoup()
-        val url = response.request.url.toString()
-        if (url.contains("movies")) {
-            val episode = SEpisode.create().apply {
-                name = "مشاهدة"
-                setUrlWithoutDomain("$url/watch/")
-            }
-            episodes.add(episode)
-        } else {
-            document.select(seasonsListSelector()).parallelCatchingFlatMapBlocking { sElement ->
-                val seasonNum = sElement.select("span.se-a").text()
-                val seasonUrl = sElement.attr("href")
-                val seasonPage = client.newCall(GET(seasonUrl, headers)).execute().asJsoup()
-                seasonPage.select(episodeListSelector()).map { eElement ->
-                    val episodeNum = eElement.select("span.serie").text().substringAfter("(").substringBefore(")")
-                    val episodeUrl = eElement.attr("href")
-                    val finalNum = ("$seasonNum.$episodeNum").toFloat()
-                    val episodeTitle = "الموسم ${seasonNum.toInt()} الحلقة ${episodeNum.toInt()}"
-                    val episode = SEpisode.create().apply {
-                        name = episodeTitle
-                        episode_number = finalNum
-                        setUrlWithoutDomain("$episodeUrl/watch/")
-                    }
-                    episodes.add(episode)
-                }
-            }
-        }
-        return episodes.sortedBy { it.episode_number }.reversed()
-    }
-
-    override fun episodeListSelector(): String = "div.season-a ul.episodios li.episodesList a"
-
-    private fun seasonsListSelector(): String = "div.season-a ul.seas-list li.sealist a"
-
-    // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document): SAnime {
-        val anime = SAnime.create()
-        anime.thumbnail_url = document.select("div.ani_detail-stage div.film-poster img").attr("src")
-        anime.title = document.select("div.anisc-more-info div.item:contains(الاسم) span:nth-child(3)").text()
-        anime.author = document.select("div.anisc-more-info div.item:contains(البلد) span:nth-child(3)").text()
-        anime.genre = document.select("div.anisc-detail div.item-list a").joinToString(", ") { it.text() }
-        anime.description = document.select("div.anisc-detail div.film-description div.text").text()
-        anime.status = if (document.select("div.anisc-detail div.item-list").text().contains("افلام")) SAnime.COMPLETED else SAnime.UNKNOWN
-        return anime
-    }
-
-    // ============================ Video Links =============================
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException()
-
-    override fun videoListSelector(): String = "div#servers-content div.server-item div"
-
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        val script = document.selectFirst("script:containsData(dtAjax)")!!.data()
-        val version = script.substringAfter("ver\":\"").substringBefore("\"")
-        return document.select(videoListSelector()).parallelCatchingFlatMapBlocking {
-            extractVideos(it, version)
-        }
-    }
-
-    private fun generateRandomString(): String {
-        val characters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-        val result = StringBuilder(16)
-        for (i in 0 until 16) {
-            val randomIndex = (Math.random() * characters.length).toInt()
-            result.append(characters[randomIndex])
-        }
-        return result.toString()
-    }
-
-    private fun extractVideos(element: Element, version: String): List<Video> {
-        val videoUrl = "$baseUrl/wp-json/lalaplayer/v2/".toHttpUrl().newBuilder()
-        videoUrl.addQueryParameter("p", element.attr("data-post"))
-        videoUrl.addQueryParameter("t", element.attr("data-type"))
-        videoUrl.addQueryParameter("n", element.attr("data-nume"))
-        videoUrl.addQueryParameter("ver", version)
-        videoUrl.addQueryParameter("rand", generateRandomString())
-        val videoFrame = client.newCall(GET(videoUrl.toString(), headers)).execute().body.string()
-        val embedUrl = videoFrame.substringAfter("embed_url\":\"").substringBefore("\"")
-        val referer = headers.newBuilder().add("Referer", "$baseUrl/").build()
-        val webViewResult = webViewResolver.getUrl(embedUrl, referer)
-        return when {
-            ".mp4" in webViewResult.url -> {
-                Video(videoUrl = webViewResult.url, videoTitle = element.text(), headers = referer).let(::listOf)
-            }
-
-            ".m3u8" in webViewResult.url -> {
-                val subtitleList = if (webViewResult.subtitle.isNotBlank()) Track(webViewResult.subtitle, "Arabic").let(::listOf) else emptyList()
-                playlistUtils.extractFromHls(webViewResult.url, videoNameGen = { "${element.text()}: $it" }, subtitleList = subtitleList)
-            }
-
-            else -> emptyList()
-        }
-    }
-
-    override fun List<Video>.sortVideos(): List<Video> {
-        val quality = preferences.getString("preferred_quality", "1080")!!
-        return sortedWith(
-            compareBy { it.videoTitle.contains(quality) },
-        ).reversed()
-    }
+    // =============================== Latest ===============================
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = animesPage("$baseUrl/recent/page/$page/")
 
     // =============================== Search ===============================
-    override fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
-
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val sectionFilter = filterList.find { it is SectionFilter } as SectionFilter
         val categoryFilter = filterList.find { it is CategoryFilter } as CategoryFilter
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
-        return if (query.isNotBlank()) {
-            GET("$baseUrl/page/$page?s=$query", headers)
+        val url = if (query.isNotBlank()) {
+            "$baseUrl/page/$page?s=$query"
         } else {
             val url = baseUrl.toHttpUrl().newBuilder()
             if (sectionFilter.state != 0) {
@@ -186,11 +85,10 @@ abstract class Cimaleek :
             if (categoryFilter.state != 0) {
                 url.addQueryParameter("type", categoryFilter.toUriPart())
             }
-            GET(url.toString(), headers)
+            url.toString()
         }
+        return animesPage(url)
     }
-
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
 
     // ============================ Filters =============================
 
@@ -244,14 +142,117 @@ abstract class Cimaleek :
         fun toUriPart() = vals[state].second
     }
 
-    // =============================== Latest ===============================
-    override fun latestUpdatesFromElement(element: Element): SAnime = popularAnimeFromElement(element)
+    // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val response = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK)
+        val pageUrl = response.request.url.toString()
+        val document = response.use { it.asJsoup() }
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodeListParse(document, pageUrl) else episodes,
+        )
+    }
 
-    override fun latestUpdatesNextPageSelector(): String = popularAnimeNextPageSelector()
+    private fun animeDetailsParse(document: Document): SAnime {
+        val anime = SAnime.create()
+        anime.thumbnail_url = document.select("div.ani_detail-stage div.film-poster img").attr("src")
+        anime.title = document.select("div.anisc-more-info div.item:contains(الاسم) span:nth-child(3)").text()
+        anime.author = document.select("div.anisc-more-info div.item:contains(البلد) span:nth-child(3)").text()
+        anime.genre = document.select("div.anisc-detail div.item-list a").joinToString { it.text() }
+        anime.description = document.select("div.anisc-detail div.film-description div.text").text()
+        anime.status = if (document.select("div.anisc-detail div.item-list").text().contains("افلام")) SAnime.COMPLETED else SAnime.UNKNOWN
+        return anime
+    }
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/recent/page/$page/", headers)
+    // ============================== Episodes ==============================
+    private suspend fun episodeListParse(document: Document, url: String): List<SEpisode> {
+        if (url.contains("movies")) {
+            val episode = SEpisode.create().apply {
+                name = "مشاهدة"
+                setUrlWithoutDomain("$url/watch/")
+            }
+            return listOf(episode)
+        }
+        val episodes = document.select(SEASONS_SELECTOR).parallelCatchingFlatMap { sElement ->
+            val seasonNum = sElement.select("span.se-a").text()
+            val seasonUrl = sElement.attr("href")
+            val seasonPage = client.get(seasonUrl, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+            seasonPage.select(EPISODES_SELECTOR).map { eElement ->
+                val episodeNum = eElement.select("span.serie").text().substringAfter("(").substringBefore(")")
+                val episodeUrl = eElement.attr("href")
+                val finalNum = ("$seasonNum.$episodeNum").toFloat()
+                val episodeTitle = "الموسم ${seasonNum.toInt()} الحلقة ${episodeNum.toInt()}"
+                SEpisode.create().apply {
+                    name = episodeTitle
+                    episode_number = finalNum
+                    setUrlWithoutDomain("$episodeUrl/watch/")
+                }
+            }
+        }
+        return episodes.sortedBy { it.episode_number }.reversed()
+    }
 
-    override fun latestUpdatesSelector(): String = popularAnimeSelector()
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(baseUrl + episode.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        val script = document.selectFirst("script:containsData(dtAjax)")!!.data()
+        val version = script.substringAfter("ver\":\"").substringBefore("\"")
+        return document.select(SERVERS_SELECTOR).map { element ->
+            val playerUrl = "$baseUrl/wp-json/lalaplayer/v2/".toHttpUrl().newBuilder()
+                .addQueryParameter("p", element.attr("data-post"))
+                .addQueryParameter("t", element.attr("data-type"))
+                .addQueryParameter("n", element.attr("data-nume"))
+                .addQueryParameter("ver", version)
+                .build()
+            Hoster(hosterUrl = playerUrl.toString(), hosterName = element.text())
+        }
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val playerUrl = hoster.hosterUrl.toHttpUrl().newBuilder()
+            .addQueryParameter("rand", generateRandomString())
+            .build()
+        val videoFrame = client.get(playerUrl, headers, CacheControl.FORCE_NETWORK).use { it.body.string() }
+        val embedUrl = videoFrame.substringAfter("embed_url\":\"").substringBefore("\"")
+        val referer = headers.newBuilder().add("Referer", "$baseUrl/").build()
+        return withContext(Dispatchers.IO) {
+            val webViewResult = webViewResolver.getUrl(embedUrl, referer)
+            when {
+                ".mp4" in webViewResult.url -> {
+                    Video(videoUrl = webViewResult.url, videoTitle = hoster.hosterName, headers = referer).let(::listOf)
+                }
+
+                ".m3u8" in webViewResult.url -> {
+                    val subtitleList = if (webViewResult.subtitle.isNotBlank()) Track(webViewResult.subtitle, "Arabic").let(::listOf) else emptyList()
+                    playlistUtils.extractFromHls(webViewResult.url, videoNameGen = { "${hoster.hosterName}: $it" }, subtitleList = subtitleList)
+                }
+
+                else -> emptyList()
+            }
+        }
+    }
+
+    private fun generateRandomString(): String {
+        val characters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val result = StringBuilder(16)
+        for (i in 0 until 16) {
+            val randomIndex = (Math.random() * characters.length).toInt()
+            result.append(characters[randomIndex])
+        }
+        return result.toString()
+    }
+
+    override fun List<Video>.sortVideos(): List<Video> {
+        val quality = preferences.getString("preferred_quality", "1080")!!
+        return sortedWith(
+            compareBy { it.videoTitle.contains(quality) },
+        ).reversed()
+    }
 
     // =============================== Settings ===============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -271,5 +272,13 @@ abstract class Cimaleek :
             }
         }
         screen.addPreference(videoQualityPref)
+    }
+
+    companion object {
+        private const val POPULAR_SELECTOR = "div.film_list-wrap div.item"
+        private const val NEXT_PAGE_SELECTOR = "div.pagination div.pagination-num i#nextpagination"
+        private const val SEASONS_SELECTOR = "div.season-a ul.seas-list li.sealist a"
+        private const val EPISODES_SELECTOR = "div.season-a ul.episodios li.episodesList a"
+        private const val SERVERS_SELECTOR = "div#servers-content div.server-item div"
     }
 }

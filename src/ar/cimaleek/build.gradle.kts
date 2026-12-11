@@ -8,7 +8,7 @@ yuzono {
     name = "Cimaleek"
     versionCode = 14
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "سيما ليك"
