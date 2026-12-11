@@ -18,6 +18,8 @@ import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.useAsJsoup
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Element
 
 @Source
@@ -32,21 +34,26 @@ abstract class Xvideos :
     override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage(newVideosUrl(page))
 
     // The site's pages count from 0, and the first one has no number in the path
-    private fun newVideosUrl(page: Int) = if (page == 1) "$baseUrl/" else "$baseUrl/new/${page - 1}"
+    private fun newVideosUrl(page: Int): HttpUrl = (if (page == 1) "$baseUrl/" else "$baseUrl/new/${page - 1}").toHttpUrl()
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val tagFilter = filters.firstInstanceOrNull<Tags>()
         val url = when {
-            query.isNotBlank() -> "$baseUrl/?k=$query&p=${page - 1}"
-            tagFilter != null && tagFilter.state.isNotBlank() -> {
-                if (page == 1) "$baseUrl/tags/${tagFilter.state}" else "$baseUrl/tags/${tagFilter.state}/${page - 1}"
-            }
+            query.isNotBlank() -> baseUrl.toHttpUrl().newBuilder()
+                .addQueryParameter("k", query)
+                .addQueryParameter("p", (page - 1).toString())
+                .build()
+            tagFilter != null && tagFilter.state.isNotBlank() -> baseUrl.toHttpUrl().newBuilder()
+                .addPathSegment("tags")
+                .addPathSegment(tagFilter.state)
+                .apply { if (page > 1) addPathSegment((page - 1).toString()) }
+                .build()
             else -> newVideosUrl(page)
         }
         return fetchAnimesPage(url)
     }
 
-    private suspend fun fetchAnimesPage(url: String): AnimesPage {
+    private suspend fun fetchAnimesPage(url: HttpUrl): AnimesPage {
         val document = client.get(url).useAsJsoup()
         val animes = document.select(ANIME_SELECTOR).map(::animeFromElement)
         return AnimesPage(animes, document.selectFirst(NEXT_PAGE_SELECTOR) != null)
