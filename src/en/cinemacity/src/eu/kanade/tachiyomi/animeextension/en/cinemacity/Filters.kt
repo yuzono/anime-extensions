@@ -11,8 +11,8 @@ class TypeFilter :
 
     companion object {
         val types = listOf(
-            Pair("Movies", "movies"),
-            Pair("TV Series", "tv-series"),
+            "Movies" to "movies",
+            "TV Series" to "tv-series",
         )
     }
 }
@@ -26,12 +26,12 @@ class SortFilter :
 
     companion object {
         val sorts = listOf(
-            Pair("Default", ""),
-            Pair("Latest", "sort=date/order=desc"),
-            Pair("Rating", "sort=rating/order=desc"),
-            Pair("Popularity (Views)", "sort=news_read/order=desc"),
-            Pair("Comments", "sort=comm_num/order=desc"),
-            Pair("Title (A-Z)", "sort=title/order=asc"),
+            "Default" to "",
+            "Latest" to "sort=date/order=desc",
+            "Rating" to "sort=rating/order=desc",
+            "Popularity (Views)" to "sort=news_read/order=desc",
+            "Comments" to "sort=comm_num/order=desc",
+            "Title (A-Z)" to "sort=title/order=asc",
         )
     }
 }
@@ -45,10 +45,10 @@ class QualityFilter :
 
     companion object {
         val qualities = listOf(
-            Pair("All", ""),
-            Pair("WEB-DL", "WEB-DL"),
-            Pair("TS", "TS"),
-            Pair("CAM-Rip", "CAM-Rip"),
+            "All" to "",
+            "WEB-DL" to "WEB-DL",
+            "TS" to "TS",
+            "CAM-Rip" to "CAM-Rip",
         )
     }
 }
@@ -62,9 +62,9 @@ class StatusFilter :
 
     companion object {
         val statuses = listOf(
-            Pair("All", ""),
-            Pair("Ongoing", "Ongoing"),
-            Pair("Ended", "Ended"),
+            "All" to "",
+            "Ongoing" to "Ongoing",
+            "Ended" to "Ended",
         )
     }
 }

@@ -1,137 +1,101 @@
 package eu.kanade.tachiyomi.animeextension.en.cinemacity
 
 import android.util.Base64
-import android.webkit.CookieManager
-import android.webkit.WebSettings
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.cloudflareinterceptor.CloudflareInterceptor
+import aniyomi.lib.playlistutils.PlaylistUtils
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
-import eu.kanade.tachiyomi.animesource.model.FetchType
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import extensions.utils.Source
-import extensions.utils.asJsoup
-import keiyoushi.utils.addEditTextPreference
+import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonString
+import okhttp3.CacheControl
 import okhttp3.FormBody
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Response
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 
-class CinemaCity : Source() {
-
-    override val name = "CinemaCity"
-
-    override val baseUrl = "https://cinemacity.cc"
-
-    override val lang = "en"
+@Source
+abstract class CinemaCity :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    private val defaultUserAgentString by lazy {
-        runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull() ?: CloudflareInterceptor.DEFAULT_USER_AGENT
-    }
-
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .addInterceptor { chain ->
-                val request = chain.request()
-                val cookies = runCatching {
-                    CookieManager.getInstance().getCookie(request.url.toString())
-                }.getOrNull()
-
-                val builder = request.newBuilder()
-                if (!cookies.isNullOrEmpty()) {
-                    builder.header("Cookie", cookies)
-                }
-                chain.proceed(builder.build())
-            }
-            .addInterceptor(CloudflareInterceptor(network.client))
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    override fun headersBuilder(): Headers.Builder {
-        val customUa = preferences.getString(PREF_USER_AGENT_KEY, "")?.trim()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(CloudflareInterceptor(network.client))
 
-        return super.headersBuilder()
-            .apply {
-                if (!customUa.isNullOrBlank()) {
-                    set("User-Agent", customUa)
-                }
-            }
-            .add("Referer", "$baseUrl/")
-    }
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
+        .add("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val pageUrl = if (page > 1) "$baseUrl/f/sort=news_read/order=desc/page/$page/" else "$baseUrl/f/sort=news_read/order=desc/"
-        val response = client.newCall(GET(pageUrl, headers)).execute()
-        return parseAnimeListPage(response, page)
-    }
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = browse("sort=news_read/order=desc", page)
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val pageUrl = if (page > 1) "$baseUrl/f/sort=date/order=desc/page/$page/" else "$baseUrl/f/sort=date/order=desc/"
-        val response = client.newCall(GET(pageUrl, headers)).execute()
-        return parseAnimeListPage(response, page)
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = browse("sort=date/order=desc", page)
+
+    private suspend fun browse(sort: String, page: Int): AnimesPage {
+        val url = if (page > 1) "$baseUrl/f/$sort/page/$page/" else "$baseUrl/f/$sort/"
+        return client.get(url).use { it.asJsoup().toAnimesPage(page) }
     }
 
     // =============================== Search ===============================
+
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (query.isNotBlank()) {
-            val formBody = FormBody.Builder()
+            val body = FormBody.Builder()
                 .add("do", "search")
                 .add("subaction", "search")
+                .add("search_start", page.toString())
                 .add("story", query)
                 .build()
-
-            val request = POST("$baseUrl/index.php?do=search", headers, formBody)
-            val response = client.newCall(request).execute()
-            return parseAnimeListPage(response, page)
+            return client.post("$baseUrl/index.php?do=search", body).use { it.asJsoup().toAnimesPage(page) }
         }
 
-        val typeFilter = filters.filterIsInstance<TypeFilter>().firstOrNull()?.selected ?: "movies"
-        val sortFilter = filters.filterIsInstance<SortFilter>().firstOrNull()?.selected
-        val qualityFilter = filters.filterIsInstance<QualityFilter>().firstOrNull()?.selected
-        val statusFilter = filters.filterIsInstance<StatusFilter>().firstOrNull()?.selected
-        val yearFilter = filters.filterIsInstance<YearFilter>().firstOrNull()?.state?.trim() ?: ""
+        val type = filters.firstInstanceOrNull<TypeFilter>()?.selected ?: "movies"
+        val sort = filters.firstInstanceOrNull<SortFilter>()?.selected.orEmpty()
+        val quality = filters.firstInstanceOrNull<QualityFilter>()?.selected.orEmpty()
+        val status = filters.firstInstanceOrNull<StatusFilter>()?.selected.orEmpty()
+        val year = filters.firstInstanceOrNull<YearFilter>()?.state?.filter { it.isDigit() }.orEmpty()
+        val genres = filters.firstInstanceOrNull<GenreGroup>()?.state.orEmpty()
+            .filter { it.state }
+            .joinToString(",") { it.slug }
 
-        val genreGroup = filters.filterIsInstance<GenreGroup>().firstOrNull()
-        val selectedGenres = genreGroup?.state?.filter { it.state }?.map { it.slug }?.joinToString(",") ?: ""
-
-        val targetUrl = when {
-            selectedGenres.isNotBlank() || yearFilter.isNotBlank() || !sortFilter.isNullOrBlank() || !qualityFilter.isNullOrBlank() || !statusFilter.isNullOrBlank() -> {
-                val catId = if (typeFilter == "tv-series") "2" else "1"
-                buildString {
-                    append("$baseUrl/f/cat=$catId/")
-                    if (selectedGenres.isNotBlank()) append("genre=$selectedGenres/")
-                    if (yearFilter.isNotBlank()) append("year=$yearFilter/")
-                    if (!sortFilter.isNullOrBlank()) append("$sortFilter/")
-                    if (!qualityFilter.isNullOrBlank()) append("quality=$qualityFilter/")
-                    if (!statusFilter.isNullOrBlank()) append("status=$statusFilter/")
-                    if (page > 1) append("page/$page/")
-                }
-            }
-
-            else -> {
-                if (page > 1) "$baseUrl/$typeFilter/page/$page/" else "$baseUrl/$typeFilter/"
+        val url = if (listOf(sort, quality, status, year, genres).all { it.isEmpty() }) {
+            if (page > 1) "$baseUrl/$type/page/$page/" else "$baseUrl/$type/"
+        } else {
+            buildString {
+                append("$baseUrl/f/cat=${if (type == "tv-series") "2" else "1"}/")
+                if (genres.isNotEmpty()) append("genre=$genres/")
+                if (year.isNotEmpty()) append("year=$year/")
+                if (sort.isNotEmpty()) append("$sort/")
+                if (quality.isNotEmpty()) append("quality=$quality/")
+                if (status.isNotEmpty()) append("status=$status/")
+                if (page > 1) append("page/$page/")
             }
         }
-
-        val response = client.newCall(GET(targetUrl, headers)).execute()
-        return parseAnimeListPage(response, page)
+        return client.get(url).use { it.asJsoup().toAnimesPage(page) }
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -143,323 +107,271 @@ class CinemaCity : Source() {
         GenreGroup(),
     )
 
-    private fun parseAnimeListPage(response: Response, page: Int = 1): AnimesPage {
-        val doc = response.asJsoup()
-        val animes = mutableListOf<SAnime>()
+    private fun Document.toAnimesPage(page: Int): AnimesPage {
+        val content = selectFirst("#dle-content, .dle-content") ?: this
+        val items = content.select(ITEM_SELECTOR).ifEmpty { content.select(LINK_SELECTOR) }
 
-        val mainContent = doc.selectFirst("#dle-content, .dle-content") ?: doc
+        val animes = items.mapNotNull { element ->
+            val link = if (element.tagName() == "a") element else element.selectFirst(LINK_SELECTOR)
+            val href = link?.absUrl("href")?.takeIf { it.endsWith(".html") } ?: return@mapNotNull null
+            val image = element.selectFirst("img") ?: element.parent()?.selectFirst("img")
+            // The card links its thumbnail to the full-size poster
+            val poster = element.selectFirst(".dar-short_bg a[href]")?.absUrl("href")?.takeIf { IMAGE_REGEX.containsMatchIn(it) }
+            val title = link.text().ifEmpty { image?.attr("alt").orEmpty() }
+            if (title.isEmpty()) return@mapNotNull null
 
-        val containers = mainContent.select("div[class*=\"dar-short_item\"], div[class*=\"short-story\"], div[class*=\"_item\"]")
-        val targetElements = if (containers.isNotEmpty()) containers else mainContent.select("a[href*=\"/movies/\"], a[href*=\"/tv-series/\"]")
+            SAnime.create().apply {
+                setUrlWithoutDomain(href)
+                this.title = title
+                thumbnail_url = poster ?: image?.imageUrl()
+            }
+        }.distinctBy { it.url }
 
-        for (element in targetElements) {
-            val linkEl = if (element.tagName() == "a") element else element.selectFirst("a[href*=\"/movies/\"], a[href*=\"/tv-series/\"]") ?: continue
-            val href = linkEl.attr("href")
-            if (!href.endsWith(".html") || href.contains("#watch")) continue
+        val next = page + 1
+        val hasNextPage = selectFirst("a[href*=\"/page/$next/\"], a[onclick*=\"list_submit($next)\"]") != null ||
+            select(".navigation a, .pagination a").any { it.text() == ">" || it.text().contains("Next", ignoreCase = true) }
 
-            val itemTitle = linkEl.text().ifBlank { element.selectFirst("img")?.attr("alt") ?: "" }
-            if (itemTitle.isBlank()) continue
-
-            val imgEl = element.selectFirst("img") ?: element.parent()?.selectFirst("img")
-
-            animes.add(
-                SAnime.create().apply {
-                    title = itemTitle
-                    setUrlWithoutDomain(href)
-                    thumbnail_url = imgEl?.absUrl("src")
-                    fetch_type = FetchType.Episodes
-                },
-            )
-        }
-
-        val distinctAnimes = animes.distinctBy { it.url }
-
-        val nextPageNum = page + 1
-        val hasNext = doc.select(".navigation a, .pagination a, a[href*=\"/page/\"]").any { link ->
-            val href = link.attr("href")
-            href.contains("/page/$nextPageNum/") || link.text().trim() == ">" || link.text().contains("Next", ignoreCase = true)
-        }
-
-        return AnimesPage(distinctAnimes, hasNext)
+        return AnimesPage(animes, hasNextPage)
     }
+
+    private fun Element.imageUrl(): String? = absUrl("data-src").ifEmpty { absUrl("src") }.ifEmpty { null }
 
     // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
 
-        val descriptionText = doc.selectFirst("meta[name=description]")?.attr("content")
-            ?: doc.selectFirst(".dle-comm_text, .ta-full_desc, .synopsis")?.text() ?: ""
-        val genres = doc.select("a[href*=\"/genre/\"]").map { it.text() }.distinct().joinToString(", ")
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-        return SAnime.create().apply {
-            title = anime.title
-            thumbnail_url = anime.thumbnail_url
-            genre = genres.ifBlank { null }
-            description = descriptionText.trim()
-            fetch_type = FetchType.Episodes
-            initialized = true
-        }
-    }
-
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val response = client.newCall(GET("$baseUrl${anime.url}", headers)).execute()
-        val html = response.body.string()
-
-        val episodes = mutableListOf<SEpisode>()
-
-        val atobMatches = ATOB_REGEX.findAll(html)
-        for (match in atobMatches) {
-            val b64 = match.groupValues[1]
-            val decoded = runCatching {
-                String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
-            }.getOrNull() ?: continue
-
-            if ("file:" !in decoded) continue
-
-            val fileContent = extractFileJson(decoded)
-            if (fileContent.isBlank()) continue
-
-            if (fileContent.startsWith("[")) {
-                // TV Series or Movie playlist JSON
-                runCatching {
-                    val jsonArray = json.parseToJsonElement(fileContent).jsonArray
-                    var globalEpNum = 1.0f
-                    for (itemObj in jsonArray) {
-                        val itemTitle = itemObj.jsonObject["title"]?.jsonPrimitive?.content ?: ""
-                        val folder = itemObj.jsonObject["folder"]?.jsonArray
-                        val directFile = itemObj.jsonObject["file"]?.jsonPrimitive?.content
-
-                        if (folder != null) {
-                            // TV Series (Seasons & Episodes)
-                            var epIndexInSeason = 1
-                            for (epObj in folder) {
-                                val epTitle = epObj.jsonObject["title"]?.jsonPrimitive?.content ?: "Episode $epIndexInSeason"
-                                val stableUrl = "${anime.url}#${itemTitle.trim()}-$epIndexInSeason"
-                                epIndexInSeason++
-
-                                episodes.add(
-                                    SEpisode.create().apply {
-                                        name = "$itemTitle $epTitle".trim()
-                                        url = stableUrl
-                                        episode_number = globalEpNum++
-                                    },
-                                )
-                            }
-                        } else if (!directFile.isNullOrBlank()) {
-                            // Movie in JSON
-                            episodes.add(
-                                SEpisode.create().apply {
-                                    name = if (itemTitle.isNotBlank()) itemTitle else anime.title
-                                    url = "${anime.url}#movie"
-                                    episode_number = 1.0f
-                                },
-                            )
-                        }
-                    }
-                }
-            } else if (fileContent.contains(".m3u8")) {
-                // Single Movie stream
-                episodes.add(
-                    SEpisode.create().apply {
-                        name = anime.title
-                        url = "${anime.url}#movie"
-                        episode_number = 1.0f
-                    },
-                )
+        // Not cached: the page changes once the user signs in
+        val document = client.get(baseUrl + anime.url, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        val newEpisodes = if (fetchEpisodes) {
+            val items = document.playerItems()
+            when {
+                items.isNotEmpty() -> items.toEpisodes(anime)
+                !document.isPlayerLocked() -> emptyList()
+                // Animiru asks for both at once: keep the details instead of failing the whole update
+                fetchDetails -> episodes
+                else -> throw Exception(SIGN_IN_MESSAGE)
             }
-        }
-
-        if (episodes.isEmpty()) {
-            val directM3u8 = M3U8_REGEX.find(html)?.groupValues?.get(1)
-            if (!directM3u8.isNullOrBlank()) {
-                episodes.add(
-                    SEpisode.create().apply {
-                        name = anime.title
-                        url = "${anime.url}#movie"
-                        episode_number = 1.0f
-                    },
-                )
-            }
-        }
-
-        if (episodes.isEmpty()) {
-            throw Exception("No episodes available for this title on CinemaCity")
-        }
-
-        return episodes.reversed()
-    }
-
-    private fun extractFileJson(decoded: String): String {
-        val idx = decoded.indexOf("file:")
-        if (idx == -1) return ""
-        val rest = decoded.substring(idx + 5).trimStart()
-        if (rest.isEmpty()) return ""
-
-        val quoteChar = rest[0]
-        if (quoteChar == '\'' || quoteChar == '"') {
-            val content = rest.substring(1)
-            val endMarker1 = "$quoteChar, poster:"
-            val endMarker2 = "$quoteChar, default_quality:"
-            val endMarker3 = "$quoteChar, preload:"
-
-            var endIdx = content.indexOf(endMarker1)
-            if (endIdx == -1) endIdx = content.indexOf(endMarker2)
-            if (endIdx == -1) endIdx = content.indexOf(endMarker3)
-
-            if (endIdx != -1) {
-                return content.substring(0, endIdx)
-            }
-        }
-        return ""
-    }
-
-    // ============================ Video Links =============================
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val epUrl = episode.url
-        if (epUrl.isBlank()) return emptyList()
-
-        val pageUrl = if (epUrl.contains("#")) epUrl.substringBefore("#") else epUrl
-        val hash = if (epUrl.contains("#")) epUrl.substringAfter("#") else ""
-
-        val (streamUrl, subtitles) = if (hash.isNotBlank() && (pageUrl.endsWith(".html") || pageUrl.startsWith("/"))) {
-            val response = client.newCall(GET("$baseUrl$pageUrl", headers)).execute()
-            val html = response.body.string()
-            findStreamAndSubsFromHtml(html, hash)
         } else {
-            Pair(epUrl, emptyList())
+            episodes
         }
-
-        if (streamUrl.isBlank()) return emptyList()
-
-        return playlistUtils.extractFromHls(
-            playlistUrl = streamUrl,
-            referer = "$baseUrl/",
-            masterHeaders = headers,
-            videoHeaders = headers,
-            videoNameGen = { quality -> "CinemaCity - $quality" },
-            subtitleList = subtitles,
+        return SAnimeUpdate(
+            anime = if (fetchDetails) document.toDetails(anime) else anime,
+            episodes = newEpisodes,
         )
     }
 
-    private fun findStreamAndSubsFromHtml(html: String, hash: String): Pair<String, List<Track>> {
-        val atobMatches = ATOB_REGEX.findAll(html)
-        for (match in atobMatches) {
-            val b64 = match.groupValues[1]
-            val decoded = runCatching {
-                String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
-            }.getOrNull() ?: continue
+    private fun Document.toDetails(anime: SAnime): SAnime = SAnime.create().apply {
+        url = anime.url
+        title = anime.title
+        thumbnail_url = anime.thumbnail_url
+            ?: selectFirst("meta[property=og:image]")?.absUrl("content")?.ifEmpty { null }
+        description = selectFirst("#about .ta-full_text1")?.text()?.ifEmpty { null }
+            ?: selectFirst("meta[name=description]")?.attr("content")?.trim()?.ifEmpty { null }
+        genre = select("#about a[href*=\"/genre/\"]").joinToString { it.text() }.ifEmpty { null }
+        author = select("#persons a[href*=\"/director/\"]").joinToString { it.text() }.ifEmpty { null }
+        status = when (selectFirst("#about a[href*=\"/status/\"]")?.text()?.lowercase()) {
+            "ongoing" -> SAnime.ONGOING
+            "ended" -> SAnime.COMPLETED
+            else -> SAnime.UNKNOWN
+        }
+        initialized = true
+    }
 
-            if ("file:" !in decoded) continue
+    // ============================== Episodes ==============================
 
-            val fileContent = extractFileJson(decoded)
-            if (fileContent.isBlank()) continue
-
-            if (fileContent.startsWith("[")) {
-                runCatching {
-                    val jsonArray = json.parseToJsonElement(fileContent).jsonArray
-                    for (itemObj in jsonArray) {
-                        val itemTitle = itemObj.jsonObject["title"]?.jsonPrimitive?.content ?: ""
-                        val folder = itemObj.jsonObject["folder"]?.jsonArray
-                        val directFile = itemObj.jsonObject["file"]?.jsonPrimitive?.content
-                        val topSubtitle = itemObj.jsonObject["subtitle"]?.jsonPrimitive?.content ?: ""
-
-                        if (folder != null) {
-                            var epIndexInSeason = 1
-                            for (epObj in folder) {
-                                val targetHash = "${itemTitle.trim()}-$epIndexInSeason"
-                                val file = epObj.jsonObject["file"]?.jsonPrimitive?.content
-                                val epSubtitle = epObj.jsonObject["subtitle"]?.jsonPrimitive?.content ?: topSubtitle
-                                epIndexInSeason++
-
-                                if (targetHash.equals(hash, ignoreCase = true) || targetHash.replace(" ", "").equals(hash.replace(" ", ""), ignoreCase = true)) {
-                                    if (!file.isNullOrBlank()) {
-                                        val tracks = parseSubtitleTracks(epSubtitle)
-                                        return Pair(file, tracks)
-                                    }
-                                }
-                            }
-                        } else if (!directFile.isNullOrBlank()) {
-                            if (hash == "movie" || hash.isNotBlank()) {
-                                val tracks = parseSubtitleTracks(topSubtitle)
-                                return Pair(directFile, tracks)
-                            }
-                        }
+    private fun List<PlayerItem>.toEpisodes(anime: SAnime): List<SEpisode> {
+        var number = 0
+        return flatMapIndexed { position, item ->
+            val folder = item.folder
+            when {
+                folder != null -> folder.mapIndexed { index, episode ->
+                    SEpisode.create().apply {
+                        url = "${anime.url}#${episodeKey(item, position, index + 1)}"
+                        name = "${item.title} ${episode.title.ifEmpty { "Episode ${index + 1}" }}".trim()
+                        episode_number = (++number).toFloat()
                     }
                 }
-            } else if (fileContent.contains(".m3u8")) {
-                val topSubtitle = SUBTITLE_REGEX.find(decoded)?.groupValues?.get(1) ?: ""
-                val tracks = parseSubtitleTracks(topSubtitle)
-                return Pair(fileContent, tracks)
-            }
-        }
 
-        return Pair(M3U8_REGEX.find(html)?.groupValues?.get(1) ?: "", emptyList())
+                !item.file.isNullOrBlank() -> listOf(
+                    SEpisode.create().apply {
+                        url = "${anime.url}#$MOVIE_KEY"
+                        name = anime.title
+                        episode_number = 1F
+                    },
+                )
+
+                else -> emptyList()
+            }
+        }.distinctBy { it.url }.reversed()
     }
 
-    private fun parseSubtitleTracks(subtitleStr: String): List<Track> {
-        if (subtitleStr.isBlank()) return emptyList()
-        val unescaped = unescapeUnicode(subtitleStr)
-        val tracks = mutableListOf<Track>()
-        unescaped.split(",").forEach { entry ->
-            val trimmed = entry.trim()
-            if (trimmed.isNotBlank()) {
-                val label = trimmed.substringBefore("]").removePrefix("[").trim()
-                val url = trimmed.substringAfter("]").trim()
-                if (url.startsWith("http://") || url.startsWith("https://")) {
-                    tracks.add(Track(url, label.ifBlank { "Subtitle" }))
-                } else if (url.startsWith("//")) {
-                    tracks.add(Track("https:$url", label.ifBlank { "Subtitle" }))
-                } else if (url.startsWith("/")) {
-                    tracks.add(Track("$baseUrl$url", label.ifBlank { "Subtitle" }))
+    /** The site only fills in the player for signed-in users. */
+    private fun Document.isPlayerLocked() = selectFirst(".cc-player-login-overlay") != null
+
+    /** Decodes the Playerjs setups that the page hides in `eval(atob("…"))` scripts. */
+    private fun Document.playerItems(): List<PlayerItem> {
+        val html = outerHtml()
+        val items = ATOB_REGEX.findAll(html).flatMap { match ->
+            val script = runCatching { String(Base64.decode(match.groupValues[1], Base64.DEFAULT)) }.getOrNull()
+            val file = script?.playerFile()
+            when {
+                script == null || file == null -> emptyList()
+                file.removePrefix("[").trimStart().startsWith("{") ->
+                    runCatching { file.parseAs<List<PlayerItem>>() }.getOrDefault(emptyList())
+
+                else -> {
+                    val subtitle = SUBTITLE_REGEX.find(script)?.groupValues?.get(1)
+                    listOf(PlayerItem(file = file.unescapeJs(), subtitle = subtitle?.unescapeJs()))
                 }
             }
+        }.toList()
+
+        return items.ifEmpty {
+            // Serialising the page escapes the `&` of urls in attributes
+            listOfNotNull(M3U8_REGEX.find(html)?.value?.let { PlayerItem(file = it.replace("&amp;", "&")) })
         }
-        return tracks
     }
 
-    private fun unescapeUnicode(str: String): String {
-        val regex = Regex("""\\u([0-9a-fA-F]{4})""")
-        return regex.replace(str) { match ->
-            val codePoint = match.groupValues[1].toInt(16)
-            codePoint.toChar().toString()
-        }.replace("\\/", "/")
+    /** Decodes the escapes of a JavaScript string literal, which JSON shares. */
+    private fun String.unescapeJs(): String = runCatching { "\"$this\"".parseAs<String>() }.getOrDefault(this)
+
+    /** The `file` value of a Playerjs setup: a playlist as JSON, or the streams of a single video. */
+    private fun String.playerFile(): String? {
+        val rest = substringAfter("file:", "").trimStart()
+        val quote = rest.firstOrNull()?.takeIf { it == '\'' || it == '"' } ?: return null
+        val content = rest.substring(1)
+        val end = FILE_END_KEYS.map { content.indexOf("$quote, $it:") }.filter { it >= 0 }.minOrNull() ?: return null
+        return content.substring(0, end).ifEmpty { null }
+    }
+
+    /** Seasons are keyed by title, which survives reordering, or by position when they have none. */
+    private fun episodeKey(season: PlayerItem, position: Int, episode: Int): String {
+        val seasonKey = season.title.filterNot { it.isWhitespace() }.ifEmpty { "${position + 1}" }
+        return "$seasonKey-$episode"
+    }
+
+    // ============================ Video Links =============================
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val key = episode.url.substringAfter('#', "")
+        val document = client.get(baseUrl + episode.url.substringBefore('#'), CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        val items = document.playerItems()
+        if (items.isEmpty() && document.isPlayerLocked()) throw Exception(SIGN_IN_MESSAGE)
+
+        val sources = if (key == MOVIE_KEY) {
+            items.filter { it.folder == null }
+        } else {
+            items.flatMapIndexed { position, season ->
+                season.folder.orEmpty().filterIndexed { index, _ -> episodeKey(season, position, index + 1) == key }
+                    .map { PlayerItem(file = it.file, subtitle = it.subtitle ?: season.subtitle) }
+            }
+        }
+
+        return sources.mapNotNull { item ->
+            val file = item.file?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            Hoster(
+                hosterName = item.title.ifEmpty { name },
+                internalData = HosterData(file, item.subtitle.orEmpty()).toJsonString(),
+            )
+        }.distinctBy { it.internalData }
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val data = hoster.internalData.parseAs<HosterData>()
+        val subtitles = parseSubtitles(data.subtitle)
+        val base = baseUrl.toHttpUrl()
+        // A single stream, or one per quality: `[1080p]url,[720p]url`
+        return data.file.labelledEntries().flatMap { (label, path) ->
+            val url = base.resolve(path)?.toString() ?: return@flatMap emptyList()
+            val title = if (label.isEmpty()) hoster.hosterName else "${hoster.hosterName} - $label"
+            if (".m3u8" in url) {
+                playlistUtils.extractFromHls(
+                    playlistUrl = url,
+                    referer = "$baseUrl/",
+                    masterHeaders = headers,
+                    videoHeaders = headers,
+                    videoNameGen = { quality -> "$title - $quality" },
+                    subtitleList = subtitles,
+                )
+            } else {
+                listOf(
+                    Video(
+                        videoUrl = url,
+                        videoTitle = title,
+                        resolution = label.filter { it.isDigit() }.toIntOrNull(),
+                        headers = headers,
+                        subtitleTracks = subtitles,
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Parses a Playerjs subtitle list: `[Label]url,[Label]url`. */
+    private fun parseSubtitles(raw: String): List<Track> {
+        if (raw.isBlank()) return emptyList()
+        val base = baseUrl.toHttpUrl()
+        return raw.labelledEntries().mapNotNull { (label, path) ->
+            val url = base.resolve(path)?.toString() ?: return@mapNotNull null
+            Track(url, label.ifEmpty { "Subtitle" })
+        }
+    }
+
+    /** Splits a Playerjs list into (label, url) pairs; an unlabelled value is a single url, commas included. */
+    private fun String.labelledEntries(): List<Pair<String, String>> {
+        val value = trim()
+        if (!value.startsWith('[')) return listOfNotNull(value.ifEmpty { null }?.let { "" to it })
+        return value.split(LABEL_SPLIT_REGEX).mapNotNull { part ->
+            val entry = part.trim()
+            val path = entry.substringAfter(']').trim().ifEmpty { return@mapNotNull null }
+            entry.substringBefore(']').removePrefix("[").trim() to path
+        }
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
-        val prefQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
+        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
         return sortedWith(
-            compareByDescending<Video> { it.videoTitle.contains(prefQuality, ignoreCase = true) }
+            compareByDescending<Video> { it.videoTitle.contains(quality, ignoreCase = true) }
                 .thenByDescending { it.resolution },
         )
     }
 
     // ============================== Settings ==============================
+
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addListPreference(
             key = PREF_QUALITY_KEY,
-            title = "Preferred Quality",
             default = PREF_QUALITY_DEFAULT,
+            title = "Preferred quality",
             summary = "%s",
-            entries = listOf("1080p", "720p", "360p"),
-            entryValues = listOf("1080p", "720p", "360p"),
-        )
-        screen.addEditTextPreference(
-            key = PREF_USER_AGENT_KEY,
-            title = "User-Agent Header",
-            summary = "Custom User-Agent header for Cloudflare (Leave blank for System Default)",
-            default = "",
+            entries = QUALITIES,
+            entryValues = QUALITIES,
         )
     }
 
     companion object {
+        private const val ITEM_SELECTOR = "div[class*=\"dar-short_item\"], div[class*=\"short-story\"], div[class*=\"_item\"]"
+        private const val LINK_SELECTOR = "a[href*=\"/movies/\"], a[href*=\"/tv-series/\"]"
+
+        private const val MOVIE_KEY = "movie"
+        private val FILE_END_KEYS = listOf("poster", "default_quality", "preload")
+
+        private const val SIGN_IN_MESSAGE = "Sign in to CinemaCity in WebView to watch"
+        private val LABEL_SPLIT_REGEX = Regex(""",\s*(?=\[)""")
+        private val IMAGE_REGEX = Regex("""\.(?:webp|jpe?g|png|gif)$""", RegexOption.IGNORE_CASE)
+
         private val ATOB_REGEX = Regex("""eval\(atob\("([^"]+)"\)\)""")
-        private val M3U8_REGEX = Regex("""["']?(https?://[^"'\s]+\.m3u8[^"'\s]*)["']?""")
+        private val M3U8_REGEX = Regex("""https?://[^"'\s]+\.m3u8[^"'\s]*""")
         private val SUBTITLE_REGEX = Regex("""["']?subtitle["']?\s*:\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
 
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
-
-        private const val PREF_USER_AGENT_KEY = "pref_user_agent"
+        private val QUALITIES = listOf("1080p", "720p", "480p", "360p")
     }
 }
