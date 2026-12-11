@@ -6,7 +6,6 @@ import android.text.TextWatcher
 import android.util.Base64
 import android.widget.Button
 import android.widget.EditText
-import android.widget.Toast
 import androidx.preference.EditTextPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
@@ -44,9 +43,8 @@ abstract class GoogleDriveIndex :
     AniSource(),
     ConfigurableAnimeSource {
 
-    override val baseUrl by lazy {
-        preferences.domainList.split(",").first().removeName()
-    }
+    override val baseUrl: String
+        get() = preferences.domainList.split(",").first().removeName()
 
     private var pageToken: String? = ""
 
@@ -621,7 +619,6 @@ abstract class GoogleDriveIndex :
             setOnPreferenceChangeListener { _, newValue ->
                 try {
                     val res = preferences.edit().putString(DOMAIN_PREF_KEY, newValue as String).commit()
-                    Toast.makeText(screen.context, "Restart App to apply changes", Toast.LENGTH_LONG).show()
                     res
                 } catch (e: java.lang.Exception) {
                     e.printStackTrace()
