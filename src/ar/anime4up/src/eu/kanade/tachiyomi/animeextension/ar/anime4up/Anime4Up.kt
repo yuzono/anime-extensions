@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.ar.anime4up
 
-import android.util.Base64
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
@@ -22,15 +21,18 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parallelCatchingMapNotNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -157,25 +159,36 @@ abstract class Anime4Up :
 
     // ============================ Video Links =============================
     @Serializable
-    class WatchServerData(
-        val name: String,
-        val link: String,
-    )
+    class ServerLink(val play: String)
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.get("$baseUrl${episode.url}", CacheControl.FORCE_NETWORK).useAsJsoup()
+        val episodeUrl = "$baseUrl${episode.url}"
+        val document = client.get(episodeUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
+        val episodeId = document.selectFirst("script:containsData(episodeId)")?.data()
+            ?.let { EPISODE_ID_REGEX.find(it)?.groupValues?.get(1) }
+            ?: throw Exception("Episode id not found")
 
-        return listOf("watch_fhd", "watch_hd", "watch_SD")
-            .flatMap { input ->
-                document.selectFirst(".WatchServersEmbed form input[name='$input']")
-                    ?.attr("value")
-                    ?.let { String(Base64.decode(it, Base64.DEFAULT)) }
-                    ?.parseAs<List<WatchServerData>>()
-                    .orEmpty()
+        // The page lists opaque server ids; each one resolves to its embed url
+        val resolveUrl = episodeUrl.toHttpUrl().newBuilder()
+            .addQueryParameter("a4sl_media", "1")
+            .build()
+        val resolveHeaders = headersBuilder()
+            .set("Referer", episodeUrl)
+            .set("Accept", "application/json")
+            .build()
+
+        return document.select("#episode-servers li[data-watch]")
+            .parallelCatchingMapNotNull { server ->
+                val name = server.selectFirst(".watch-server-name")!!.text()
+                val body = FormBody.Builder()
+                    .add("ep", episodeId)
+                    .add("kind", "watch")
+                    .add("id", server.attr("data-watch"))
+                    .build()
+                val link = client.post(resolveUrl, resolveHeaders, body).parseAs<ServerLink>().play
+                Hoster(hosterUrl = link, hosterName = name).takeIf { isSupported(link) }
             }
-            .distinctBy { it.link }
-            .filter { isSupported(it.link) }
-            .map { Hoster(hosterUrl = it.link, hosterName = it.name) }
+            .distinctBy { it.hosterUrl }
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
@@ -265,6 +278,7 @@ abstract class Anime4Up :
         private const val NEXT_PAGE_SELECTOR = "div.pagination a.next"
         private const val EPISODE_SELECTOR = "#episodesList div.ep_num > a"
 
+        private val EPISODE_ID_REGEX = Regex("""episodeId\s*=\s*(\d+)""")
         private val SUPPORTED_HOSTS = listOf("drive.google", "vidyard", "ok.ru", "mp4upload", "uqload", "voe", "shared")
         private val VIDBOM_REGEX = Regex("(?:v[aie]d[bp][aoe]?m|myvii?d|segavid|v[aei]{1,2}dshar[er]?)\\.(?:com|net|org|xyz)(?::\\d+)?/(?:embed[/-])?([A-Za-z0-9]+)")
         private val DOOD_REGEX = Regex("(do*d(?:stream)?\\.(?:com?|watch|to|s[ho]|cx|la|w[sf]|pm|re|yt|stream))/[de]/([0-9a-zA-Z]+)")
