@@ -153,7 +153,11 @@ abstract class Pelisplushd : PelisPlus() {
                 .build()
                 .toString()
             genreFilter.state != 0 -> "$baseUrl/${genreFilter.toUriPart()}?page=$page"
-            tagFilter.state.isNotBlank() -> "$baseUrl/year/${tagFilter.state}?page=$page"
+            tagFilter.state.isNotBlank() -> "$baseUrl/year".toHttpUrl().newBuilder()
+                .addPathSegment(tagFilter.state.trim())
+                .addQueryParameter("page", page.toString())
+                .build()
+                .toString()
             else -> "$baseUrl/peliculas?page=$page"
         }
     }
