@@ -80,7 +80,11 @@ abstract class SupJav :
             val id = query.removePrefix(PREFIX_SEARCH)
             return searchAnimeById(id)
         }
-        return client.get("$baseUrl$langPath/?s=$query")
+        val url = "$baseUrl$langPath/".toHttpUrl().newBuilder().apply {
+            if (page > 1) addPathSegments("page/$page/")
+            addQueryParameter("s", query)
+        }.build()
+        return client.get(url)
             .useAsJsoup()
             .toAnimesPage()
     }
