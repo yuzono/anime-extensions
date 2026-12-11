@@ -209,7 +209,7 @@ abstract class AnimeGG :
     }
 
     @Serializable
-    data class GgVideo(
+    class GgVideo(
         val file: String,
         val label: String,
     )
