@@ -118,6 +118,7 @@ abstract class Asia2TV :
     // ============================== Episodes ==============================
     private fun episodeListParse(document: Document): List<SEpisode> = document.select("div.loop-episode a")
         .map(::episodeFromElement)
+        .distinctBy { it.url }
         .reversed()
 
     private fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
