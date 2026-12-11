@@ -36,7 +36,7 @@ abstract class Jable : AniSource() {
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val url = if (query.isNotEmpty()) {
             searchUrl(
-                "search/$query",
+                "search",
                 page,
                 AnimeFilterList(filters.list + defaultSearchFunctionFilter),
                 query = query,
@@ -78,7 +78,9 @@ abstract class Jable : AniSource() {
         query: String = "",
     ): HttpUrl {
         val urlBuilder = baseUrl.toHttpUrl().newBuilder()
-            .addPathSegments("$path/")
+            .addPathSegments(path)
+            .apply { if (query.isNotEmpty()) addPathSegment(query.toSearchSlug()) }
+            .addPathSegment("")
             .addQueryParameter("lang", lang.toRequestLang())
         if (tagsUpdated) {
             // load whole page for update filter tags info
@@ -201,6 +203,12 @@ abstract class Jable : AniSource() {
         return false
     }
 
+    // As the site's search form builds it; addPathSegment then encodes the % again, like its encodeURIComponent
+    private fun String.toSearchSlug(): String = replace(SPACES_REGEX, "-")
+        .replace("?", "")
+        .replace("&", "%26")
+        .replace("/", "%2F")
+
     private fun String.toRequestLang(): String {
         if (this == "ja") return "jp"
         return this
@@ -246,5 +254,6 @@ abstract class Jable : AniSource() {
 
     companion object {
         const val PREF_KEY_TAGS = "pref_key_tags"
+        private val SPACES_REGEX = Regex(" +")
     }
 }
