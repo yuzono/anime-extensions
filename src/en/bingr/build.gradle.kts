@@ -6,14 +6,19 @@ plugins {
 
 yuzono {
     name = "Bingr"
-    className = "Bingr"
-    versionCode = 5
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://bingr.one"
+        // Current domains are listed at https://bingr.fans/
+        baseUrl {
+            mirrors(
+                "https://bingr.ac",
+                "https://bingr.st",
+            )
+        }
     }
 }
 

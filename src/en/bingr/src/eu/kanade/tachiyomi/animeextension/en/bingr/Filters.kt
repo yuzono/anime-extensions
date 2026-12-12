@@ -5,87 +5,91 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 object Filters {
     open class UriPartFilter(
         displayName: String,
+        val parameter: String,
         private val vals: Array<Pair<String, String>>,
-        defaultValue: Int = 0,
-    ) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray(), defaultValue) {
+    ) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
         fun toUriPart() = vals[state].second
-        fun isDefault() = state == 0
     }
 
     class SortFilter :
         UriPartFilter(
             "Sort By",
+            "sort",
             arrayOf(
-                Pair("Trending", "TRENDING_DESC"),
-                Pair("Popularity", "POPULARITY_DESC"),
-                Pair("Score", "SCORE_DESC"),
-                Pair("Favourites", "FAVOURITES_DESC"),
-                Pair("Release Date", "START_DATE_DESC"),
+                "Trending" to "TRENDING_DESC",
+                "Popularity" to "POPULARITY_DESC",
+                "Score" to "SCORE_DESC",
+                "Favourites" to "FAVOURITES_DESC",
+                "Release Date" to "START_DATE_DESC",
             ),
         )
 
     class FormatFilter :
         UriPartFilter(
             "Format",
+            "format",
             arrayOf(
-                Pair("All", ""),
-                Pair("TV Series", "TV"),
-                Pair("TV Short", "TV_SHORT"),
-                Pair("Movie", "MOVIE"),
-                Pair("Special", "SPECIAL"),
-                Pair("OVA", "OVA"),
-                Pair("ONA", "ONA"),
-                Pair("Music", "MUSIC"),
+                "All" to "",
+                "TV Series" to "TV",
+                "TV Short" to "TV_SHORT",
+                "Movie" to "MOVIE",
+                "Special" to "SPECIAL",
+                "OVA" to "OVA",
+                "ONA" to "ONA",
+                "Music" to "MUSIC",
             ),
         )
 
     class StatusFilter :
         UriPartFilter(
             "Status",
+            "status",
             arrayOf(
-                Pair("All", ""),
-                Pair("Finished", "FINISHED"),
-                Pair("Releasing", "RELEASING"),
-                Pair("Not Yet Released", "NOT_YET_RELEASED"),
-                Pair("Cancelled", "CANCELLED"),
-                Pair("Hiatus", "HIATUS"),
+                "All" to "",
+                "Finished" to "FINISHED",
+                "Releasing" to "RELEASING",
+                "Not Yet Released" to "NOT_YET_RELEASED",
+                "Cancelled" to "CANCELLED",
+                "Hiatus" to "HIATUS",
             ),
         )
 
     class SeasonFilter :
         UriPartFilter(
             "Season",
+            "season",
             arrayOf(
-                Pair("All", ""),
-                Pair("Winter", "WINTER"),
-                Pair("Spring", "SPRING"),
-                Pair("Summer", "SUMMER"),
-                Pair("Fall", "FALL"),
+                "All" to "",
+                "Winter" to "WINTER",
+                "Spring" to "SPRING",
+                "Summer" to "SUMMER",
+                "Fall" to "FALL",
             ),
         )
 
     class GenreFilter :
         UriPartFilter(
             "Genre",
+            "genre",
             arrayOf(
-                Pair("All", ""),
-                Pair("Action", "Action"),
-                Pair("Adventure", "Adventure"),
-                Pair("Comedy", "Comedy"),
-                Pair("Drama", "Drama"),
-                Pair("Fantasy", "Fantasy"),
-                Pair("Horror", "Horror"),
-                Pair("Mahou Shoujo", "Mahou Shoujo"),
-                Pair("Mecha", "Mecha"),
-                Pair("Music", "Music"),
-                Pair("Mystery", "Mystery"),
-                Pair("Psychological", "Psychological"),
-                Pair("Romance", "Romance"),
-                Pair("Sci-Fi", "Sci-Fi"),
-                Pair("Slice of Life", "Slice of Life"),
-                Pair("Sports", "Sports"),
-                Pair("Supernatural", "Supernatural"),
-                Pair("Thriller", "Thriller"),
+                "All" to "",
+                "Action" to "Action",
+                "Adventure" to "Adventure",
+                "Comedy" to "Comedy",
+                "Drama" to "Drama",
+                "Fantasy" to "Fantasy",
+                "Horror" to "Horror",
+                "Mahou Shoujo" to "Mahou Shoujo",
+                "Mecha" to "Mecha",
+                "Music" to "Music",
+                "Mystery" to "Mystery",
+                "Psychological" to "Psychological",
+                "Romance" to "Romance",
+                "Sci-Fi" to "Sci-Fi",
+                "Slice of Life" to "Slice of Life",
+                "Sports" to "Sports",
+                "Supernatural" to "Supernatural",
+                "Thriller" to "Thriller",
             ),
         )
 }
