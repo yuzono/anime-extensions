@@ -13,7 +13,7 @@ yuzono {
 
     source {
         lang = "fr"
-        baseUrl = "https://french-anime.com"
+        baseUrl = "https://ww1.french-anime.com"
     }
 }
 
