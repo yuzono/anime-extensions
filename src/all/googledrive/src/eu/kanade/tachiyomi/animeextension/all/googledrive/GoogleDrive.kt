@@ -39,9 +39,9 @@ import org.jsoup.nodes.Document
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Locale
 import java.util.TimeZone
-import java.util.concurrent.ConcurrentHashMap
 
 @Source
 abstract class GoogleDrive :
@@ -66,8 +66,12 @@ abstract class GoogleDrive :
             add("Host", "drive.google.com")
         }.build()
 
-    // Next page cursor of each listing (folder, plus the query when searching)
-    private val pageTokens = ConcurrentHashMap<String, String>()
+    // Next page cursor of each listing (folder, plus the query when searching), least recently used dropped first
+    private val pageTokens: MutableMap<String, String> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, String>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>) = size > MAX_PAGE_TOKENS
+        },
+    )
 
     // ============================== Popular ===============================
 
@@ -574,6 +578,8 @@ abstract class GoogleDrive :
         private val VERSION_REGEX = Regex(""""([^"]+web-frontend[^"]+)"""")
         private val JSON_REGEX = Regex("""(?:)\s*(\{(.+)\})\s*(?:)""", RegexOption.DOT_MATCHES_ALL)
         private const val BOUNDARY = "=====vc17a3rwnndj====="
+
+        private const val MAX_PAGE_TOKENS = 32
 
         private val ITEM_NUMBER_REGEX = Regex(""" - (?:S\d+E)?(\d+)\b""")
         private val LEADING_TAG_REGEX = Regex("""^\[\w+\] ?""")
