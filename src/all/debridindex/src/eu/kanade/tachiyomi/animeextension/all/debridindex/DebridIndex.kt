@@ -129,6 +129,8 @@ abstract class DebridIndex :
         return listOf(Video(videoUrl = episode.url, videoTitle = episode.name.split("/").last())).toHosterList()
     }
 
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
+
     // ============================= Utilities ==============================
     // The preference screen stores PREF_TOKEN_DEFAULT until a token is entered
     private fun requireToken(): String = preferences.getString(PREF_TOKEN_KEY, null)
