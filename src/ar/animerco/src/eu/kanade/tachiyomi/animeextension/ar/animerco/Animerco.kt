@@ -22,7 +22,6 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
-import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
@@ -32,10 +31,8 @@ import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
-import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
@@ -205,14 +202,36 @@ abstract class Animerco :
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(baseUrl + episode.url, CacheControl.FORCE_NETWORK).useAsJsoup()
-        // The embed url says which extractor to use, so resolve it here: servers no extractor
-        // supports used to yield no videos, and are left out
+        // Each server links a signed player page. It either embeds the hoster, whose url says which
+        // extractor to use (servers no extractor supports are left out), or plays the site's own
+        // Vidrco streams
         return document.select(SERVER_SELECTOR).parallelCatchingMapNotNull { player ->
             val name = player.selectFirst("span.server")?.text()
-            val url = getPlayerUrl(player) ?: return@parallelCatchingMapNotNull null
+            val playerUrl = player.absUrl("data-embed-url").ifEmpty { return@parallelCatchingMapNotNull null }
+            val page = client.get(playerUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
+            val url = page.selectFirst("iframe[src]")?.absUrl("src")?.ifEmpty { null }
+            if (url == null) {
+                val videos = siteVideos(page, name ?: "Vidrco")
+                if (videos.isEmpty()) return@parallelCatchingMapNotNull null
+                return@parallelCatchingMapNotNull Hoster(hosterUrl = playerUrl, hosterName = name ?: "Vidrco", videoList = videos)
+            }
             if (serverOf(url, name.orEmpty()) == null) return@parallelCatchingMapNotNull null
             Hoster(hosterUrl = url, hosterName = name ?: url.toHttpUrlOrNull()?.host ?: url)
         }
+    }
+
+    private fun siteVideos(page: Document, name: String): List<Video> {
+        // The streams only answer with the site as Referer
+        val videoHeaders = headers.newBuilder().set("Referer", "$baseUrl/").build()
+        val variants = page.selectFirst("mirai-quality-group[data-variants]")
+            ?.attr("data-variants")
+            ?.parseAs<List<VariantDto>>()
+            .orEmpty()
+        if (variants.isNotEmpty()) {
+            return variants.map { Video(videoUrl = it.file, videoTitle = "$name: ${it.label}", headers = videoHeaders) }
+        }
+        val src = page.selectFirst("video#mirai-video")?.absUrl("src")?.ifEmpty { null } ?: return emptyList()
+        return listOf(Video(videoUrl = src, videoTitle = name, headers = videoHeaders))
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
@@ -265,23 +284,10 @@ abstract class Animerco :
         else -> null
     }
 
-    private suspend fun getPlayerUrl(player: Element): String? {
-        val body = FormBody.Builder()
-            .add("action", "player_ajax")
-            .add("post", player.attr("data-post"))
-            .add("nume", player.attr("data-nume"))
-            .add("type", player.attr("data-type"))
-            .build()
-
-        return client.post("$baseUrl/wp-admin/admin-ajax.php", body)
-            .parseAs<PlayerDto>()
-            .embedUrl
-            ?.takeIf(String::isNotBlank)
-    }
-
     @Serializable
-    private class PlayerDto(
-        @SerialName("embed_url") val embedUrl: String? = null,
+    private class VariantDto(
+        val file: String,
+        val label: String,
     )
 
     // ============================== Filters ===============================
