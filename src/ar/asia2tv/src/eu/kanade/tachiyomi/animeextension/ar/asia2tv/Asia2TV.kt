@@ -172,7 +172,7 @@ abstract class Asia2TV :
     }
 
     private fun serverFor(url: String, name: String): Server? = servers.firstOrNull { server -> server.keywords.any(url::contains) }
-        ?: servers.firstOrNull { server -> server.names.any { it.equals(name, ignoreCase = true) } }
+        ?: servers.firstOrNull { server -> server.names.any { name.contains(it, ignoreCase = true) } }
 
     private suspend fun yodboxVideos(url: String): List<Video> {
         val doc = client.get(url).useAsJsoup()
