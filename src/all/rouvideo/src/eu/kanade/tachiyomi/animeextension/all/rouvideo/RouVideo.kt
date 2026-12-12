@@ -289,6 +289,12 @@ abstract class RouVideo : AniSource() {
             field = value
         }
 
+    // Details of several videos can load at once
+    @Synchronized
+    private fun addSavedTags(tags: Set<Tag>) {
+        savedTags = savedTags.plus(tags)
+    }
+
     private fun loadTagListFromPreferences(): Set<Tag> = preferences.getStringSet(TAG_LIST_PREF, emptySet())
         ?.mapNotNull { Tag(it, it) }
         ?.toSet()
@@ -348,7 +354,7 @@ abstract class RouVideo : AniSource() {
     }
 
     private fun RouVideoDto.Video.toDetails(resolution: String? = null): SAnime {
-        savedTags = savedTags.plus(getTagList())
+        addSavedTags(getTagList())
 
         return toSAnime()
             .apply {
