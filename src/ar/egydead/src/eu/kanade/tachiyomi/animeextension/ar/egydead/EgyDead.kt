@@ -3,8 +3,13 @@ package eu.kanade.tachiyomi.animeextension.ar.egydead
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
+import aniyomi.lib.filemoonextractor.FilemoonExtractor
+import aniyomi.lib.megamaxmultiserver.MegaMaxMultiServer
 import aniyomi.lib.mixdropextractor.MixDropExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
+import aniyomi.lib.uqloadextractor.UqloadExtractor
+import aniyomi.lib.vidhideextractor.VidHideExtractor
+import aniyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -19,6 +24,7 @@ import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -221,73 +227,111 @@ abstract class EgyDead :
     // ================================== video urls ==================================
 
     private val doodExtractor by lazy { DoodExtractor(client) }
+    private val filemoonExtractor by lazy { FilemoonExtractor(client) }
+    private val megaMax by lazy { MegaMaxMultiServer(client, headers) }
     private val mixDropExtractor by lazy { MixDropExtractor(client) }
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
+    private val uqloadExtractor by lazy { UqloadExtractor(client) }
+    private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
+    private val voeExtractor by lazy { VoeExtractor(client, headers) }
+
+    private val filemoonHeaders
+        get() = headers.newBuilder()
+            .set("X-Embed-Origin", baseUrl.toHttpUrl().host)
+            .build()
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val requestBody = FormBody.Builder().add("View", "1").build()
         val document = client.post(baseUrl + episode.url, requestBody).useAsJsoup()
-        return document.select("ul.serversList li").mapNotNull {
+        return document.select(SERVER_SELECTOR).mapNotNull {
             val url = it.absUrl("data-link")
-            val server = serverOf(url) ?: return@mapNotNull null
-            Hoster(hosterUrl = url, hosterName = server.label)
+            val name = it.text()
+            val server = serverOf(url, name) ?: return@mapNotNull null
+            Hoster(hosterUrl = url, hosterName = name.ifEmpty { server.label })
         }
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val url = hoster.hosterUrl
-        return when (serverOf(url)) {
-            Server.DOOD -> withContext(Dispatchers.IO) {
-                listOfNotNull(doodExtractor.videoFromUrl(url, "Dood mirror"))
-            }
+        val server = serverOf(hoster.hosterUrl, hoster.hosterName) ?: return emptyList()
+        if (server != Server.MEGAMAX) return extractVideos(server, hoster.hosterUrl, "${hoster.hosterName} - ")
 
-            Server.MIXDROP -> withContext(Dispatchers.IO) {
-                mixDropExtractor.videoFromUrl(url)
-            }
+        // MegaMax lists every quality of the file on several hosts
+        val mirrors = withContext(Dispatchers.IO) { megaMax.extractUrls(hoster.hosterUrl) }
+        return mirrors.parallelCatchingFlatMap { mirror ->
+            val mirrorServer = serverOf(mirror.url, mirror.name)?.takeIf { it != Server.MEGAMAX }
+                ?: return@parallelCatchingFlatMap emptyList()
+            extractVideos(mirrorServer, mirror.url, "${mirror.name} ${mirror.quality} - ")
+        }
+    }
 
-            Server.STREAMHIDE -> {
-                val script = client.get(url).useAsJsoup().selectFirst("script:containsData(sources)")!!.data()
-                val streamLink = SOURCES_FILE_REGEX.find(script)!!.groupValues[1]
-                val quality = QUALITY_LABELS_REGEX.find(script)!!.groupValues[1]
-                listOf(Video(videoUrl = streamLink, videoTitle = "StreamHide: $quality"))
-            }
+    private suspend fun extractVideos(server: Server, url: String, prefix: String): List<Video> = when (server) {
+        Server.MEGAMAX -> emptyList()
 
-            Server.STREAMWISH -> streamWishExtractor.videosFromUrl(url)
+        Server.DOOD -> withContext(Dispatchers.IO) {
+            listOfNotNull(doodExtractor.videoFromUrl(url, prefix))
+        }
 
-            Server.MIRROR -> {
-                val data = client.get(url).useAsJsoup().selectFirst("script:containsData(sources)")!!.data()
-                val streamLink = SOURCES_FILE_REGEX.find(data)!!.groupValues[1]
-                listOf(Video(videoUrl = streamLink, videoTitle = "Mirror: High Quality"))
-            }
+        Server.MIXDROP -> withContext(Dispatchers.IO) {
+            mixDropExtractor.videoFromUrl(url, prefix = prefix)
+        }
 
-            Server.UQLOAD -> {
-                val newURL = url.replace("https://uqload.co/", "https://www.uqload.co/")
-                val data = client.get(newURL).useAsJsoup().selectFirst("script:containsData(sources)")!!.data()
-                val streamLink = data.substringAfter("sources: [\"").substringBefore("\"]")
-                listOf(Video(videoUrl = streamLink, videoTitle = "Uqload: Mirror"))
-            }
+        Server.STREAMWISH -> streamWishExtractor.videosFromUrl(url) { "$prefix$it" }
 
-            null -> emptyList()
+        Server.VIDHIDE -> vidHideExtractor.videosFromUrl(url) { "$prefix$it" }
+
+        Server.FILEMOON -> withContext(Dispatchers.IO) {
+            filemoonExtractor.videosFromUrl(url, prefix, filemoonHeaders, "$baseUrl/")
+        }
+
+        Server.VOE -> withContext(Dispatchers.IO) {
+            voeExtractor.videosFromUrl(url, prefix)
+        }
+
+        Server.UQLOAD -> uqloadExtractor.videosFromUrl(url, prefix)
+
+        Server.STREAMHIDE -> {
+            val script = client.get(url).useAsJsoup().selectFirst("script:containsData(sources)")!!.data()
+            val streamLink = SOURCES_FILE_REGEX.find(script)!!.groupValues[1]
+            val quality = QUALITY_LABELS_REGEX.find(script)!!.groupValues[1]
+            listOf(Video(videoUrl = streamLink, videoTitle = "StreamHide: $quality"))
+        }
+
+        Server.MIRROR -> {
+            val data = client.get(url).useAsJsoup().selectFirst("script:containsData(sources)")!!.data()
+            val streamLink = SOURCES_FILE_REGEX.find(data)!!.groupValues[1]
+            listOf(Video(videoUrl = streamLink, videoTitle = "Mirror: High Quality"))
         }
     }
 
     private enum class Server(val label: String) {
+        MEGAMAX("MegaMax"),
         DOOD("Dood"),
         MIXDROP("MixDrop"),
-        STREAMHIDE("StreamHide"),
         STREAMWISH("StreamWish"),
-        MIRROR("Mirror"),
+        VIDHIDE("EarnVids"),
+        FILEMOON("Byse"),
+        VOE("Voe"),
         UQLOAD("Uqload"),
+        STREAMHIDE("StreamHide"),
+        MIRROR("Mirror"),
     }
 
-    private fun serverOf(url: String): Server? = when {
-        DOOD_REGEX.containsMatchIn(url) -> Server.DOOD
-        url.contains("mdbekjwqa") -> Server.MIXDROP
-        url.contains("ahvsh") -> Server.STREAMHIDE
-        STREAMWISH_REGEX.containsMatchIn(url) -> Server.STREAMWISH
-        url.contains("fanakishtuna") -> Server.MIRROR
-        url.contains("uqload") -> Server.UQLOAD
-        else -> null
+    // The site's server names outlive its hosts, so match either
+    private fun serverOf(url: String, name: String): Server? {
+        val label = name.lowercase()
+        return when {
+            "megamax" in label || MEGAMAX_REGEX.containsMatchIn(url) -> Server.MEGAMAX
+            "dood" in label || DOOD_REGEX.containsMatchIn(url) || "playmogo" in url -> Server.DOOD
+            "mixdrop" in label || MIXDROP_REGEX.containsMatchIn(url) -> Server.MIXDROP
+            "streamhg" in label || "streamwish" in label || STREAMWISH_REGEX.containsMatchIn(url) -> Server.STREAMWISH
+            "earnvids" in label || "vidhide" in label || "morencius" in url -> Server.VIDHIDE
+            "byse" in label || "byse" in url -> Server.FILEMOON
+            "voe" == label || "voe.sx" in url -> Server.VOE
+            "uqload" in label || "uqload" in url -> Server.UQLOAD
+            "ahvsh" in url -> Server.STREAMHIDE
+            "fanakishtuna" in url -> Server.MIRROR
+            else -> null
+        }
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
@@ -321,8 +365,12 @@ abstract class EgyDead :
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
 
+        private const val SERVER_SELECTOR = "div.mob-servers li[data-link], ul.serversList li[data-link]"
+
+        private val MEGAMAX_REGEX = Regex("""\.sbs/iframe/""")
+        private val MIXDROP_REGEX = Regex("mixdrop|mxdrop|mdbekjwqa")
         private val DOOD_REGEX = Regex("(do*d(?:stream)?\\.(?:com?|watch|to|s[ho]|cx|la|w[sf]|pm|re|yt|stream))/[de]/([0-9a-zA-Z]+)|ds2play")
-        private val STREAMWISH_REGEX = Regex("ajmidyad|alhayabambi|atabknh[ks]|https://.*\\.sbs/e/")
+        private val STREAMWISH_REGEX = Regex("ajmidyad|alhayabambi|atabknh[ks]|hgcloud|streamwish|https://.*\\.sbs/e/")
         private val EPISODE_NUMBER_REGEX = Regex("""حلقة\s*(\d+(?:\.\d+)?)""")
         private val NUMBER_REGEX = Regex("""\d+(?:\.\d+)?""")
         private val SOURCES_FILE_REGEX = Regex("sources:\\s*\\[\\{\\s*\\t*file:\\s*[\"']([^\"']+)")
