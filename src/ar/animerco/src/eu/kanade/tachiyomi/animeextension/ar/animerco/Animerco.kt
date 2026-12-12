@@ -136,7 +136,8 @@ abstract class Animerco :
             document.selectFirst("div.media-story p")?.also {
                 append(it.text())
             }
-            document.selectFirst("div.media-title > h3")?.also {
+            // On movie pages this heading is a tagline, not another title
+            document.selectFirst("div.media-title > h3")?.takeUnless { document.location().contains("/movies/") }?.also {
                 append("\n\nAlternative title: " + it.text())
             }
         }
