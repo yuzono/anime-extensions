@@ -174,6 +174,7 @@ abstract class SupJav :
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val url = noRedirectClient.get(hoster.hosterUrl, protectorHeaders, ensureSuccess = false)
             .use { it.headers["location"] }
+            ?.takeUnless(String::isEmpty)
             ?: return emptyList()
 
         return withContext(Dispatchers.IO) {
