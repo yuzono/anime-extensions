@@ -1,15 +1,17 @@
 package eu.kanade.tachiyomi.animeextension.pt.animesdrive
 
 import aniyomi.lib.bloggerextractor.BloggerExtractor
-import eu.kanade.tachiyomi.animeextension.pt.animesdrive.extractors.UniversalExtractor
+import aniyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
+import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
@@ -79,7 +81,7 @@ abstract class AnimesDrive : DooPlay() {
         ?: ""
 
     fun Document.getAlternativeTitle(): String = select("$additionalInfoSelector p")
-        .first { it.text().contains("Título Alternativo") }
+        .firstOrNull { it.text().contains("Título Alternativo") }
         ?.let { it.text() + "\n" }
         ?: ""
 
@@ -112,29 +114,39 @@ abstract class AnimesDrive : DooPlay() {
         }
     }
 
+    // ============================== Episodes ==============================
+    override fun episodeListSelector(): String = ".episodios-grid > .episode-card"
+
+    override fun episodeFromElement(element: Element, seasonName: String): SEpisode = SEpisode.create().apply {
+        val anchor = element.selectFirst(".episode-title a")!!
+        val episodeName = anchor.ownText()
+        name = "$episodeSeasonPrefix $seasonName x $episodeName"
+        episode_number = element.attr("data-episode-number").toFloatOrNull() ?: 0F
+        setUrlWithoutDomain(anchor.attr("href"))
+    }
+
     // ============================ Video Links =============================
     override fun videoListParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
-        val players = document.select("ul#playeroptionsul li")
+        val players = document.select(".animeq-player__server, ul#playeroptionsul li")
         return players.parallelCatchingFlatMapBlocking(::getPlayerVideos)
     }
 
     private val bloggerExtractor by lazy { BloggerExtractor(client) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
-
     private suspend fun getPlayerVideos(player: Element): List<Video> {
-        val name = player.selectFirst("span.title")!!.text()
+        val name = player.attr("data-source-name").ifEmpty { player.selectFirst("span.title")!!.text() }
             .run {
                 when (this.uppercase()) {
                     "SD" -> "360p"
                     "HD" -> "720p"
-                    "SD/HD", "SD / HD" -> "720p"
+                    "SD/HD", "SD / HD", "MOBILE / CELULAR" -> "720p"
                     "FHD", "FULLHD", "FULLHD / HLS" -> "1080p"
                     else -> this
                 }
             }
 
-        val url = getPlayerUrl(player)
+        val url = getPlayerUrl(player) ?: return emptyList()
 
         val videos = when {
             "blogger.com" in url -> bloggerExtractor.videosFromUrl(url, headers)
@@ -143,10 +155,7 @@ abstract class AnimesDrive : DooPlay() {
                 val videoUrl = url.toHttpUrl().queryParameter("source") ?: return emptyList()
 
                 val videoHeaders = headers.newBuilder()
-                    .add("Accept", "*/*")
-                    .add("Host", videoUrl.toHttpUrl().host)
-                    .add("Origin", "https://${url.toHttpUrl().host}")
-                    .add("Referer", "https://${url.toHttpUrl().host}/")
+                    .set("Referer", "https://${baseUrl.toHttpUrl().host}/")
                     .build()
 
                 return listOf(
@@ -160,14 +169,20 @@ abstract class AnimesDrive : DooPlay() {
         if (videos.isEmpty()) {
             return universalExtractor.videosFromUrl(url, headers, name)
         }
+
         return videos
     }
 
-    private suspend fun getPlayerUrl(player: Element): String {
-        val type = player.attr("data-type")
-        val id = player.attr("data-post")
-        val num = player.attr("data-nume")
-        return client.newCall(GET("$baseUrl/wp-json/dooplayer/v2/$id/$type/$num"))
+    private suspend fun getPlayerUrl(player: Element): String? {
+        val id = player.parents()
+            .selectFirst("meta#dooplay-ajax-counter")
+            ?.attr("data-postid")
+            ?: return null
+        val num = player.attr("data-animeq-switch")
+            .toIntOrNull()?.plus(1)
+            ?: player.attr("data-nume")
+
+        return client.newCall(GET("$baseUrl/wp-json/dooplayer/v2/$id/tv/$num"))
             .awaitSuccess().bodyString()
             .substringAfter("\"embed_url\":\"")
             .substringBefore("\",")
@@ -266,6 +281,18 @@ abstract class AnimesDrive : DooPlay() {
         )
 
     // ============================= Utilities ==============================
+    override val animeMenuSelector = ".pag_episodes a:has(.fa-list)"
+
+    override fun getRealAnimeDoc(document: Document): Document {
+        val menu = document.selectFirst(animeMenuSelector)
+        return if (menu != null) {
+            val originalUrl = menu.attr("href")
+            val req = client.newCall(GET(originalUrl, headers)).execute()
+            req.asJsoup()
+        } else {
+            document
+        }
+    }
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(videoSortPrefKey, videoSortPrefDefault)!!
 
