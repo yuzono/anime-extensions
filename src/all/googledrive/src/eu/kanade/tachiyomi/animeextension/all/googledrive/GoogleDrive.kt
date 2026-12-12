@@ -67,9 +67,10 @@ abstract class GoogleDrive :
     // ============================== Popular ===============================
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        require(!baseUrlInternal.isNullOrEmpty()) { "Enter drive path(s) in extension settings." }
+        val driveUrl = baseUrlInternal
+        require(!driveUrl.isNullOrEmpty()) { "Enter drive path(s) in extension settings." }
 
-        return parsePage(folderUrl(baseUrlInternal!!), page)
+        return parsePage(folderUrl(driveUrl), page)
     }
 
     // =============================== Search ===============================
