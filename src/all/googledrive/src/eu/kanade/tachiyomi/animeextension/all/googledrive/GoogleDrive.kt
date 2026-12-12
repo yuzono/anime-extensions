@@ -29,6 +29,7 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toHex
 import keiyoushi.utils.toJsonString
+import keiyoushi.utils.tryParse
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -37,6 +38,9 @@ import okio.ProtocolException
 import org.jsoup.nodes.Document
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
 @Source
@@ -248,7 +252,6 @@ abstract class GoogleDrive :
                     scanlator = parsed.info!!.size
                     url = parsed.url
                     episode_number = 1F
-                    date_upload = -1L
                 },
             )
         }
@@ -294,7 +297,7 @@ abstract class GoogleDrive :
                                 episode_number =
                                     ITEM_NUMBER_REGEX.find(it.title.trimInfo())?.groupValues?.get(1)
                                         ?.toFloatOrNull() ?: (index + 1).toFloat()
-                                date_upload = -1L
+                                date_upload = dateFormat.tryParse(it.createdDate)
                                 scanlator = if (preferences.scanlatorOrder) {
                                     "/$pathName • $size"
                                 } else {
@@ -590,6 +593,10 @@ abstract class GoogleDrive :
         private const val BOUNDARY = "=====vc17a3rwnndj====="
 
         private val ITEM_NUMBER_REGEX = Regex(""" - (?:S\d+E)?(\d+)\b""")
+
+        private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
     }
 
     private val SharedPreferences.domainList

@@ -13,6 +13,7 @@ class PostResponse(
         val title: String,
         val mimeType: String,
         val fileSize: String? = null,
+        val createdDate: String? = null,
     )
 }
 
