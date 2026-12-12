@@ -25,6 +25,7 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -262,12 +263,12 @@ abstract class RouVideo : AniSource() {
      */
     private suspend fun fetchTagsListOnce() {
         if (!this::tagsArray.isInitialized) {
-            runCatching {
+            catchingFailures {
                 val tags = client.get("$videoUrl/cat", docHeaders).useAsJsoup().let(::tagsListParse)
                 if (tags.isNotEmpty()) {
                     tagsArray = tags
                 }
-            }.onFailure { it.printStackTrace() }
+            }
         }
     }
 
@@ -296,14 +297,14 @@ abstract class RouVideo : AniSource() {
     private lateinit var hotSearch: Set<String>
 
     private suspend fun updateHotSearch() {
-        runCatching {
+        catchingFailures {
             val keywords = client.get("$videoUrl/search", docHeaders).useAsJsoup().let(::hotSearchParse)
             hotSearch = if (!this::hotSearch.isInitialized) {
                 keywords
             } else {
                 hotSearch.plus(keywords)
             }
-        }.onFailure { it.printStackTrace() }
+        }
     }
 
     private fun hotSearchParse(document: Document): Set<String> = document.nextData()
@@ -363,10 +364,10 @@ abstract class RouVideo : AniSource() {
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = coroutineScope {
         val related = async {
-            runCatching { fetchVideoPage(anime.url)?.relatedVideos }.getOrNull().orEmpty().map { it.toSAnime() }
+            catchingFailures { fetchVideoPage(anime.url)?.relatedVideos }.orEmpty().map { it.toSAnime() }
         }
         val watching = async {
-            runCatching { fetchWatching().animes }.getOrNull().orEmpty()
+            catchingFailures { fetchWatching().animes }.orEmpty()
         }
 
         listOf(
@@ -397,6 +398,16 @@ abstract class RouVideo : AniSource() {
     }
 
     // ============================= Utilities ==============================
+
+    // runCatching would also swallow the coroutine's cancellation
+    private inline fun <T> catchingFailures(block: () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        e.printStackTrace()
+        null
+    }
 
     private val resolutionRegex = Regex("""Resolution: (\d+)p""")
 
