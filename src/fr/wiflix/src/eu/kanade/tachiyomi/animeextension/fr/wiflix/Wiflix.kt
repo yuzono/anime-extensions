@@ -55,6 +55,9 @@ abstract class Wiflix : DataLifeEngine() {
 
     override fun popularAnimeUrl(page: Int): String = "$baseUrl/serie-en-streaming/page/$page/"
 
+    // No #dle-content wrapper; search pages also list recommendations outside div.full-wrap
+    override fun popularAnimeSelector(): String = "div.full-wrap > div.mov"
+
     // ============================== Episodes ==============================
 
     override fun episodeListParse(document: Document): List<SEpisode> = document.select(".hostsblock div:has(a[href*=https])")
