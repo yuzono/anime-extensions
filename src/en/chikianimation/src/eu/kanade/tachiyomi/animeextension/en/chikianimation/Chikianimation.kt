@@ -132,32 +132,42 @@ abstract class Chikianimation :
         initialized = true
     }
 
+    // The list is already newest first, and its labels can't be ordered by number across seasons
     private fun parseEpisodes(document: Document): List<SEpisode> = document.select(EPISODE_SELECTOR).mapNotNull { item ->
         val link = item.selectFirst("a") ?: return@mapNotNull null
         val path = link.absUrl("href").toHttpUrlOrNull()?.encodedPath ?: return@mapNotNull null
-        val (label, number) = parseEpisodeLabel(item.selectFirst(".epl-num, .num-epi")?.text().orEmpty()) ?: return@mapNotNull null
+        val label = item.selectFirst(".epl-num, .num-epi")?.text()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val (episodeName, number) = parseEpisodeLabel(label)
         SEpisode.create().apply {
             url = path
-            name = "Episode $label"
-            episode_number = number
+            name = episodeName
+            number?.let { episode_number = it }
             date_upload = synchronized(dateFormat) { dateFormat.tryParse(item.selectFirst(".epl-date")?.text()) }
             scanlator = item.selectFirst(".epl-sub .status")?.text()?.takeIf { it.isNotEmpty() } ?: "Sub"
         }
-    }.distinctBy { it.url }.sortedByDescending { it.episode_number }
+    }.distinctBy { it.url }
+
+    // Labels are free text: "12", "1 to 6", "S2-283[377]" (a later season's episode with its overall number),
+    // "S1-Part 3", "Full Anime". The overall number keeps the numbers rising across seasons.
+    private fun parseEpisodeLabel(label: String): Pair<String, Float?> {
+        val season = SEASON_REGEX.find(label)
+        val rest = label.substring(season?.value?.length ?: 0)
+        val title = if (rest.firstOrNull()?.isDigit() == true) "Episode $rest" else rest
+        val name = season?.let { "Season ${it.groupValues[1]} $title".trimEnd() } ?: title
+        val overall = season?.let { BRACKET_REGEX.find(rest)?.groupValues?.get(1)?.let(::lastEpisodeNumber) }
+        return name to (overall ?: lastEpisodeNumber(rest.substringBefore('[').substringBefore('(')))
+    }
 
     // A post can be one video that covers several episodes ("73 to 89"), so it stays a single entry,
     // numbered by its last episode so that watching it counts as having seen all of them
-    private fun parseEpisodeLabel(value: String): Pair<String, Float>? {
+    private fun lastEpisodeNumber(value: String): Float? {
         RANGE_REGEX.find(value)?.let { match ->
             val start = match.groupValues[1].toFloatOrNull()
             val end = match.groupValues[2].toFloatOrNull()
-            if (start != null && end != null && start < end) return "${start.display()}-${end.display()}" to end
+            if (start != null && end != null && start < end) return end
         }
-        val number = NUMBER_REGEX.find(value)?.groupValues?.get(1)?.toFloatOrNull() ?: return null
-        return number.display() to number
+        return NUMBER_REGEX.find(value)?.groupValues?.get(1)?.toFloatOrNull()
     }
-
-    private fun Float.display(): String = toString().removeSuffix(".0")
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val pageUrl = "$baseUrl${episode.url}"
@@ -274,6 +284,8 @@ abstract class Chikianimation :
 
         private val RANGE_REGEX = Regex("""(?<!\d)(\d+(?:\.\d+)?)\s*(?:to|through|[-–—])\s*(\d+(?:\.\d+)?)(?!\d)""", RegexOption.IGNORE_CASE)
         private val NUMBER_REGEX = Regex("""(?<![\d.])(\d+(?:\.\d+)?)(?![\d.])""")
+        private val SEASON_REGEX = Regex("""^S\s*(\d+)\s*[-=]*\s*""")
+        private val BRACKET_REGEX = Regex("""[\[(]+([^\[\]()]*)""")
 
         private const val SERVER_STREAMTAPE = "StreamTape"
         private const val SERVER_DAILYMOTION = "Dailymotion"
