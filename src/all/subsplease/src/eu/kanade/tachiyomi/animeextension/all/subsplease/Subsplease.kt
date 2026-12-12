@@ -49,13 +49,7 @@ abstract class Subsplease :
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val schedule = client.get(apiUrl("schedule")).parseAs<ScheduleDto>().schedule
-        val animeList = schedule.values.flatten().map { item ->
-            SAnime.create().apply {
-                title = item.title
-                url = "/shows/${item.page}"
-                thumbnail_url = item.imageUrl.toThumbnailUrl()
-            }
-        }
+        val animeList = schedule.values.flatten().map { it.toSAnime(baseUrl) }
         return AnimesPage(animeList, hasNextPage = false)
     }
 
@@ -71,7 +65,7 @@ abstract class Subsplease :
 
         val animeList = client.get(url, latestHeaders).parseAs<JsonElement>().toReleases()
             .distinctBy { it.page }
-            .mapNotNull { it.toSAnime() }
+            .mapNotNull { it.toSAnime(baseUrl) }
 
         // Stop at page 2 to prevent requesting page 3, which returns "error: limit reached"
         return AnimesPage(animeList, hasNextPage = page < 2)
@@ -83,20 +77,9 @@ abstract class Subsplease :
         // One entry per release: keep each show once
         val animeList = client.get(apiUrl("search", "s" to query)).parseAs<JsonElement>().toReleases()
             .distinctBy { it.page }
-            .mapNotNull { it.toSAnime() }
+            .mapNotNull { it.toSAnime(baseUrl) }
         return AnimesPage(animeList, hasNextPage = false)
     }
-
-    private fun ReleaseDto.toSAnime(): SAnime? {
-        val page = page ?: return null
-        return SAnime.create().apply {
-            title = show
-            url = "/shows/$page"
-            thumbnail_url = imageUrl.toThumbnailUrl()
-        }
-    }
-
-    private fun String?.toThumbnailUrl(): String? = this?.takeIf { it.isNotBlank() }?.let { "$baseUrl$it" }
 
     // The API returns [] instead of {} when there are no releases
     private fun JsonElement?.toReleases(): List<ReleaseDto> = (this as? JsonObject)?.values?.map { it.parseAs<ReleaseDto>() }.orEmpty()
