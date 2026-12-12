@@ -247,6 +247,7 @@ abstract class NetMirror :
 
     private suspend fun fetchSeasonEpisodes(seriesId: String, seasonId: String, firstPage: Int): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
+        val seenIds = mutableSetOf<String>()
         var page = firstPage
         while (true) {
             val url = apiUrl("episodes.php").newBuilder()
@@ -256,7 +257,8 @@ abstract class NetMirror :
                 .build()
             val response = siteJson<EpisodesResponse>(url)
             val pageEpisodes = response.episodes?.filterNotNull()
-            if (pageEpisodes.isNullOrEmpty()) break
+            // Stops on an empty page, or on one the site repeats
+            if (pageEpisodes.isNullOrEmpty() || !seenIds.add(pageEpisodes.first().id)) break
             pageEpisodes.mapTo(episodes) { it.toSEpisode() }
             if (response.nextPageShow != 1) break
             page++
@@ -266,10 +268,14 @@ abstract class NetMirror :
 
     // ============================ Video Links =============================
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(Hoster(hosterUrl = episode.url, hosterName = "NetMirror"))
+    // The player only shows the errors of this step, such as a missing session, so the videos load here
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
+        Hoster(hosterUrl = episode.url, hosterName = "NetMirror", videoList = fetchVideos(episode.url)),
+    )
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val episodeId = hoster.hosterUrl
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = fetchVideos(hoster.hosterUrl)
+
+    private suspend fun fetchVideos(episodeId: String): List<Video> {
         val playlist = fetchPlaylist(episodeId) ?: return emptyList()
 
         val sources = playlist.flatMap { it.sources.orEmpty() }
@@ -400,7 +406,8 @@ abstract class NetMirror :
     }
 
     private fun Response.isAdWall(): Boolean {
-        if (code == 302 || request.url.toString().contains("verify")) return true
+        // Only the path: a search query may contain the word too
+        if (request.url.encodedPath.contains("verify")) return true
         if (!isSuccessful) return false
         val path = request.url.encodedPath
         return when {
