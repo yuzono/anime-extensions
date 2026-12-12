@@ -23,7 +23,7 @@ class Meta(
 @Serializable
 class Video(
     val title: String,
-    val released: String,
+    val released: String? = null,
     val streams: List<Stream>,
 )
 
