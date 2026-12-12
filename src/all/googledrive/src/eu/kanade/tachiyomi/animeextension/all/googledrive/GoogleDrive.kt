@@ -281,14 +281,14 @@ abstract class GoogleDrive :
                 val parsed = fetchItems(driveDocument, folderId, pageToken)
 
                 if (parsed.items == null) throw Exception("Failed to load items, please log in through webview")
-                parsed.items.forEachIndexed { index, it ->
+                parsed.items.forEach {
                     if (it.mimeType.startsWith("video")) {
                         val size = it.fileSize?.toLongOrNull()?.formatBytes() ?: ""
                         val pathName = if (preferences.trimEpisodeInfo) path.trimInfo() else path
 
                         if (start != null && maxRecursionDepth == 1 && counter < start) {
                             counter++
-                            return@forEachIndexed
+                            return@forEach
                         }
                         if (stop != null && maxRecursionDepth == 1 && counter > stop) return
 
@@ -299,7 +299,7 @@ abstract class GoogleDrive :
                                 url = "https://drive.google.com/uc?id=${it.id}"
                                 episode_number =
                                     ITEM_NUMBER_REGEX.find(it.title.trimInfo())?.groupValues?.get(1)
-                                        ?.toFloatOrNull() ?: (index + 1).toFloat()
+                                        ?.toFloatOrNull() ?: counter.toFloat()
                                 date_upload = dateFormat.tryParse(it.createdDate)
                                 scanlator = if (preferences.scanlatorOrder) {
                                     "/$pathName • $size"
