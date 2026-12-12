@@ -1,0 +1,91 @@
+package eu.kanade.tachiyomi.animeextension.en.animostream
+
+import eu.kanade.tachiyomi.animesource.model.AnimeFilter
+
+open class LabelFilter(name: String, labels: List<String>) : AnimeFilter.Select<String>(name, (listOf("All") + labels).toTypedArray()) {
+    val label: String? get() = values[state].takeIf { state != 0 }
+}
+
+class GenreFilter : LabelFilter("Genre / Category", GENRES)
+
+class LetterFilter : LabelFilter("Alphabetical Letter", LETTERS)
+
+private val GENRES = listOf(
+    "Action",
+    "Adventure",
+    "Aliens",
+    "Comedy",
+    "Cooking",
+    "Danmei",
+    "Dark Comedy",
+    "Dark Fantasy",
+    "Demons",
+    "Disaster",
+    "Drama",
+    "Ecchi",
+    "Emotional",
+    "Family Film",
+    "Fantasy",
+    "Game",
+    "Ghibli Movies",
+    "Harem",
+    "Historical",
+    "Horror",
+    "Isekai",
+    "Kids",
+    "Magic",
+    "Martial Arts",
+    "Mecha",
+    "Monsters",
+    "Movies",
+    "Music",
+    "Mystery",
+    "Parody",
+    "Psychological",
+    "Romance",
+    "Samurai",
+    "School Life",
+    "Science Fiction",
+    "Seinen",
+    "Series",
+    "Shojo",
+    "Shonen",
+    "Shounen",
+    "Slice of Life",
+    "Sports",
+    "Spy",
+    "Strategy",
+    "Supernatural",
+    "Survival",
+    "Suspence",
+    "Thriller",
+    "Time Travel",
+    "Tragedy",
+    "Vampire",
+)
+
+private val LETTERS = listOf(
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "R",
+    "S",
+    "T",
+    "V",
+    "W",
+    "Y",
+    "Z",
+)
