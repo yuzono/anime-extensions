@@ -202,17 +202,20 @@ abstract class Cimaleek :
             return listOf(episode)
         }
         val episodes = document.select(SEASONS_SELECTOR).parallelCatchingFlatMap { sElement ->
-            val seasonNum = sElement.select("span.se-a").text()
+            val seasonNum = sElement.select("span.se-a").text().toInt()
             val seasonUrl = sElement.attr("href")
             val seasonPage = client.get(seasonUrl, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
-            seasonPage.select(EPISODES_SELECTOR).map { eElement ->
+            val seasonEpisodes = seasonPage.select(EPISODES_SELECTOR).map { eElement ->
                 val episodeNum = eElement.select("span.serie").text().substringAfter("(").substringBefore(")")
-                val episodeUrl = eElement.attr("href")
-                val finalNum = ("$seasonNum.$episodeNum").toFloat()
-                val episodeTitle = "الموسم ${seasonNum.toInt()} الحلقة ${episodeNum.toInt()}"
+                episodeNum to eElement.attr("href")
+            }
+            // season.episode, with every episode padded to the season's widest number, so 1000 sorts after 999
+            val width = seasonEpisodes.maxOfOrNull { it.first.length } ?: 0
+            seasonEpisodes.map { (episodeNum, episodeUrl) ->
+                val number = episodeNum.toInt()
                 SEpisode.create().apply {
-                    name = episodeTitle
-                    episode_number = finalNum
+                    name = "الموسم $seasonNum الحلقة $number"
+                    episode_number = "$seasonNum.${number.toString().padStart(width, '0')}".toFloat()
                     setUrlWithoutDomain("$episodeUrl/watch/")
                 }
             }
