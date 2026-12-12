@@ -11,7 +11,6 @@ import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -96,8 +95,7 @@ class MoonExtractor(
                 .set("X-Embed-Referer", "$siteUrl/")
                 .build()
 
-            val requestBody = json.encodeToString(fingerprintBody)
-                .toJsonRequestBody()
+            val requestBody = fingerprintBody.toJsonRequestBody(json)
             val playbackUrl = "https://$embedHost/api/videos/$videoId/embed/playback"
 
             val response = client.newCall(POST(playbackUrl, playbackHeaders, requestBody))
