@@ -587,7 +587,7 @@ abstract class GoogleDrive :
         private val DRIVE_FOLDER_REGEX = Regex(
             """(?<name>\[[^\[\];]+\])?https?:\/\/(?:docs|drive)\.google\.com\/drive(?:\/[^\/]+)*?\/folders\/(?<id>[\w-]{28,})(?:\?[^;#]+)?(?<depth>#\d+(?<range>,\d+,\d+)?)?${'$'}""",
         )
-        private val KEY_REGEX = Regex(""""(\w{39})"""")
+        private val KEY_REGEX = Regex(""""(AIza[\w-]{35})"""")
         private val VERSION_REGEX = Regex(""""([^"]+web-frontend[^"]+)"""")
         private val JSON_REGEX = Regex("""(?:)\s*(\{(.+)\})\s*(?:)""", RegexOption.DOT_MATCHES_ALL)
         private const val BOUNDARY = "=====vc17a3rwnndj====="
