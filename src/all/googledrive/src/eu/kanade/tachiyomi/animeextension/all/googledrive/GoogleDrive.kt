@@ -37,6 +37,7 @@ import okio.ProtocolException
 import org.jsoup.nodes.Document
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 @Source
 abstract class GoogleDrive :
@@ -62,7 +63,8 @@ abstract class GoogleDrive :
             add("Host", "drive.google.com")
         }.build()
 
-    private var nextPageToken: String? = ""
+    // Next page cursor of each listing (folder, plus the query when searching)
+    private val pageTokens = ConcurrentHashMap<String, String>()
 
     // ============================== Popular ===============================
 
@@ -95,7 +97,7 @@ abstract class GoogleDrive :
                 val cleanQuery = URLEncoder.encode(escapedQuery, "UTF-8")
                 val genMultiFormReq = searchReq(parentId, cleanQuery)
 
-                parsePage(url, page, genMultiFormReq)
+                parsePage(url, page, genMultiFormReq, listingKey = "$url\n$query")
             }
         } else {
             addSinglePage(urlFilter.state)
@@ -414,7 +416,9 @@ abstract class GoogleDrive :
         folderUrl: String,
         page: Int,
         genMultiFormReq: ((String, String, String) -> String)? = null,
+        listingKey: String = folderUrl,
     ): AnimesPage {
+        val pageToken = if (page == 1) "" else pageTokens[listingKey] ?: return AnimesPage(emptyList(), false)
         val animeList = mutableListOf<SAnime>()
 
         val httpUrl = folderUrl.toHttpUrl()
@@ -425,14 +429,13 @@ abstract class GoogleDrive :
         val driveDocument = fetchFolderDocument(httpUrl.toString())
             ?: return AnimesPage(emptyList(), false)
 
-        if (page == 1) nextPageToken = ""
         val parsed = if (genMultiFormReq == null) {
-            fetchItems(driveDocument, folderId, nextPageToken)
+            fetchItems(driveDocument, folderId, pageToken)
         } else {
             fetchItems(
                 driveDocument,
                 folderId,
-                nextPageToken,
+                pageToken,
                 genMultiFormReq,
             )
         }
@@ -469,7 +472,8 @@ abstract class GoogleDrive :
             }
         }
 
-        nextPageToken = parsed.nextPageToken
+        val nextPageToken = parsed.nextPageToken
+        if (nextPageToken != null) pageTokens[listingKey] = nextPageToken else pageTokens.remove(listingKey)
 
         return AnimesPage(animeList, nextPageToken != null)
     }
