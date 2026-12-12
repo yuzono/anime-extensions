@@ -1,193 +1,153 @@
 package eu.kanade.tachiyomi.animeextension.en.anichan
 
+import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.playlistutils.PlaylistUtils
+import aniyomi.lib.universalextractor.UniversalExtractor
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
-import eu.kanade.tachiyomi.animesource.model.FetchType
+import eu.kanade.tachiyomi.animesource.model.ChapterType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
-import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import eu.kanade.tachiyomi.util.asJsoup
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
+import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
+import keiyoushi.utils.toJsonString
+import keiyoushi.utils.tryParse
+import okhttp3.CacheControl
+import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Response
-import kotlin.time.Duration.Companion.seconds
+import org.jsoup.nodes.Document
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.coroutines.cancellation.CancellationException
 
-class Anichan : Source() {
-
-    override val name = "AniChan"
-
-    override val baseUrl = "https://anichan.net"
-
-    override val lang = "en"
+@Source
+abstract class Anichan :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
+    private val preferences: SharedPreferences by getPreferencesLazy()
+
+    private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
+
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(4) { it.host == baseUrl.toHttpUrl().host }
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val url = "$baseUrl/search?sort=POPULARITY_DESC&page=$page"
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseSearchPage(response, page)
-    }
+    override suspend fun getPopularAnime(page: Int): AnimesPage = searchPage(page, "sort" to "POPULARITY_DESC")
 
-    // ============================== Latest ================================
+    // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val url = "$baseUrl/search?sort=START_DATE_DESC&page=$page"
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseSearchPage(response, page)
-    }
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = searchPage(page, "sort" to "START_DATE_DESC", "status" to "RELEASING")
 
     // =============================== Search ===============================
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val urlBuilder = "$baseUrl/search".toHttpUrl().newBuilder()
-            .addQueryParameter("page", page.toString())
-
-        if (query.isNotBlank()) {
-            urlBuilder.addQueryParameter("q", query.trim())
-        }
-
-        var sortApplied = false
-        for (filter in filters) {
-            when (filter) {
-                is Filters.SortFilter -> {
-                    val sort = filter.toUriPart()
-                    if (sort.isNotBlank()) {
-                        urlBuilder.addQueryParameter("sort", sort)
-                        sortApplied = true
-                    }
-                }
-
-                is Filters.FormatFilter -> {
-                    val format = filter.toUriPart()
-                    if (format.isNotBlank()) {
-                        urlBuilder.addQueryParameter("fmt", format)
-                    }
-                }
-
-                is Filters.StatusFilter -> {
-                    val status = filter.toUriPart()
-                    if (status.isNotBlank()) {
-                        urlBuilder.addQueryParameter("status", status)
-                    }
-                }
-
-                is Filters.SeasonFilter -> {
-                    val season = filter.toUriPart()
-                    if (season.isNotBlank()) {
-                        urlBuilder.addQueryParameter("season", season)
-                    }
-                }
-
-                is Filters.YearFilter -> {
-                    val year = filter.state.trim()
-                    if (year.isNotBlank()) {
-                        urlBuilder.addQueryParameter("year", year)
-                    }
-                }
-
-                is Filters.GenreFilter -> {
-                    val included = filter.getIncluded()
-                    if (included.isNotEmpty()) {
-                        urlBuilder.addQueryParameter("genre", included.joinToString(","))
-                    }
-                }
-
-                else -> {}
+        val params = buildList {
+            if (query.isNotBlank()) add("q" to query.trim())
+            val sort = filters.firstInstanceOrNull<SortFilter>()?.toUriPart()
+            when {
+                sort != null -> add("sort" to sort)
+                query.isBlank() -> add("sort" to "POPULARITY_DESC")
             }
+            filters.firstInstanceOrNull<FormatFilter>()?.toUriPart()?.let { add("fmt" to it) }
+            filters.firstInstanceOrNull<StatusFilter>()?.toUriPart()?.let { add("status" to it) }
+            filters.firstInstanceOrNull<SeasonFilter>()?.toUriPart()?.let { add("season" to it) }
+            filters.firstInstanceOrNull<YearFilter>()?.state?.trim()?.let { add("year" to it) }
+            filters.firstInstanceOrNull<GenreFilter>()?.included?.takeIf { it.isNotEmpty() }
+                ?.let { add("genre" to it.joinToString(",")) }
         }
-
-        if (!sortApplied && query.isBlank()) {
-            urlBuilder.addQueryParameter("sort", "POPULARITY_DESC")
-        }
-
-        val response = client.newCall(GET(urlBuilder.build().toString(), headers)).execute()
-        return parseSearchPage(response, page)
+        return searchPage(page, *params.toTypedArray())
     }
 
-    private fun parseSearchPage(response: Response, page: Int): AnimesPage {
-        val doc = response.asJsoup()
-        val animeElements = doc.select("a.card[href*=/anime/]")
-        val animeList = animeElements.mapNotNull { el ->
-            val href = el.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val img = el.selectFirst("img")
-            val titleText = el.selectFirst(".title")?.text()?.trim()
-                ?: img?.attr("alt")?.trim()
-                ?: return@mapNotNull null
-            val thumbnail = img?.attr("src")?.takeIf { it.isNotBlank() }
+    private suspend fun searchPage(page: Int, vararg params: Pair<String, String>): AnimesPage {
+        val url = "$baseUrl/search".toHttpUrl().newBuilder().apply {
+            params.filter { it.second.isNotEmpty() }.forEach { addQueryParameter(it.first, it.second) }
+            addQueryParameter("page", page.toString())
+        }.build()
+        val document = client.get(url).asJsoup().apply { fillStreamedParts() }
 
+        val animes = document.select("a.card[href*=/anime/]").map { card ->
             SAnime.create().apply {
-                title = titleText
-                url = href.removePrefix(baseUrl)
-                thumbnail_url = thumbnail
-                fetch_type = FetchType.Episodes
+                setUrlWithoutDomain(card.absUrl("href"))
+                val image = card.selectFirst("img")
+                title = card.selectFirst(".nm")?.text()?.takeIf { it.isNotEmpty() } ?: image!!.attr("alt")
+                thumbnail_url = image?.attr("srcset")?.split(",")?.lastOrNull()?.trim()?.substringBefore(" ")
+                    ?.takeIf { it.isNotEmpty() }?.toAbsoluteUrl()
+                    ?: image?.absUrl("src")
             }
         }
-
-        val hasNextPage = doc.select("a[href*='page=${page + 1}']").isNotEmpty() || animeElements.size >= 30
-        return AnimesPage(animeList, hasNextPage)
+        val hasNextPage = document.selectFirst("a[href*=page=${page + 1}]") != null
+        return AnimesPage(animes, hasNextPage)
     }
 
-    override fun getFilterList(): AnimeFilterList = Filters.getFilterList()
+    override fun getFilterList() = getFilters()
 
     // =========================== Anime Details ============================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val cleanUrl = anime.url.substringBefore("#")
-        val response = client.newCall(GET("$baseUrl$cleanUrl", headers)).execute()
-        val doc = response.asJsoup()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ) = SAnimeUpdate(
+        anime = if (fetchDetails) fetchDetails(anime) else anime,
+        episodes = if (fetchEpisodes) fetchEpisodes(anime) else episodes,
+    )
 
-        val scriptTag = doc.selectFirst("script[type=application/ld+json]")
-        val jsonLd = scriptTag?.data()?.let {
-            runCatching { json.decodeFromString<JsonLdDto>(it) }.getOrNull()
-        }
+    private suspend fun fetchDetails(anime: SAnime): SAnime {
+        val document = client.get(getAnimeUrl(anime)).asJsoup()
+        val jsonLd = document.select("script[type=application/ld+json]")
+            .firstNotNullOfOrNull { script ->
+                script.data().takeIf { "\"TVSeries\"" in it || "\"Movie\"" in it }
+                    ?.let { runCatching { it.parseAs<JsonLdDto>() }.getOrNull() }
+            }
 
-        return anime.apply {
+        return SAnime.create().apply {
+            url = anime.url
             if (jsonLd != null) {
-                title = jsonLd.name?.takeIf { it.isNotBlank() } ?: title
-                thumbnail_url = jsonLd.image ?: thumbnail_url
+                title = jsonLd.name?.takeIf { it.isNotBlank() } ?: anime.title
+                thumbnail_url = jsonLd.image ?: anime.thumbnail_url
                 genre = jsonLd.genre?.joinToString()
                 description = buildString {
-                    jsonLd.description?.let {
-                        append(it.replace(Regex("<[^>]*>"), "").trim())
-                        append("\n\n")
-                    }
+                    jsonLd.description?.let { append(it.replace(HTML_TAG_REGEX, "").trim(), "\n\n") }
                     jsonLd.numberOfEpisodes?.let { append("Episodes: $it\n") }
                     jsonLd.datePublished?.let { append("Year: $it\n") }
-                    jsonLd.aggregateRating?.ratingValue?.let { append("Rating: $it/10\n") }
-                }.trim().takeIf { it.isNotBlank() }
+                    jsonLd.aggregateRating?.ratingValue?.content?.let { append("Rating: $it/10\n") }
+                }.trim().takeIf { it.isNotEmpty() }
             } else {
-                val ogTitle = doc.selectFirst("meta[property=og:title]")?.attr("content")
+                title = document.selectFirst("meta[property=og:title]")?.attr("content")
                     ?.substringBefore("—")?.substringBefore("·")?.trim()
-                if (!ogTitle.isNullOrBlank()) {
-                    title = ogTitle
-                }
-                thumbnail_url = doc.selectFirst("meta[property=og:image]")?.attr("content") ?: thumbnail_url
-                description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: anime.title
+                thumbnail_url = document.selectFirst("meta[property=og:image]")?.absUrl("content") ?: anime.thumbnail_url
+                description = document.selectFirst("meta[name=description]")?.attr("content")
             }
             initialized = true
         }
@@ -195,165 +155,261 @@ class Anichan : Source() {
 
     // ============================== Episodes ==============================
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val cleanUrl = anime.url.substringBefore("#")
-        val anilistId = cleanUrl.removePrefix("/anime/").substringBefore("/")
-        if (anilistId.isBlank()) return emptyList()
-
-        val response = client.newCall(GET("$baseUrl/api/watch/episodes?anilistId=$anilistId", headers)).execute()
-        val dto = response.parseAs<EpisodesResponseDto>(json)
-        val count = dto.episodes ?: 0
+    private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
+        val anilistId = anime.url.toAnimePath().anilistId
+        val dto = client.get("$baseUrl/api/watch/episodes?anilistId=$anilistId").parseAs<EpisodesDto>()
+        if (dto.sources.isEmpty()) return emptyList()
+        // Titles, air dates and the next airing episode; the list still loads without them.
+        val catalog = try {
+            client.get("$baseUrl/api/catalog/anime/$anilistId").parseAs<CatalogDto>()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        // `episodes` is the planned total, so cap it at what has aired.
+        val aired = catalog?.nextAiring?.episode?.minus(1)
+        val count = listOfNotNull(dto.episodes, aired).minOrNull() ?: 0
         if (count <= 0) return emptyList()
 
-        val dubAvail = dto.dubAvailable == true
-
-        return (1..count).map { ep ->
+        val scanlator = if (dto.dubAvailable == true) "Sub & Dub" else "Sub"
+        var animePath = anime.url.substringBefore("#").trimEnd('/')
+        if (animePath.count { it == '/' } < 3) {
+            // `/anime/<id>` redirects to `/anime/<id>/<slug>`, the prefix of the watch pages.
+            animePath = client.get(getAnimeUrl(anime)).use { it.request.url.encodedPath }.trimEnd('/')
+            require(animePath.startsWith("/anime/$anilistId/")) { "AniChan has no page for ${anime.url}" }
+        }
+        val episodeMeta = catalog?.selfhost?.epMeta.orEmpty()
+        val fillers = catalog?.selfhost?.epFiller.orEmpty()
+        return (count downTo 1).map { ep ->
+            val meta = episodeMeta[ep.toString()]
             SEpisode.create().apply {
-                name = "Episode $ep"
+                url = "$animePath/$ep"
+                name = meta?.title?.takeIf { it.isNotBlank() }?.let { "Episode $ep: $it" } ?: "Episode $ep"
                 episode_number = ep.toFloat()
-                url = "$cleanUrl#id=$anilistId&ep=$ep"
-                scanlator = if (dubAvail) "Sub & Dub" else "Sub"
+                date_upload = dateFormat.tryParse(meta?.airDate)
+                fillermark = fillers[ep.toString()]?.content == "filler"
+                summary = meta?.overview
+                preview_url = meta?.image
+                this.scanlator = scanlator
             }
-        }.reversed()
+        }
     }
 
     // ============================ Video Links =============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val fragment = episode.url.substringAfter("#", "")
-        val params = fragment.split("&").associate {
-            val parts = it.split("=", limit = 2)
-            parts[0] to (parts.getOrNull(1) ?: "")
-        }
-        val anilistId = params["id"]?.takeIf { it.isNotBlank() }
-            ?: episode.url.removePrefix("/anime/").substringBefore("/").substringBefore("#")
-        val ep = params["ep"]?.takeIf { it.isNotBlank() }
-            ?: if (episode.episode_number % 1f == 0f) episode.episode_number.toInt().toString() else "${episode.episode_number}"
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val path = episode.url.toAnimePath()
+        val ep = path.episode ?: throw IOException("Missing episode number in ${episode.url}")
 
-        val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
-        val excludedTypes = preferences.getStringSet(PREF_EXCLUDE_TYPE_KEY, emptySet()) ?: emptySet()
-
+        val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet())!!
+        val excludedTypes = preferences.getStringSet(PREF_EXCLUDE_TYPE_KEY, emptySet())!!
         val categories = listOf("sub", "dub").filter { it.uppercase() !in excludedTypes }
+        if (categories.isEmpty()) return emptyList()
 
-        val hosterMap = mutableMapOf<String, MutableList<HosterAudioSource>>()
-
-        for (cat in categories) {
-            val url = "$baseUrl/api/watch/servers?anilistId=$anilistId&ep=$ep&category=$cat"
-            val resp = runCatching { client.newCall(GET(url, headers)).execute() }.getOrNull() ?: continue
-            val dto = runCatching { resp.parseAs<ServersResponseDto>(json) }.getOrNull() ?: continue
-
-            for (server in dto.servers ?: emptyList()) {
-                val rawName = server.label?.trim() ?: server.name?.trim() ?: "Server"
-                val cleanName = rawName.replace("★", "").trim()
-                if (cleanName in excludedServers) continue
-
-                val audioLabel = if (cat.equals("dub", ignoreCase = true)) "Dub" else "Sub"
-                val source = HosterAudioSource(
-                    audioType = audioLabel,
-                    type = server.type ?: "hls",
-                    streamUrl = server.stream,
-                    embedUrl = server.embed,
-                    subtitles = server.subtitles ?: emptyList(),
-                )
-                hosterMap.getOrPut(cleanName) { mutableListOf() }.add(source)
+        val requests = categories.flatMap { category ->
+            // The player loads its servers in two tiers; without one the site answers with an empty list.
+            SERVER_TIERS.map { tier ->
+                category to "$baseUrl/api/watch/servers?anilistId=${path.anilistId}&ep=$ep&category=$category&tier=$tier"
             }
         }
 
-        val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
-
-        return hosterMap.map { (serverName, sources) ->
-            Hoster(
-                hosterName = serverName,
-                hosterUrl = json.encodeToString(sources),
-            )
-        }.sortedWith(
-            compareByDescending { it.hosterName.contains(prefServer, ignoreCase = true) },
-        )
-    }
-
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val sources = runCatching {
-            json.decodeFromString<List<HosterAudioSource>>(hoster.hosterUrl)
-        }.getOrElse { emptyList() }
-
-        val videoList = sources.parallelCatchingFlatMap { src ->
-            val audio = src.audioType ?: "Sub"
-            val subTracks = (src.subtitles ?: emptyList()).mapNotNull { sub ->
-                val trackUrl = sub.ass ?: sub.url ?: return@mapNotNull null
-                val fullUrl = if (trackUrl.startsWith("/")) "$baseUrl$trackUrl" else trackUrl
-                Track(
-                    url = fullUrl,
-                    lang = sub.lang ?: "Subtitle",
+        val sourcesByServer = linkedMapOf<String, MutableList<ServerSource>>()
+        for ((category, servers) in fetchServers(getEpisodeUrl(episode), requests)) {
+            val audio = if (category == "dub") "Dub" else "Sub"
+            servers.forEach { server ->
+                val serverName = (server.label ?: server.name)?.replace("★", "")?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: "Server"
+                if (serverName in excludedServers) return@forEach
+                sourcesByServer.getOrPut(serverName) { mutableListOf() } += ServerSource(
+                    audio = audio,
+                    type = server.type,
+                    stream = server.stream,
+                    embed = server.embed,
+                    subtitles = server.subtitles,
+                    intro = server.intro,
+                    outro = server.outro,
                 )
             }
+        }
 
-            if (src.type == "hls" && !src.streamUrl.isNullOrBlank()) {
-                val fullM3u8Url = if (src.streamUrl.startsWith("/")) "$baseUrl${src.streamUrl}" else src.streamUrl
-                val hlsVideos = runCatching {
-                    playlistUtils.extractFromHls(
-                        playlistUrl = fullM3u8Url,
-                        referer = "$baseUrl/",
-                        videoNameGen = { quality -> "$quality [$audio]" },
-                        subtitleList = subTracks,
-                    )
-                }.getOrElse { emptyList() }
+        return sourcesByServer.map { (serverName, sources) ->
+            Hoster(hosterName = serverName, internalData = sources.toJsonString())
+        }
+    }
 
-                if (hlsVideos.isNotEmpty()) {
-                    hlsVideos
-                } else {
-                    listOf(
-                        Video(
-                            videoUrl = fullM3u8Url,
-                            videoTitle = "${hoster.hosterName} [$audio]",
-                            headers = headers,
-                            subtitleTracks = subTracks,
-                        ),
-                    )
-                }
-            } else if (!src.embedUrl.isNullOrBlank()) {
-                val embedVideos = runCatching {
-                    universalExtractor.videosFromUrl(
-                        origRequestUrl = src.embedUrl,
-                        origRequestHeader = headers,
-                        prefix = "${hoster.hosterName} [$audio]",
-                    )
-                }.getOrElse { emptyList() }
+    /**
+     * Fetches each (category, url) request through the app's WebView, which holds the watch session,
+     * and returns the decrypted servers grouped by category.
+     */
+    private suspend fun fetchServers(pageUrl: String, requests: List<Pair<String, String>>): Map<String, List<ServerDto>> {
+        var keys = siteKeys(pageUrl, refresh = false)
+        repeat(2) { attempt ->
+            val session = fetchWithWatchSession(baseUrl, pageUrl, headers["User-Agent"], requests.map { it.second }, mapOf("X-Wk" to keys.keyId))
+                ?: throw SessionException()
+            if (session.responses.size != requests.size) throw IOException("AniChan's server list didn't load")
+            val lists = session.responses.map { it.toServers(keys, session.key) }
+            if (lists.all { it != null }) {
+                return requests.zip(lists) { (category, _), servers -> category to servers!! }
+                    .groupBy({ it.first }, { it.second })
+                    .mapValues { (_, tiers) -> tiers.flatten().distinctBy { it.name ?: it.label ?: it.stream ?: it.embed } }
+            }
+            // The site may have rotated its keys; reload them once before giving up.
+            if (attempt == 0) keys = siteKeys(pageUrl, refresh = true)
+        }
+        throw SessionException()
+    }
 
-                embedVideos.map { vid ->
+    /** The servers in this response, or null if they can't be decrypted with [keys]. */
+    private fun WebResponse.toServers(keys: SiteKeys, sessionKey: String): List<ServerDto>? {
+        when {
+            status == 401 || status == 403 -> throw SessionException()
+            status == 0 -> throw IOException("Couldn't reach AniChan")
+            status !in 200..299 -> {
+                val detail = runCatching { body.parseAs<ErrorDto>().detail }.getOrNull()
+                if (detail == "session") throw SessionException()
+                throw IOException("HTTP error $status")
+            }
+        }
+        val dto = body.parseAs<ServersDto>()
+        if (dto.v != 1) return dto.servers
+        val plain = runCatching { keys.decrypt(sessionKey, dto.i!!, dto.d!!) }.getOrNull() ?: return null
+        return plain.parseAs<ServersDto>().servers
+    }
+
+    @Volatile
+    private var cachedSiteKeys: SiteKeys? = null
+
+    private suspend fun siteKeys(pageUrl: String, refresh: Boolean): SiteKeys {
+        if (!refresh) cachedSiteKeys?.let { return it }
+        val scripts = client.get(pageUrl, cacheControl = CacheControl.FORCE_NETWORK).asJsoup()
+            .select("script[src*=/_next/static/chunks/]")
+            .map { it.absUrl("src") }
+            .distinct()
+            // The player's chunk has so far been webpack chunk 7621; look there first.
+            .sortedByDescending { "/7621-" in it }
+        for (script in scripts) {
+            val keys = SiteKeys.fromScript(client.get(script).body.string()) ?: continue
+            cachedSiteKeys = keys
+            return keys
+        }
+        throw IOException("Couldn't find AniChan's player keys")
+    }
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        return sortedByDescending { it.hosterName.contains(server, ignoreCase = true) }
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.internalData.parseAs<List<ServerSource>>()
+        .parallelCatchingFlatMap { source -> videosFromSource(hoster.hosterName, source) }
+
+    private fun videosFromSource(serverName: String, source: ServerSource): List<Video> = videosWithoutTimestamps(serverName, source)
+        .map { video -> video.copy(timestamps = source.timestamps()) }
+
+    private fun ServerSource.timestamps(): List<TimeStamp> = listOfNotNull(
+        intro?.toTimeStamp("Opening", ChapterType.Opening),
+        outro?.toTimeStamp("Ending", ChapterType.Ending),
+    )
+
+    private fun SkipDto.toTimeStamp(name: String, type: ChapterType): TimeStamp? {
+        val start = start ?: return null
+        val end = end?.takeIf { it > start } ?: return null
+        return TimeStamp(start, end, name, type)
+    }
+
+    private fun videosWithoutTimestamps(serverName: String, source: ServerSource): List<Video> {
+        val subtitles = source.subtitles.mapNotNull { sub ->
+            val subUrl = (sub.ass ?: sub.url)?.toAbsoluteUrl() ?: return@mapNotNull null
+            Track(subUrl, sub.lang ?: "Subtitle")
+        }
+
+        val stream = source.stream?.takeIf { it.isNotBlank() }?.toAbsoluteUrl()
+        if (source.type != "embed" && stream != null) {
+            val streamHeaders = streamHeaders(stream)
+            return playlistUtils.extractFromHls(
+                playlistUrl = stream,
+                referer = "$baseUrl/",
+                masterHeadersGen = { _, _ -> streamHeaders },
+                videoHeadersGen = { _, _, _ -> streamHeaders },
+                videoNameGen = { quality -> "$quality [${source.audio}]" },
+                subtitleList = subtitles,
+            ).ifEmpty {
+                listOf(
                     Video(
-                        videoUrl = vid.videoUrl,
-                        videoTitle = vid.videoTitle,
-                        headers = vid.headers ?: headers,
-                        resolution = vid.resolution,
-                        subtitleTracks = vid.subtitleTracks ?: subTracks,
-                        audioTracks = vid.audioTracks,
-                    )
-                }
-            } else {
-                emptyList()
+                        videoUrl = stream,
+                        videoTitle = "$serverName [${source.audio}]",
+                        headers = streamHeaders,
+                        subtitleTracks = subtitles,
+                    ),
+                )
             }
         }
 
-        return videoList.sortVideos()
+        val embed = source.embed?.takeIf { it.isNotBlank() }?.toAbsoluteUrl() ?: return emptyList()
+        return universalExtractor.videosFromUrl(embed, headers, prefix = "$serverName [${source.audio}] ")
+            .map { video ->
+                if (video.subtitleTracks.isEmpty() && subtitles.isNotEmpty()) video.copy(subtitleTracks = subtitles) else video
+            }
     }
 
-    // ============================= Preferences ============================
+    /** Streams on the site's own host need the session cookie, which the player doesn't get from the cookie jar. */
+    private fun streamHeaders(url: String): Headers {
+        val httpUrl = url.toHttpUrl()
+        val builder = headers.newBuilder()
+            .set("Referer", "$baseUrl/")
+            .set("Origin", baseUrl)
+        if (httpUrl.host == baseUrl.toHttpUrl().host) {
+            val cookies = client.cookieJar.loadForRequest(httpUrl)
+            if (cookies.isNotEmpty()) builder.set("Cookie", cookies.joinToString("; ") { "${it.name}=${it.value}" })
+        }
+        return builder.build()
+    }
 
     override fun List<Video>.sortVideos(): List<Video> {
-        val prefQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
-        val prefAudio = preferences.getString(PREF_TYPE_KEY, PREF_TYPE_DEFAULT) ?: PREF_TYPE_DEFAULT
-
+        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
+        val audio = preferences.getString(PREF_TYPE_KEY, PREF_TYPE_DEFAULT)!!
         return sortedWith(
-            compareByDescending<Video> { it.videoTitle.contains(prefAudio, ignoreCase = true) }
-                .thenByDescending { it.videoTitle.contains(prefQuality, ignoreCase = true) }
+            compareByDescending<Video> { it.videoTitle.contains(audio, ignoreCase = true) }
+                .thenByDescending { it.videoTitle.contains(quality) }
                 .thenByDescending { it.resolution ?: 0 },
         )
     }
 
+    // ============================== Utilities =============================
+
+    private class AnimePath(val anilistId: String, val episode: String?)
+
+    /** Parses `/anime/<anilistId>/<slug>[/<episode>]`. */
+    private fun String.toAnimePath(): AnimePath {
+        val segments = (baseUrl + substringBefore("#")).toHttpUrl().pathSegments.filter { it.isNotEmpty() }
+        require(segments.getOrNull(0) == "anime" && segments.size >= 2) { "Unexpected AniChan url: $this" }
+        return AnimePath(segments[1], segments.getOrNull(3))
+    }
+
+    /**
+     * The site streams its pages: parts rendered late come as `<template id="P:x">` placeholders, with
+     * their content in a hidden `<div id="S:x">` further down that the page's script moves in.
+     */
+    private fun Document.fillStreamedParts() {
+        select("div[hidden][id^=S:]").forEach { part ->
+            val placeholder = getElementById("P:" + part.id().removePrefix("S:")) ?: return@forEach
+            part.childNodes().toList().forEach { placeholder.before(it) }
+            placeholder.remove()
+            part.remove()
+        }
+    }
+
+    private fun String.toAbsoluteUrl() = if (startsWith("/")) baseUrl + this else this
+
+    private class SessionException : IOException("Open AniChan in WebView and play an episode there to pass its check, then retry")
+
+    // ============================ Preferences =============================
+
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addListPreference(
             key = PREF_TYPE_KEY,
-            title = "Preferred Audio Type",
+            title = "Preferred audio",
             default = PREF_TYPE_DEFAULT,
             summary = "%s",
             entries = listOf("Sub", "Dub"),
@@ -362,7 +418,7 @@ class Anichan : Source() {
 
         screen.addListPreference(
             key = PREF_QUALITY_KEY,
-            title = "Preferred Quality",
+            title = "Preferred quality",
             default = PREF_QUALITY_DEFAULT,
             summary = "%s",
             entries = listOf("1080p", "720p", "480p", "360p"),
@@ -371,26 +427,26 @@ class Anichan : Source() {
 
         screen.addListPreference(
             key = PREF_SERVER_KEY,
-            title = "Preferred Server",
+            title = "Preferred server",
             default = PREF_SERVER_DEFAULT,
             summary = "%s",
-            entries = listOf("AniChan", "FHD1", "FHD4", "FHD8", "FHD12"),
-            entryValues = listOf("AniChan", "FHD1", "FHD4", "FHD8", "FHD12"),
+            entries = SERVERS,
+            entryValues = SERVERS,
         )
 
         screen.addSetPreference(
             key = PREF_EXCLUDE_SERVERS_KEY,
-            title = "Exclude Servers",
-            summary = "Select servers to hide from the video list",
-            entries = listOf("AniChan", "FHD1", "FHD4", "FHD8", "FHD12"),
-            entryValues = listOf("AniChan", "FHD1", "FHD4", "FHD8", "FHD12"),
+            title = "Hide servers",
+            summary = "Servers left out of the server list",
+            entries = SERVERS,
+            entryValues = SERVERS,
             default = emptySet(),
         )
 
         screen.addSetPreference(
             key = PREF_EXCLUDE_TYPE_KEY,
-            title = "Exclude Audio Types",
-            summary = "Select audio formats to hide",
+            title = "Hide audio types",
+            summary = "Audio types left out of the server list",
             entries = listOf("Sub", "Dub"),
             entryValues = listOf("SUB", "DUB"),
             default = emptySet(),
@@ -398,83 +454,17 @@ class Anichan : Source() {
     }
 
     companion object {
+        private val HTML_TAG_REGEX = Regex("<[^>]*>")
+        private val SERVER_TIERS = listOf("fast", "rest")
+        private val SERVERS = listOf("HD-1", "HD-2", "vidstream", "vidplay", "kaa")
+
         private const val PREF_TYPE_KEY = "pref_type"
         private const val PREF_TYPE_DEFAULT = "sub"
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
         private const val PREF_SERVER_KEY = "pref_server"
-        private const val PREF_SERVER_DEFAULT = "AniChan"
+        private const val PREF_SERVER_DEFAULT = "HD-1"
         private const val PREF_EXCLUDE_SERVERS_KEY = "pref_exclude_servers"
         private const val PREF_EXCLUDE_TYPE_KEY = "pref_exclude_type"
     }
 }
-
-// ==============================================================================
-// Null-Safe DTO Data Classes (v16 Compliant)
-// ==============================================================================
-
-@Serializable
-data class EpisodesResponseDto(
-    val episodes: Int? = null,
-    val dubAvailable: Boolean? = null,
-)
-
-@Serializable
-data class ServersResponseDto(
-    val servers: List<ServerItemDto>? = null,
-)
-
-@Serializable
-data class ServerItemDto(
-    val name: String? = null,
-    val label: String? = null,
-    val host: String? = null,
-    val type: String? = null,
-    val stream: String? = null,
-    val embed: String? = null,
-    val subtitles: List<SubtitleItemDto>? = null,
-    val audios: List<AudioItemDto>? = null,
-    val subType: String? = null,
-)
-
-@Serializable
-data class SubtitleItemDto(
-    val lang: String? = null,
-    val url: String? = null,
-    val ass: String? = null,
-    val default: Boolean? = null,
-)
-
-@Serializable
-data class AudioItemDto(
-    val name: String? = null,
-    val lang: String? = null,
-    val default: Boolean? = null,
-)
-
-@Serializable
-data class JsonLdDto(
-    val name: String? = null,
-    val alternateName: List<String>? = null,
-    val url: String? = null,
-    val image: String? = null,
-    val description: String? = null,
-    val genre: List<String>? = null,
-    val datePublished: String? = null,
-    val numberOfEpisodes: Int? = null,
-    val aggregateRating: RatingDto? = null,
-)
-
-@Serializable
-data class RatingDto(
-    val ratingValue: String? = null,
-)
-
-@Serializable
-data class HosterAudioSource(
-    val audioType: String? = null,
-    val type: String? = null,
-    val streamUrl: String? = null,
-    val embedUrl: String? = null,
-    val subtitles: List<SubtitleItemDto>? = null,
-)

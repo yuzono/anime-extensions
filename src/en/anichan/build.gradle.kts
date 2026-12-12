@@ -6,14 +6,13 @@ plugins {
 
 yuzono {
     name = "AniChan"
-    className = "Anichan"
-    versionCode = 5
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://anichan.net"
+        baseUrl = "https://anichan.to"
     }
 }
 
