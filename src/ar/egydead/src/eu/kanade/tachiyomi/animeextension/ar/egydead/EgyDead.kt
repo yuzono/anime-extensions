@@ -66,7 +66,7 @@ abstract class EgyDead :
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val document = client.get("$baseUrl/?page=$page/").useAsJsoup()
         val animes = document.select("section.main-section li.movieItem").map(::animeFromElement)
-        val hasNextPage = document.selectFirst("div.pagination ul.page-numbers li a.next") != null
+        val hasNextPage = document.selectFirst(NEXT_PAGE_SELECTOR) != null
         return AnimesPage(animes, hasNextPage)
     }
 
@@ -75,7 +75,7 @@ abstract class EgyDead :
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val document = client.get(searchAnimeUrl(page, query, filters)).useAsJsoup()
         val animes = document.select("div.catHolder li.movieItem").map(::animeFromElement)
-        val hasNextPage = document.selectFirst("div.pagination-two a:contains(›)") != null
+        val hasNextPage = document.selectFirst("div.pagination-two a:contains(›), $NEXT_PAGE_SELECTOR") != null
         return AnimesPage(animes, hasNextPage)
     }
 
@@ -115,18 +115,18 @@ abstract class EgyDead :
 
     private fun getCategoryList() = listOf(
         CatUnit("اختر القسم", ""),
-        CatUnit("افلام اجنبى", "category/افلام-اجنبي"),
-        CatUnit("افلام اسلام الجيزاوى", "category/ترجمات-اسلام-الجيزاوي"),
-        CatUnit("افلام انمى", "category/افلام-كرتون"),
+        CatUnit("افلام اجنبى", "category/english-movies"),
+        CatUnit("افلام اسلام الجيزاوى", "category/eslamgizawy-movies"),
+        CatUnit("افلام انمى", "category/افلام-انمي"),
         CatUnit("افلام تركيه", "category/افلام-تركية"),
         CatUnit("افلام اسيويه", "category/افلام-اسيوية"),
-        CatUnit("افلام مدبلجة", "category/افلام-اجنبية-مدبلجة"),
+        CatUnit("افلام مدبلجة", "category/english-movies/english-movies-dubbed"),
         CatUnit("سلاسل افلام", "assembly"),
-        CatUnit("مسلسلات اجنبية", "series-category/مسلسلات-اجنبي"),
-        CatUnit("مسلسلات انمى", "series-category/مسلسلات-انمي"),
-        CatUnit("مسلسلات تركية", "series-category/مسلسلات-تركية"),
-        CatUnit("مسلسلات اسيوىة", "series-category/مسلسلات-اسيوية"),
-        CatUnit("مسلسلات لاتينية", "series-category/مسلسلات-لاتينية"),
+        CatUnit("مسلسلات اجنبية", "series-category/english-series"),
+        CatUnit("مسلسلات انمى", "series-category/anime-series"),
+        CatUnit("مسلسلات تركية", "series-category/turkish-series"),
+        CatUnit("مسلسلات اسيوىة", "series-category/asian-series"),
+        CatUnit("مسلسلات لاتينية", "series-category/latino-series"),
         CatUnit("المسلسلات الكاملة", "serie"),
         CatUnit("المواسم الكاملة", "season"),
     )
@@ -365,6 +365,7 @@ abstract class EgyDead :
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
 
+        private const val NEXT_PAGE_SELECTOR = "div.pagination ul.page-numbers li a.next"
         private const val SERVER_SELECTOR = "div.mob-servers li[data-link], ul.serversList li[data-link]"
 
         private val MEGAMAX_REGEX = Regex("""\.sbs/iframe/""")
