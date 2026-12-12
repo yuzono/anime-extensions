@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.ar.anime4up
 
-import android.util.Base64
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
@@ -13,44 +12,55 @@ import aniyomi.lib.vidbomextractor.VidBomExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.animeextension.ar.anime4up.extractors.SharedExtractor
 import eu.kanade.tachiyomi.animeextension.ar.anime4up.extractors.VidYardExtractor
+import eu.kanade.tachiyomi.animeextension.ar.anime4up.extractors.VnxPlayerExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import keiyoushi.utils.parallelMap
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.CacheControl
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import uy.kohesive.injekt.injectLazy
 
 @Source
 abstract class Anime4Up :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = false
-
-    private val json: Json by injectLazy()
 
     private val preferences by getPreferencesLazy()
 
     override fun headersBuilder() = super.headersBuilder().add("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/anime-list-3/page/$page/")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/$ANIME_LIST_PATH/page/$page/")
+        .useAsJsoup()
+        .toAnimesPage()
 
-    override fun popularAnimeSelector() = "div.anime-list-content div.anime-card-poster > div.hover"
+    private fun Document.toAnimesPage(): AnimesPage {
+        val animes = select(ANIME_SELECTOR).map(::animeFromElement)
+        val hasNextPage = selectFirst(NEXT_PAGE_SELECTOR) != null
+        return AnimesPage(animes, hasNextPage)
+    }
 
-    override fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
+    private fun animeFromElement(element: Element) = SAnime.create().apply {
         element.selectFirst("img")!!.run {
             thumbnail_url = absUrl("src")
             title = attr("alt")
@@ -58,41 +68,50 @@ abstract class Anime4Up :
         setUrlWithoutDomain(element.selectFirst("a")!!.attr("href"))
     }
 
-    override fun popularAnimeNextPageSelector() = "ul.pagination > li > a.next"
-
-    // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = throw UnsupportedOperationException()
-    override fun latestUpdatesSelector() = throw UnsupportedOperationException()
-    override fun latestUpdatesFromElement(element: Element) = throw UnsupportedOperationException()
-    override fun latestUpdatesNextPageSelector() = throw UnsupportedOperationException()
-
     // =============================== Search ===============================
     override fun getFilterList() = Anime4UpFilters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        if (query.isNotBlank()) {
-            return GET("$baseUrl/?search_param=animes&s=$query", headers)
-        }
-
-        return with(Anime4UpFilters.getSearchParameters(filters)) {
-            val url = when {
-                genre.isNotBlank() -> "$baseUrl/anime-genre/$genre"
-                type.isNotBlank() -> "$baseUrl/anime-type/$type"
-                status.isNotBlank() -> "$baseUrl/anime-status/$status"
-                else -> throw Exception("اختر فلتر")
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val url = if (query.isNotBlank()) {
+            baseUrl.toHttpUrl().newBuilder()
+                .addQueryParameter("search_param", "animes")
+                .addQueryParameter("s", query)
+                .build()
+        } else {
+            val path = with(Anime4UpFilters.getSearchParameters(filters)) {
+                when {
+                    genre.isNotBlank() -> "anime-genre/${genre.removeSuffix("/")}"
+                    type.isNotBlank() -> "anime-type/$type"
+                    else -> throw Exception("اختر فلتر")
+                }
             }
-            GET(url, headers)
+            "$baseUrl/$path/".toHttpUrl().newBuilder()
+                .apply { if (page > 1) addQueryParameter("page", page.toString()) }
+                .build()
         }
+        return client.get(url).useAsJsoup().toAnimesPage()
     }
 
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
-    override fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
-    override fun searchAnimeSelector() = popularAnimeSelector()
-
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document) = SAnime.create().apply {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val document = client.get("$baseUrl${anime.url}", CacheControl.FORCE_NETWORK).useAsJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
+            episodes = if (fetchEpisodes) fetchEpisodeList(document) else episodes,
+        )
+    }
+
+    private fun animeDetailsParse(document: Document, anime: SAnime) = SAnime.create().apply {
         val doc = document // Shortcut
 
+        url = anime.url
         thumbnail_url = doc.selectFirst("img.thumbnail")!!.attr("src")
         title = doc.selectFirst("h1.anime-details-title")!!.text()
         // Genres + useful info
@@ -119,66 +138,68 @@ abstract class Anime4Up :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response) = super.episodeListParse(response).reversed()
+    // Newest first, split over pages of 48
+    private suspend fun fetchEpisodeList(document: Document): List<SEpisode> {
+        val episodes = mutableListOf<SEpisode>()
+        val visited = mutableSetOf(document.location())
+        var page: Document? = document
+        while (page != null) {
+            page.select(EPISODE_SELECTOR).mapTo(episodes, ::episodeFromElement)
+            page = page.selectFirst(NEXT_PAGE_SELECTOR)?.absUrl("href")
+                ?.takeIf { it.isNotEmpty() && visited.add(it) }
+                ?.let { client.get(it, CacheControl.FORCE_NETWORK).useAsJsoup() }
+        }
+        return episodes
+    }
 
-    override fun episodeListSelector() = "div.ehover6 > div.episodes-card-title > h3 > a, ul.all-episodes-list li > a"
-
-    override fun episodeFromElement(element: Element) = SEpisode.create().apply {
+    private fun episodeFromElement(element: Element) = SEpisode.create().apply {
         setUrlWithoutDomain(element.attr("href"))
         name = element.text()
         episode_number = name.substringAfterLast(" ").toFloatOrNull() ?: 0F
     }
 
+    // ============================ Video Links =============================
     @Serializable
-    data class Qualities(
-        val fhd: Map<String, String> = emptyMap(),
-        val hd: Map<String, String> = emptyMap(),
-        val sd: Map<String, String> = emptyMap(),
-    )
+    class ServerLink(val play: String)
 
-    @Serializable
-    data class WatchServerData(
-        val name: String,
-        val link: String,
-        val order: String,
-        val icon: Boolean,
-    )
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val episodeUrl = "$baseUrl${episode.url}"
+        val document = client.get(episodeUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
+        val episodeId = document.select("script:containsData(episodeId)")
+            .firstNotNullOfOrNull { EPISODE_ID_REGEX.find(it.data())?.groupValues?.get(1) }
+            ?: throw Exception("Episode id not found")
 
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
+        // The page lists opaque server ids; each one resolves to its embed url
+        val resolveUrl = episodeUrl.toHttpUrl().newBuilder()
+            .addQueryParameter("a4sl_media", "1")
+            .build()
+        val resolveHeaders = headersBuilder()
+            .set("Referer", episodeUrl)
+            .set("Accept", "application/json")
+            .build()
 
-        // Decode base64 for each quality level
-        val base64Fhd = document.selectFirst(".WatchServersEmbed form input[name='watch_fhd']")
-            ?.attr("value")
-            ?.let { String(Base64.decode(it, Base64.DEFAULT)) }
-            ?: "[]"
+        val resolved = document.select("#episode-servers li[data-watch]").parallelMap { server ->
+            runCatching {
+                val name = server.selectFirst(".watch-server-name")!!.text()
+                val body = FormBody.Builder()
+                    .add("ep", episodeId)
+                    .add("kind", "watch")
+                    .add("id", server.attr("data-watch"))
+                    .build()
+                val link = client.post(resolveUrl, resolveHeaders, body).parseAs<ServerLink>().play
+                Hoster(hosterUrl = link, hosterName = name)
+            }
+        }
+        val hosters = resolved.mapNotNull { it.getOrNull() }
+            .filter { isSupported(it.hosterUrl) }
+            .distinctBy { it.hosterUrl }
+        // Nothing usable and a lookup failed: show that error, which the user can retry, not an empty list
+        if (hosters.isEmpty()) resolved.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
+        return hosters
+    }
 
-        val base64Hd = document.selectFirst(".WatchServersEmbed form input[name='watch_hd']")
-            ?.attr("value")
-            ?.let { String(Base64.decode(it, Base64.DEFAULT)) }
-            ?: "[]"
-
-        val base64Sd = document.selectFirst(".WatchServersEmbed form input[name='watch_SD']")
-            ?.attr("value")
-            ?.let { String(Base64.decode(it, Base64.DEFAULT)) }
-            ?: "[]"
-
-        // Parse the base64 decoded strings into lists of WatchServerData
-        val parsedFhd = json.decodeFromString<List<WatchServerData>>(base64Fhd)
-        val parsedHd = json.decodeFromString<List<WatchServerData>>(base64Hd)
-        val parsedSd = json.decodeFromString<List<WatchServerData>>(base64Sd)
-
-        // Convert to the old Qualities structure
-        val qualities = Qualities(
-            fhd = parsedFhd.associate { it.name to it.link },
-            hd = parsedHd.associate { it.name to it.link },
-            sd = parsedSd.associate { it.name to it.link },
-        )
-
-        // Use the same logic as the old implementation
-        val streamLinks = with(qualities) { fhd + hd + sd }
-
-        return streamLinks.values.distinct().parallelCatchingFlatMapBlocking(::extractVideos)
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        extractVideos(hoster.hosterUrl, hoster.hosterName)
     }
 
     private val uqloadExtractor by lazy { UqloadExtractor(client) }
@@ -191,8 +212,17 @@ abstract class Anime4Up :
     private val vidbomExtractor by lazy { VidBomExtractor(client) }
     private val vidyardExtractor by lazy { VidYardExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val vnxPlayerExtractor by lazy { VnxPlayerExtractor(client, headers) }
 
-    private suspend fun extractVideos(url: String): List<Video> = when {
+    private fun isSupported(url: String) = SUPPORTED_HOSTS.any { it in url } ||
+        VnxPlayerExtractor.handles(url) ||
+        DOOD_REGEX.containsMatchIn(url) ||
+        VIDBOM_REGEX.containsMatchIn(url) ||
+        STREAMWISH_REGEX.containsMatchIn(url)
+
+    private suspend fun extractVideos(url: String, name: String): List<Video> = when {
+        VnxPlayerExtractor.handles(url) -> vnxPlayerExtractor.videosFromUrl(url, name)
+
         url.contains("drive.google") -> {
             val embedUrlG = "https://gdriveplayer.to/embed2.php?link=$url"
             gdriveplayerExtractor.videosFromUrl(embedUrlG, "GdrivePlayer", headers)
@@ -208,7 +238,7 @@ abstract class Anime4Up :
 
         url.contains("voe") -> voeExtractor.videosFromUrl(url)
 
-        url.contains("shared") -> sharedExtractor.videosFromUrl(url)?.let(::listOf)
+        url.contains("shared") -> listOfNotNull(sharedExtractor.videosFromUrl(url))
 
         DOOD_REGEX.containsMatchIn(url) -> doodExtractor.videosFromUrl(url, "Dood mirror")
 
@@ -216,11 +246,8 @@ abstract class Anime4Up :
 
         STREAMWISH_REGEX.containsMatchIn(url) -> streamwishExtractor.videosFromUrl(url) { "Mirror: $it" }
 
-        else -> null
-    } ?: emptyList()
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
+        else -> emptyList()
+    }
 
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -242,17 +269,28 @@ abstract class Anime4Up :
     }
 
     // ============================= Utilities ==============================
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
+        return sortedByDescending { it.hosterName.contains(quality, true) }
+    }
+
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
 
-        return sortedWith(
-            compareBy { it.videoTitle.contains(quality) },
-        ).reversed()
+        return sortedByDescending { it.videoTitle.contains(quality) }
     }
 
     companion object {
+        // "قائمة-الانمي"
+        private const val ANIME_LIST_PATH = "%d9%82%d8%a7%d8%a6%d9%85%d8%a9-%d8%a7%d9%84%d8%a7%d9%86%d9%85%d9%8a"
+        private const val ANIME_SELECTOR = "div.anime-grid div.anime-card-poster > div.hover"
+        private const val NEXT_PAGE_SELECTOR = ".pagination a.next"
+        private const val EPISODE_SELECTOR = "#episodesList div.ep_num > a"
+
+        private val EPISODE_ID_REGEX = Regex("""episodeId\s*=\s*(\d+)""")
+        private val SUPPORTED_HOSTS = listOf("drive.google", "vidyard", "ok.ru", "mp4upload", "uqload", "voe", "shared")
         private val VIDBOM_REGEX = Regex("(?:v[aie]d[bp][aoe]?m|myvii?d|segavid|v[aei]{1,2}dshar[er]?)\\.(?:com|net|org|xyz)(?::\\d+)?/(?:embed[/-])?([A-Za-z0-9]+)")
-        private val DOOD_REGEX = Regex("(do*d(?:stream)?\\.(?:com?|watch|to|s[ho]|cx|la|w[sf]|pm|re|yt|stream))/[de]/([0-9a-zA-Z]+)")
+        private val DOOD_REGEX = Regex("((?:do*d(?:stream)?|playmogo)\\.(?:com?|watch|to|s[ho]|cx|la|w[sf]|pm|re|yt|stream))/[de]/([0-9a-zA-Z]+)")
         private val STREAMWISH_REGEX = Regex("((?:streamwish|anime7u|animezd|ajmidyad|khadhnayad|yadmalik|hayaatieadhab)\\.(?:com|to|sbs))/(?:e/|v/|f/)?([0-9a-zA-Z]+)")
 
         private const val PREF_QUALITY_KEY = "preferred_quality"

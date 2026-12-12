@@ -4,32 +4,30 @@ import kotlinx.serialization.Serializable
 
 // Root
 @Serializable
-data class RootFiles(
+class RootFiles(
     val metas: List<Meta>? = null,
 )
 
 @Serializable
-data class SubFiles(
+class SubFiles(
     val meta: Meta? = null,
 )
 
 @Serializable
-data class Meta(
+class Meta(
     val id: String,
-    val type: String,
     val name: String,
     val videos: List<Video>? = null,
 )
 
 @Serializable
-data class Video(
-    val id: String,
+class Video(
     val title: String,
-    val released: String,
+    val released: String? = null,
     val streams: List<Stream>,
 )
 
 @Serializable
-data class Stream(
+class Stream(
     val url: String,
 )
