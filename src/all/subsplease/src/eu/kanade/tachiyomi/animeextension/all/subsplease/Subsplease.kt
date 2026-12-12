@@ -5,260 +5,174 @@ import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.CacheControl
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.jsoup.nodes.Document
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Source
 abstract class Subsplease :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
     private val preferences by getPreferencesLazy()
 
-    private val json = Json {
-        isLenient = true
-        ignoreUnknownKeys = true
-    }
+    private fun apiUrl(function: String, vararg params: Pair<String, String>): HttpUrl = "$baseUrl/api/".toHttpUrl().newBuilder()
+        .addQueryParameter("f", function)
+        .addQueryParameter("tz", TIME_ZONE)
+        .apply { params.forEach { (name, value) -> addQueryParameter(name, value) } }
+        .build()
 
-    override val supportsRelatedAnimes = false
+    // Popular
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/api/?f=schedule&tz=Europe/Berlin")
-
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val responseString = response.body.string()
-        return parsePopularAnimeJson(responseString)
-    }
-
-    private fun parsePopularAnimeJson(jsonLine: String?): AnimesPage {
-        val jsonData = jsonLine ?: return AnimesPage(emptyList(), false)
-        val jObject = json.decodeFromString<JsonObject>(jsonData)
-        val jOe = jObject.jsonObject["schedule"]?.jsonObject?.entries
-        val animeList = jOe?.flatMap { it ->
-            it.value.jsonArray.mapNotNull { item ->
-                val title = item.jsonObject["title"]?.jsonPrimitive?.content
-                val url = item.jsonObject["page"]?.jsonPrimitive?.content
-                if (title == null || url == null) return@mapNotNull null
-
-                SAnime.create().apply {
-                    this.title = title
-                    setUrlWithoutDomain("/shows/$url")
-                    item.jsonObject["image_url"]?.jsonPrimitive?.content?.let {
-                        thumbnail_url = "$baseUrl$it"
-                    }
-                }
-            }
-        } ?: emptyList()
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val schedule = client.get(apiUrl("schedule")).parseAs<ScheduleDto>().schedule
+        val animeList = schedule.values.flatten().map { it.toSAnime(baseUrl) }
         return AnimesPage(animeList, hasNextPage = false)
     }
 
     // Latest
 
-    override fun latestUpdatesRequest(page: Int): Request {
-        val url = if (page == 1) {
-            // Page 1
-            "$baseUrl/api/?f=latest&tz=Europe/Berlin"
-        } else {
-            // Page 2+ use '&p' parameter with (page number - 1)
-            "$baseUrl/api/?f=latest&tz=Europe/Berlin&p=${page - 1}"
-        }
-
-        val headers = headersBuilder()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        // Page 2+ use the 'p' parameter with (page number - 1)
+        val url = if (page == 1) apiUrl("latest") else apiUrl("latest", "p" to "${page - 1}")
+        val latestHeaders = headersBuilder()
             .set("X-Requested-With", "XMLHttpRequest")
-            .set("Referer", baseUrl)
+            .set("Referer", "$baseUrl/")
             .build()
 
-        return GET(url, headers)
-    }
-
-    override fun latestUpdatesParse(response: Response): AnimesPage {
-        val responseString = response.body.string()
-        val apiPage = response.request.url.queryParameter("p")?.toIntOrNull() ?: 0
-        val currentPage = apiPage + 1
-        return parseLatestAnimeJson(responseString, currentPage)
-    }
-
-    private fun parseLatestAnimeJson(jsonLine: String?, currentPage: Int): AnimesPage {
-        val jsonData = jsonLine ?: return AnimesPage(emptyList(), false)
-        val jObject = json.decodeFromString<JsonObject>(jsonData)
-
-        val seenPages = mutableSetOf<String>()
-        val animeList = jObject.entries.mapNotNull { entry ->
-            val itJ = entry.value.jsonObject
-            val title = itJ["show"]?.jsonPrimitive?.content
-            val pageUrl = itJ["page"]?.jsonPrimitive?.content
-            if (title == null || pageUrl == null) return@mapNotNull null
-            if (!seenPages.add(pageUrl)) return@mapNotNull null
-
-            SAnime.create().apply {
-                this.title = title
-                setUrlWithoutDomain("/shows/$pageUrl")
-                itJ["image_url"]?.jsonPrimitive?.content
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { thumbnail_url = "$baseUrl$it" }
-            }
-        }
+        val animeList = client.get(url, latestHeaders).parseAs<JsonElement>().toReleases()
+            .distinctBy { it.page }
+            .mapNotNull { it.toSAnime(baseUrl) }
 
         // Stop at page 2 to prevent requesting page 3, which returns "error: limit reached"
-        val hasNextPage = currentPage < 2
-
-        return AnimesPage(animeList, hasNextPage = hasNextPage)
+        return AnimesPage(animeList, hasNextPage = page < 2)
     }
 
-    // episodes
+    // Search
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        // One entry per release: keep each show once
+        val animeList = client.get(apiUrl("search", "s" to query)).parseAs<JsonElement>().toReleases()
+            .distinctBy { it.page }
+            .mapNotNull { it.toSAnime(baseUrl) }
+        return AnimesPage(animeList, hasNextPage = false)
+    }
+
+    // The API returns [] instead of {} when there are no releases
+    private fun JsonElement?.toReleases(): List<ReleaseDto> = (this as? JsonObject)?.values?.map { it.parseAs<ReleaseDto>() }.orEmpty()
+
+    // Details and episodes
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+
+        val document = client.get("$baseUrl${anime.url}", CacheControl.FORCE_NETWORK).asJsoup()
+        // Episodes first: a failed episode fetch must not leave the anime half-updated
+        val newEpisodes = if (fetchEpisodes) fetchEpisodes(document) else episodes
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
+            episodes = newEpisodes,
+        )
+    }
+
+    private fun animeDetailsParse(document: Document, anime: SAnime): SAnime = anime.apply {
+        description = document.select("div.series-syn p ").text()
+    }
+
+    private suspend fun fetchEpisodes(document: Document): List<SEpisode> {
         val sId = document.select("#show-release-table").attr("sid")
-        val url = "$baseUrl/api/?f=show&tz=Europe/Berlin&sid=$sId"
-        val responseString = client.newCall(GET(url))
-            .execute().use { it.body.string() }
-        return parseEpisodeAnimeJson(responseString, url)
-    }
+        val showUrl = apiUrl("show", "sid" to sId)
+        // Kept as is: the stored url is the show API url with the episode number appended
+        val episodeUrlPrefix = "/api/?f=show&tz=$TIME_ZONE&sid=$sId"
 
-    private fun parseEpisodeAnimeJson(jsonLine: String?, url: String): List<SEpisode> {
-        val jsonData = jsonLine ?: return emptyList()
-        val jObject = json.decodeFromString<JsonObject>(jsonData)
+        val releases = client.get(showUrl, CacheControl.FORCE_NETWORK).parseAs<JsonElement>()
+            .let { (it as? JsonObject)?.get("episode") }
+            .toReleases()
+
         val episodeList = mutableListOf<SEpisode>()
-        val epE = jObject["episode"]?.jsonObject?.entries
-        epE?.forEach { it ->
-            val itJ = it.value.jsonObject
-            val episode = SEpisode.create()
-            val num = itJ["episode"]?.jsonPrimitive?.content ?: return@forEach
-            val ep = num.takeWhile { it.isDigit() || it == '.' }.toFloatOrNull()
-            if (ep == null) {
-                if (episodeList.isNotEmpty()) {
-                    episode.episode_number = episodeList.last().episode_number - 0.5F
-                } else {
-                    episode.episode_number = 0F
-                }
-            } else {
-                episode.episode_number = ep
+        releases.forEach { release ->
+            val num = release.episode
+            episodeList += SEpisode.create().apply {
+                episode_number = num.takeWhile { it.isDigit() || it == '.' }.toFloatOrNull()
+                    ?: episodeList.lastOrNull()?.let { it.episode_number - 0.5F }
+                    ?: 0F
+                name = "Episode $num"
+                date_upload = dateTimeFormat.tryParse(release.releaseDate?.trim())
+                url = "$episodeUrlPrefix&num=$num"
             }
-            episode.name = "Episode $num"
-            episode.date_upload = itJ["release_date"]?.jsonPrimitive?.content.toDate()
-            episode.setUrlWithoutDomain("$url&num=$num")
-            episodeList.add(episode)
         }
         return episodeList
     }
 
-    private fun String?.toDate(): Long = this?.let {
-        dateTimeFormat.tryParse(trim())
-    } ?: 0L
-
     private val dateTimeFormat by lazy { SimpleDateFormat("E, dd MMM yyyy HH:mm:ss Z", Locale.ENGLISH) }
 
-    // Video Extractor
+    // Videos
 
-    override fun videoListParse(response: Response): List<Video> {
-        val responseString = response.body.string()
-        val num = response.request.url.toString()
-            .substringAfter("num=")
-        return videosFromElement(responseString, num)
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val url = "$baseUrl${episode.url}".toHttpUrl()
+        // The stored url keeps num raw: queryParameter would decode a '+' into a space
+        val num = episode.url.substringAfter("&num=")
+        val debridProvider = preferences.debridProvider
+
+        val releases = client.get(url, CacheControl.FORCE_NETWORK).parseAs<JsonElement>()
+            .let { (it as? JsonObject)?.get("episode") }
+            .toReleases()
+
+        return releases.filter { it.episode == num }
+            .flatMap { it.downloads }
+            .map { download ->
+                val quality = "${download.res}p"
+                val videoUrl = when (debridProvider) {
+                    PREF_DEBRID_DEFAULT -> download.magnet
+                    else -> debrid(download.magnet, debridProvider)
+                }
+                Video(videoUrl = videoUrl, videoTitle = quality)
+            }
+            .toHosterList()
     }
 
-    private fun debrid(magnet: String): String {
-        val regex = Regex("xt=urn:btih:([A-Fa-f0-9]{40}|[A-Za-z0-9]{32})|dn=([^&]+)")
+    private fun debrid(magnet: String, debridProvider: String): String {
         var infohash = ""
         var title = ""
-        regex.findAll(magnet).forEach { match ->
+        MAGNET_REGEX.findAll(magnet).forEach { match ->
             match.groups[1]?.value?.let { infohash = it }
             match.groups[2]?.value?.let { title = it }
         }
         val token = preferences.token
-        val debridProvider = preferences.debridProvider
         return "https://torrentio.strem.fun/resolve/$debridProvider/$token/$infohash/null/0/$title"
-    }
-
-    private fun videosFromElement(jsonLine: String?, num: String): List<Video> {
-        val jsonData = jsonLine ?: return emptyList()
-        val jObject = json.decodeFromString<JsonObject>(jsonData)
-        val epE = jObject["episode"]?.jsonObject?.entries
-        return epE?.mapNotNull {
-            val itJ = it.value.jsonObject
-            val epN = itJ["episode"]?.jsonPrimitive?.content
-            if (num != epN) return@mapNotNull null
-
-            itJ["downloads"]?.jsonArray?.mapNotNull inner@{ item ->
-                val quality = item.jsonObject["res"]?.jsonPrimitive?.content?.plus("p")
-                val videoUrl = item.jsonObject["magnet"]?.jsonPrimitive?.content
-                if (quality == null || videoUrl == null) return@inner null
-
-                when (preferences.debridProvider) {
-                    PREF_DEBRID_DEFAULT -> Video(videoUrl = videoUrl, videoTitle = quality)
-
-                    else -> {
-                        val debridUrl = debrid(videoUrl)
-                        Video(videoUrl = debridUrl, videoTitle = quality)
-                    }
-                }
-            }
-        }?.flatten() ?: emptyList()
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.quality
         return this.sortedByDescending { it.videoTitle.contains(quality) }
-    }
-
-    // Search
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = GET("$baseUrl/api/?f=search&tz=Europe/Berlin&s=$query")
-
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val responseString = response.body.string()
-        return parseSearchAnimeJson(responseString)
-    }
-
-    private fun parseSearchAnimeJson(jsonLine: String?): AnimesPage {
-        val jsonData = jsonLine ?: return AnimesPage(emptyList(), false)
-        val jObject = json.decodeFromString<JsonObject>(jsonData)
-        val jE = jObject.entries
-        val animeList = jE.mapNotNull { it ->
-            val itJ = it.value.jsonObject
-            val title = itJ.jsonObject["show"]?.jsonPrimitive?.content
-            val page = itJ.jsonObject["page"]?.jsonPrimitive?.content
-            if (title == null || page == null) return@mapNotNull null
-
-            SAnime.create().apply {
-                this.title = title
-                setUrlWithoutDomain("/shows/$page")
-                itJ.jsonObject["image_url"]?.jsonPrimitive?.content?.let {
-                    thumbnail_url = "$baseUrl$it"
-                }
-            }
-        }
-        return AnimesPage(animeList, hasNextPage = false)
-    }
-
-    // Details
-
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
-        val anime = SAnime.create()
-        anime.description = document.select("div.series-syn p ").text()
-        return anime
     }
 
     // Preferences
@@ -305,6 +219,10 @@ abstract class Subsplease :
     }
 
     companion object {
+        private const val TIME_ZONE = "Europe/Berlin"
+
+        private val MAGNET_REGEX = Regex("xt=urn:btih:([A-Fa-f0-9]{40}|[A-Za-z0-9]{32})|dn=([^&]+)")
+
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private val PREF_QUALITY_ENTRIES = listOf("1080p", "720p", "480p")
         private val PREF_QUALITY_VALUES = listOf("1080", "720", "480")
