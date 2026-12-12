@@ -371,9 +371,9 @@ abstract class GoogleDrive :
         }.data()
         val key = KEY_REGEX.find(keyScript)?.groupValues?.get(1) ?: ""
 
-        val versionScript = document.select("script").first { script ->
-            KEY_REGEX.find(script.data()) != null
-        }.data()
+        val versionScript = document.select("script").firstOrNull { script ->
+            VERSION_REGEX.find(script.data()) != null
+        }?.data().orEmpty()
         val driveVersion = VERSION_REGEX.find(versionScript)?.groupValues?.get(1) ?: ""
         val sapisid =
             client.cookieJar.loadForRequest("https://drive.google.com".toHttpUrl()).firstOrNull {
