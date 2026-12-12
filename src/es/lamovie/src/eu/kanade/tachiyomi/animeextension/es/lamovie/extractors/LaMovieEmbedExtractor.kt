@@ -4,6 +4,7 @@ import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.lib.jsunpacker.JsUnpacker
 import keiyoushi.utils.bodyString
@@ -12,9 +13,11 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import org.jsoup.Jsoup
 
 class LaMovieEmbedExtractor(
     private val client: OkHttpClient,
@@ -32,9 +35,20 @@ class LaMovieEmbedExtractor(
             set("Referer", referer)
         }.build()
 
-        val body = client.newCall(GET(url, embedHeaders)).awaitSuccess().bodyString()
+        var body = client.newCall(GET(url, embedHeaders)).awaitSuccess().bodyString()
+
+        // vimeos makes the browser post a form before it serves the player
+        Jsoup.parse(body, url).selectFirst("form#playback")?.let { form ->
+            val formBody = FormBody.Builder().apply {
+                form.select("input[name]").forEach { add(it.attr("name"), it.attr("value")) }
+            }.build()
+            val action = form.absUrl("action").ifEmpty { url }
+            val postHeaders = embedHeaders.newBuilder().set("Referer", url).build()
+            body = client.newCall(POST(action, postHeaders, formBody)).awaitSuccess().bodyString()
+        }
 
         var playlistUrl: String? = null
+        var playbackCredential: String? = null
         val subtitleAccumulator = linkedSetOf<Pair<String, String>>()
 
         fun addSubtitle(label: String?, rawUrl: String) {
@@ -52,6 +66,17 @@ class LaMovieEmbedExtractor(
             configJson?.get("subtitle")?.jsonPrimitive?.contentOrNull?.let { subtitleRaw ->
                 SUBTITLE_REGEX.findAll(subtitleRaw).forEach { match ->
                     addSubtitle(match.groupValues[1], match.groupValues[2])
+                }
+            }
+        }
+
+        // Its media requests need the grant's credential in a header
+        if (playlistUrl.isNullOrBlank()) {
+            PLAYBACK_GRANT_REGEX.find(body)?.groupValues?.getOrNull(1)?.let { grantText ->
+                val grantJson = runCatching { grantText.parseAs<JsonElement>().jsonObject }.getOrNull()
+                grantJson?.get("url")?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)?.let {
+                    playlistUrl = it.unescapeUrl()
+                    playbackCredential = grantJson["credential"]?.jsonPrimitive?.contentOrNull
                 }
             }
         }
@@ -87,9 +112,24 @@ class LaMovieEmbedExtractor(
             if (prefix.isBlank()) label else "$prefix - $label"
         }
 
+        val credential = playbackCredential
+        if (credential.isNullOrBlank()) {
+            return playlistUtils.extractFromHls(
+                playlistUrl = resolvedPlaylistUrl,
+                referer = referer,
+                videoNameGen = videoNameGen,
+                subtitleList = subtitleList,
+            )
+        }
+
+        val mediaHeaders = playlistUtils.generateMasterHeaders(headers, referer).newBuilder()
+            .set(PLAYBACK_HEADER, credential)
+            .build()
         return playlistUtils.extractFromHls(
             playlistUrl = resolvedPlaylistUrl,
             referer = referer,
+            masterHeaders = mediaHeaders,
+            videoHeaders = mediaHeaders,
             videoNameGen = videoNameGen,
             subtitleList = subtitleList,
         )
@@ -163,6 +203,8 @@ class LaMovieEmbedExtractor(
             pattern = """eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([^']*)',(\\d+),(\\d+),'([^']*)'\.split\('\|'\)\)""",
             options = setOf(RegexOption.DOT_MATCHES_ALL),
         )
+        private const val PLAYBACK_HEADER = "X-XVS-Playback"
+        private val PLAYBACK_GRANT_REGEX = Regex("""XVSPlaybackGuard\.create\((\{[^\}]*\})\)""")
         private val M3U8_REGEX = Regex("""https?://[^\s'"]+\.m3u8[^\s'"]*""")
         private val SUBTITLE_REGEX = Regex("""\[(.+?)](https?://[^\s'"]+)""")
     }
