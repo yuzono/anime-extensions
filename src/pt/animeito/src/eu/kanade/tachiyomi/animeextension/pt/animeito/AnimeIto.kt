@@ -20,7 +20,7 @@ abstract class AnimeIto : AnimeStream() {
 
     override fun videoListSelector() = "ul.tabs_videos li"
 
-    // Loaded one server at a time: the extractor may fall back to a WebView
+    // The app loads each server through fetchVideoList, whose extractor may fall back to a WebView
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK)
         .useAsJsoup()
         .let(::hosterListParse)
