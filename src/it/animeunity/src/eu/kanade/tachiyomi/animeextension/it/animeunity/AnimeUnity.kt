@@ -22,11 +22,14 @@ import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.tryParse
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 @Source
 abstract class AnimeUnity :
@@ -140,6 +143,7 @@ abstract class AnimeUnity :
                     name = "Episode ${episode.number}"
                     episode_number = episode.number.substringBefore("-").toFloatOrNull() ?: 0F
                     scanlator = videos.joinToString { it.language.uppercase() }
+                    date_upload = DATE_FORMAT.tryParse(episode.createdAt)
                     url = "/anime/${anime.url}?" + videos.joinToString("&") { "video=${it.language}-${it.id}" }
                 }
             }
@@ -288,6 +292,8 @@ abstract class AnimeUnity :
         private val TOKEN_REGEX = Regex("""'token': ?'([\w-]+)'""")
         private val TIMESTAMPS_REGEX = Regex("""timestamps: ?(\[.*?])""")
         private val THUMBNAILS_REGEX = Regex("""thumbnailsUrl ?= ?'(.*?)'""")
+
+        private val DATE_FORMAT = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ITALY)
     }
 
     // ============================== Settings ==============================
