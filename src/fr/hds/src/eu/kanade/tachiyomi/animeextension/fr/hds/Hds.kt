@@ -53,7 +53,7 @@ abstract class Hds : DooPlay() {
         val post = player.attr("data-post")
         val nume = player.attr("data-nume")
         val type = player.attr("data-type")
-        val securedUrl = client.get("$baseUrl/wp-json/dooplayer/v1/post/$post?type=$type&source=$nume", CacheControl.FORCE_NETWORK)
+        val securedUrl = client.get("$baseUrl/wp-json/dooplayer/v2/$post/$type/$nume", CacheControl.FORCE_NETWORK)
             .parseAs<VideoLinkDto>().url
         return client.get(securedUrl, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { it.request.url.toString() }
     }
