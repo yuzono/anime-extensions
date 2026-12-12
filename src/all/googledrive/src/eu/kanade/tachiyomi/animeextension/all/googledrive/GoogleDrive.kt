@@ -498,11 +498,10 @@ abstract class GoogleDrive :
     }
 
     private fun String.trimInfo(): String {
-        var newString = this.replaceFirst("""^\[\w+\] ?""".toRegex(), "")
-        val regex = """( ?\[[\s\w-]+\]| ?\([\s\w-]+\))(\.mkv|\.mp4|\.avi)?${'$'}""".toRegex()
+        var newString = this.replaceFirst(LEADING_TAG_REGEX, "")
 
-        while (regex.containsMatchIn(newString)) {
-            newString = regex.replace(newString) { matchResult ->
+        while (TRAILING_TAG_REGEX.containsMatchIn(newString)) {
+            newString = TRAILING_TAG_REGEX.replace(newString) { matchResult ->
                 matchResult.groups[2]?.value ?: ""
             }
         }
@@ -593,6 +592,8 @@ abstract class GoogleDrive :
         private const val BOUNDARY = "=====vc17a3rwnndj====="
 
         private val ITEM_NUMBER_REGEX = Regex(""" - (?:S\d+E)?(\d+)\b""")
+        private val LEADING_TAG_REGEX = Regex("""^\[\w+\] ?""")
+        private val TRAILING_TAG_REGEX = Regex("""( ?\[[\s\w-]+\]| ?\([\s\w-]+\))(\.mkv|\.mp4|\.avi)?${'$'}""")
 
         private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
             timeZone = TimeZone.getTimeZone("UTC")
