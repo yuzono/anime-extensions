@@ -543,7 +543,7 @@ abstract class GoogleDrive :
 
                     editText.error = if (!isValid) {
                         "${
-                            text.split(";").first { !isFolder(it) }
+                            text.split(";").map(String::trim).first { !isFolder(it) }
                         } is not a valid google drive folder"
                     } else {
                         null
