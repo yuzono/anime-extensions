@@ -77,8 +77,10 @@ abstract class GoogleDriveIndex :
     // ============================== Popular ===============================
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        require(baseUrl.isNotEmpty()) { "Enter drive path(s) in extension settings." }
-        require(baseUrl.toHttpUrl().host != "drive.google.com") {
+        // The preference can change while the request runs
+        val driveUrl = baseUrl
+        require(driveUrl.isNotEmpty()) { "Enter drive path(s) in extension settings." }
+        require(driveUrl.toHttpUrl().host != "drive.google.com") {
             "This extension is only for Google Drive Index sites, not drive.google.com folders."
         }
 
@@ -86,15 +88,15 @@ abstract class GoogleDriveIndex :
         val popHeaders = headers.newBuilder()
             .add("Accept", "*/*")
             .add("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            .add("Host", baseUrl.toHttpUrl().host)
-            .add("Origin", "https://${baseUrl.toHttpUrl().host}")
-            .add("Referer", baseUrl.asReferer())
+            .add("Host", driveUrl.toHttpUrl().host)
+            .add("Origin", "https://${driveUrl.toHttpUrl().host}")
+            .add("Referer", driveUrl.asReferer())
             .add("X-Requested-With", "XMLHttpRequest")
             .build()
 
         val popBody = "password=&page_token=$pageToken&page_index=${page - 1}".toRequestBody(FORM_MEDIA_TYPE)
 
-        return parsePage(client.post(baseUrl, popHeaders, popBody), baseUrl)
+        return parsePage(client.post(driveUrl, popHeaders, popBody), driveUrl)
     }
 
     // =============================== Search ===============================
