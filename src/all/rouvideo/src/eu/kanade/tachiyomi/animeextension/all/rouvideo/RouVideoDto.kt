@@ -1,11 +1,13 @@
 package eu.kanade.tachiyomi.animeextension.all.rouvideo
 
+import android.util.Base64
 import eu.kanade.tachiyomi.animeextension.all.rouvideo.RouVideo.Companion.resolutionDesc
 import eu.kanade.tachiyomi.animeextension.all.rouvideo.RouVideoFilter.SORT_LIKE_KEY
 import eu.kanade.tachiyomi.animeextension.all.rouvideo.RouVideoFilter.SORT_VIEW_KEY
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -131,9 +133,30 @@ internal object RouVideoDto {
             data class PagePropsObject(
                 val video: Video,
                 val relatedVideos: List<Video>,
+                val ev: EncodedVideo? = null,
             )
         }
     }
+
+    /** The player data on the video page: base64 [d], each byte shifted up by [k]. */
+    @Serializable
+    class EncodedVideo(
+        private val d: String,
+        private val k: Int,
+    ) {
+        fun decode(): EncodedVideoData? = runCatching {
+            Base64.decode(d, Base64.DEFAULT)
+                .map { (it - k).toByte() }
+                .toByteArray()
+                .toString(Charsets.UTF_8)
+                .parseAs<EncodedVideoData>()
+        }.getOrNull()
+    }
+
+    @Serializable
+    class EncodedVideoData(
+        val videoUrl: String,
+    )
 
     @Serializable
     data class Video(
