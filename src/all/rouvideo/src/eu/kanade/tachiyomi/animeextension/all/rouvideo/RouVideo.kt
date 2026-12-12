@@ -332,7 +332,10 @@ abstract class RouVideo : AniSource() {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
         val video = fetchVideoPage(anime.url)?.video
-            ?: throw Exception("Video not found")
+        if (video == null) {
+            if (fetchDetails) throw Exception("Video not found")
+            return SAnimeUpdate(anime, emptyList())
+        }
 
         val resolution = anime.description?.let { resolutionRegex.find(it) }
             ?.groupValues?.get(1)
