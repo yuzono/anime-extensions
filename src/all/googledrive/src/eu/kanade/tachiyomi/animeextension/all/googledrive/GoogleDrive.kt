@@ -372,15 +372,11 @@ abstract class GoogleDrive :
             defaultGetRequest(folderIdStr, nextPageTokenStr, keyStr)
         },
     ): PostResponse {
-        val keyScript = document.select("script").first { script ->
-            KEY_REGEX.find(script.data()) != null
-        }.data()
-        val key = KEY_REGEX.find(keyScript)?.groupValues?.get(1) ?: ""
-
-        val versionScript = document.select("script").firstOrNull { script ->
-            VERSION_REGEX.find(script.data()) != null
-        }?.data().orEmpty()
-        val driveVersion = VERSION_REGEX.find(versionScript)?.groupValues?.get(1) ?: ""
+        val scripts = document.select("script").map { it.data() }
+        // Without a key (a sign-in or consent page), the listing can't be requested
+        val key = scripts.firstNotNullOfOrNull { KEY_REGEX.find(it)?.groupValues?.get(1) }
+            ?: throw Exception("Failed to load items, please log in through webview")
+        val driveVersion = scripts.firstNotNullOfOrNull { VERSION_REGEX.find(it)?.groupValues?.get(1) }.orEmpty()
         val sapisid =
             client.cookieJar.loadForRequest("https://drive.google.com".toHttpUrl()).firstOrNull {
                 it.name == "SAPISID" || it.name == "__Secure-3PAPISID"
