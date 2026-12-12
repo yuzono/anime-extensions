@@ -14,7 +14,7 @@ yuzono {
         name = "فاصل اعلاني"
         lang = "ar"
         baseUrl {
-            custom("https://www.faselhds.biz")
+            custom("https://www.faselhd.cc")
         }
     }
 }
