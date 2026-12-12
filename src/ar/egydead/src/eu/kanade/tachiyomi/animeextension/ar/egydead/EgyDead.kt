@@ -253,26 +253,32 @@ abstract class EgyDead :
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val server = serverOf(hoster.hosterUrl, hoster.hosterName) ?: return emptyList()
-        if (server != Server.MEGAMAX) return extractVideos(server, hoster.hosterUrl, "${hoster.hosterName} - ")
+        if (server != Server.MEGAMAX) return extractVideos(server, hoster.hosterUrl, hoster.hosterName, null)
 
         // MegaMax lists every quality of the file on several hosts
         val mirrors = withContext(Dispatchers.IO) { megaMax.extractUrls(hoster.hosterUrl) }
         return mirrors.parallelCatchingFlatMap { mirror ->
             val mirrorServer = serverOf(mirror.url, mirror.name)?.takeIf { it != Server.MEGAMAX }
                 ?: return@parallelCatchingFlatMap emptyList()
-            extractVideos(mirrorServer, mirror.url, "${mirror.name} ${mirror.quality} - ")
+            extractVideos(mirrorServer, mirror.url, mirror.name, mirror.quality)
         }
     }
 
-    private suspend fun extractVideos(server: Server, url: String, prefix: String): List<Video> = when (server) {
+    // Dood, MixDrop and Uqload add their own host name to the title
+    private suspend fun extractVideos(server: Server, url: String, name: String, quality: String?): List<Video> {
+        val prefix = listOfNotNull(name, quality).joinToString(" ", postfix = " - ")
+        return extractorVideos(server, url, prefix, quality)
+    }
+
+    private suspend fun extractorVideos(server: Server, url: String, prefix: String, quality: String?): List<Video> = when (server) {
         Server.MEGAMAX -> emptyList()
 
         Server.DOOD -> withContext(Dispatchers.IO) {
-            listOfNotNull(doodExtractor.videoFromUrl(url, prefix))
+            listOfNotNull(doodExtractor.videoFromUrl(url, quality))
         }
 
         Server.MIXDROP -> withContext(Dispatchers.IO) {
-            mixDropExtractor.videoFromUrl(url, prefix = prefix)
+            mixDropExtractor.videoFromUrl(url, prefix = quality?.let { "$it " }.orEmpty())
         }
 
         Server.STREAMWISH -> streamWishExtractor.videosFromUrl(url) { "$prefix$it" }
@@ -287,7 +293,7 @@ abstract class EgyDead :
             voeExtractor.videosFromUrl(url, prefix)
         }
 
-        Server.UQLOAD -> uqloadExtractor.videosFromUrl(url, prefix)
+        Server.UQLOAD -> uqloadExtractor.videosFromUrl(url, quality.orEmpty())
 
         Server.STREAMHIDE -> {
             val script = client.get(url).useAsJsoup().selectFirst("script:containsData(sources)")!!.data()
