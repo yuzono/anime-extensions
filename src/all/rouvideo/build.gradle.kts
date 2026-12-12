@@ -14,12 +14,18 @@ yuzono {
         source {
             name = "肉視頻"
             lang = it
-            baseUrl = "https://rou.video/home"
+            baseUrl {
+                mirrors(
+                    "https://rou.video/home",
+                    "https://rouvb2.xyz/home",
+                )
+            }
         }
     }
 
     deeplink {
         host("rou.video")
+        host("rouvb2.xyz")
         path("/t/.*")
         path("/v/.*")
     }

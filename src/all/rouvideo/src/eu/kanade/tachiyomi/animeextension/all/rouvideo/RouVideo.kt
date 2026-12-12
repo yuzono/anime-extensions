@@ -57,17 +57,18 @@ abstract class RouVideo : AniSource() {
         classLoader = this::class.java.classLoader!!,
     )
 
-    private val apiHeaders = headers.newBuilder().apply {
-        add("Accept", "application/json, text/plain, */*")
-        add("Host", apiUrl.toHttpUrl().host)
-        add("Origin", videoUrl)
-        add("Referer", "$videoUrl/")
-    }.build()
+    // Getters: the mirror can change while the source is loaded
+    private val apiHeaders
+        get() = headers.newBuilder().apply {
+            add("Accept", "application/json, text/plain, */*")
+            add("Origin", videoUrl)
+            add("Referer", "$videoUrl/")
+        }.build()
 
-    private val docHeaders = headers.newBuilder().apply {
-        add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-        add("Host", videoUrl.toHttpUrl().host)
-    }.build()
+    private val docHeaders
+        get() = headers.newBuilder().apply {
+            add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+        }.build()
 
     private val playlistUtils by lazy { PlaylistUtils(client) }
 
@@ -105,7 +106,7 @@ abstract class RouVideo : AniSource() {
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (query.startsWith("https://")) {
             val url = query.toHttpUrl()
-            if (url.host != baseUrl.toHttpUrl().host) {
+            if (url.host !in MIRROR_HOSTS) {
                 throw Exception("Unsupported url")
             }
             val type = url.pathSegments.getOrNull(0)
@@ -424,6 +425,9 @@ abstract class RouVideo : AniSource() {
         private const val CATEGORY_SLUG = "t"
 
         private const val TAG_LIST_PREF = "TAG_LIST"
+
+        // The hosts of the mirrors in build.gradle.kts, for links opened from any of them
+        private val MIRROR_HOSTS = setOf("rou.video", "rouvb2.xyz")
 
         const val PREFIX_ID = "$VIDEO_SLUG:"
         const val PREFIX_TAG = "$CATEGORY_SLUG:"
