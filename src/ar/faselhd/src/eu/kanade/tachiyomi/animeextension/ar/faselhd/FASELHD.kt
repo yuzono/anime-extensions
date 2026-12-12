@@ -6,29 +6,33 @@ import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.lib.synchrony.Deobfuscator
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
 import keiyoushi.source.CustomUrlPreferences
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.delegate
+import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferences
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.Headers
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 @Source
 abstract class FASELHD :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     // Not lazy, so a domain saved by the old setting moves before the generated baseUrl first reads the preferences
@@ -44,144 +48,88 @@ abstract class FASELHD :
         .add("Referer", baseUrl)
 
     // ============================== Popular ===============================
-    override fun popularAnimeSelector(): String = "div#postList div.col-xl-2 a"
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/anime/page/$page", headers).use { it.asJsoup().toAnimesPage() }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/anime/page/$page", headers)
+    private fun Document.toAnimesPage(): AnimesPage {
+        val animes = select(ANIME_SELECTOR).mapNotNull(::animeFromElement)
+        val hasNextPage = selectFirst(NEXT_PAGE_SELECTOR) != null
+        return AnimesPage(animes, hasNextPage)
+    }
 
-    override fun popularAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.attr("href"))
-        element.select("div.imgdiv-class img").let {
-            anime.title = it.attr("alt")
-            anime.thumbnail_url = it.attr("data-src")
+    private fun animeFromElement(element: Element): SAnime? {
+        val img = element.selectFirst("div.imgdiv-class img") ?: element.selectFirst("img")
+        val animeTitle = img?.attr("alt")?.takeIf { it.isNotEmpty() } ?: return null
+        return SAnime.create().apply {
+            setUrlWithoutDomain(element.absUrl("href"))
+            title = animeTitle
+            thumbnail_url = img.attr("data-src")
         }
-        return anime
     }
 
-    override fun popularAnimeNextPageSelector(): String = "ul.pagination li a.page-link:contains(›)"
-
-    // ============================== Episodes ==============================
-    override fun episodeListSelector() = "div.epAll a"
-
-    private fun seasonsNextPageSelector(seasonNumber: Int) = "div#seasonList div.col-xl-2:nth-child($seasonNumber)" // "div.List--Seasons--Episodes > a:nth-child($seasonNumber)"
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val episodes = mutableListOf<SEpisode>()
-        var seasonNumber = 1
-        fun episodeExtract(element: Element): SEpisode {
-            val episode = SEpisode.create()
-            episode.setUrlWithoutDomain(element.select("span#liskSh").text())
-            episode.name = "مشاهدة"
-            return episode
-        }
-        fun addEpisodes(document: Document) {
-            if (document.select(episodeListSelector()).isNullOrEmpty()) {
-                document.select("div.shortLink").map { episodes.add(episodeExtract(it)) }
-            } else {
-                document.select(episodeListSelector()).map { episodes.add(episodeFromElement(it)) }
-                document.selectFirst(seasonsNextPageSelector(seasonNumber))?.let {
-                    seasonNumber++
-                    addEpisodes(
-                        client.newCall(
-                            GET(
-                                "$baseUrl/?p=" + it.select("div.seasonDiv")
-                                    .attr("onclick").substringAfterLast("=").substringBeforeLast("'"),
-                                headers,
-                            ),
-                        ).execute().asJsoup(),
-                    )
-                }
-            }
-        }
-
-        addEpisodes(response.asJsoup())
-        return episodes.reversed()
-    }
-
-    override fun episodeFromElement(element: Element): SEpisode {
-        val episode = SEpisode.create()
-        episode.setUrlWithoutDomain(element.attr("abs:href"))
-        episode.name = element.ownerDocument()!!.select("div.seasonDiv.active > div.title").text() + " : " + element.text()
-        episode.episode_number = element.text().replace("الحلقة ", "").toFloat()
-        return episode
-    }
-
-    // ============================ Video Links =============================
-
-    override fun videoListSelector(): String = "li:contains(سيرفر)"
-
-    private val videoRegex by lazy { Regex("""(https?:)?//[^"]+\.m3u8""") }
-    private val onClickRegex by lazy { Regex("""['"](https?://[^'"]+)['"]""") }
-
-    override fun videoListParse(response: Response): List<Video> = response.asJsoup().select(videoListSelector()).parallelCatchingFlatMapBlocking { element ->
-        val url = onClickRegex.find(element.attr("onclick"))?.groupValues?.get(1) ?: ""
-        val doc = client.newCall(GET(url, headers)).execute().asJsoup()
-        val script = doc.selectFirst("script:containsData(video), script:containsData(mainPlayer)")?.data()
-            ?.let(Deobfuscator::deobfuscateScript) ?: ""
-        val playlist = videoRegex.find(script)?.value
-        playlist?.let { playlistUtils.extractFromHls(it) } ?: emptyList()
-    }
-
-    override fun List<Video>.sortVideos(): List<Video> {
-        val quality = preferences.quality
-        return sortedWith(
-            compareBy { it.videoTitle.contains(quality) },
-        ).reversed()
-    }
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
+    // =============================== Latest ===============================
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get("$baseUrl/most_recent/page/$page", headers).use { it.asJsoup().toAnimesPage() }
 
     // =============================== Search ===============================
-    override fun searchAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.attr("href"))
-        anime.title = element.select("div.imgdiv-class img, img").attr("alt")
-        anime.thumbnail_url = element.select("div.imgdiv-class img, img").attr("data-src")
-        return anime
-    }
-
-    override fun searchAnimeNextPageSelector(): String = "ul.pagination li a.page-link:contains(›)"
-
-    override fun searchAnimeSelector(): String = "div#postList div.col-xl-2 a"
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val sectionFilter = filterList.find { it is SectionFilter } as SectionFilter
-        val categoryFilter = filterList.find { it is CategoryFilter } as CategoryFilter
-        val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
-        return if (query.isNotBlank()) {
-            GET("$baseUrl/page/$page?s=$query", headers)
-        } else {
-            val url = "$baseUrl/".toHttpUrlOrNull()!!.newBuilder()
-            if (sectionFilter.state != 0) {
-                url.addPathSegment(sectionFilter.toUriPart())
-            } else if (categoryFilter.state != 0) {
-                url.addPathSegment(categoryFilter.toUriPart())
-                url.addPathSegment(genreFilter.toUriPart().lowercase())
+        val sectionFilter = filterList.firstInstance<SectionFilter>()
+        val categoryFilter = filterList.firstInstance<CategoryFilter>()
+        val genreFilter = filterList.firstInstance<GenreFilter>()
+        val url = baseUrl.toHttpUrl().newBuilder().apply {
+            if (query.isNotBlank()) {
+                addPathSegment("page")
+                addPathSegment("$page")
+                addQueryParameter("s", query)
             } else {
-                throw Exception("من فضلك اختر قسم او نوع")
+                if (sectionFilter.state != 0) {
+                    addPathSegment(sectionFilter.toUriPart())
+                } else if (categoryFilter.state != 0) {
+                    addPathSegment(categoryFilter.toUriPart())
+                    addPathSegment(genreFilter.toUriPart().lowercase())
+                } else {
+                    throw Exception("من فضلك اختر قسم او نوع")
+                }
+                addPathSegment("page")
+                addPathSegment("$page")
             }
-            url.addPathSegment("page")
-            url.addPathSegment("$page")
-            GET(url.toString(), headers)
-        }
+        }.build()
+        return client.get(url, headers).use { it.asJsoup().toAnimesPage() }
     }
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val document = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        return SAnimeUpdate(
+            anime = if (fetchDetails) {
+                animeDetailsParse(document).apply {
+                    url = anime.url
+                    if (title.isEmpty()) title = anime.title
+                }
+            } else {
+                anime
+            },
+            episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
+        )
+    }
+
+    private fun animeDetailsParse(document: Document): SAnime {
         val anime = SAnime.create()
         anime.title = document.select("meta[itemprop=name]").attr("content")
-        anime.genre = document.select("span:contains(تصنيف) > a, span:contains(مستوى) > a").joinToString(", ") { it.text() }
-        // anime.thumbnail_url = document.select("div.posterImg img.poster").attr("src")
+        anime.genre = document.select("span:contains(تصنيف) > a, span:contains(مستوى) > a").joinToString { it.text() }
 
         val cover = document.select("div.posterImg img.poster").attr("src")
-        anime.thumbnail_url = if (cover.isNullOrEmpty()) {
+        anime.thumbnail_url = cover.ifEmpty {
             document.select("div.col-xl-2 > div.seasonDiv:nth-child(1) > img").attr("data-src")
-        } else {
-            cover
         }
         anime.description = document.select("div.singleDesc").text()
         anime.status = parseStatus(document.select("span:contains(حالة)").text().replace("حالة ", "").replace("المسلسل : ", ""))
+        anime.initialized = true
         return anime
     }
 
@@ -190,20 +138,68 @@ abstract class FASELHD :
         else -> SAnime.COMPLETED
     }
 
-    // =============================== Latest ===============================
-    override fun latestUpdatesNextPageSelector(): String = "ul.pagination li a.page-link:contains(›)"
-
-    override fun latestUpdatesFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.attr("href"))
-        anime.title = element.select("div.imgdiv-class img").attr("alt")
-        anime.thumbnail_url = element.select("div.imgdiv-class img").attr("data-src")
-        return anime
+    // ============================== Episodes ==============================
+    private suspend fun episodeListParse(document: Document): List<SEpisode> {
+        val episodes = mutableListOf<SEpisode>()
+        var seasonNumber = 1
+        var current = document
+        while (true) {
+            val elements = current.select(EPISODE_SELECTOR)
+            // A movie has neither episodes nor seasons, only its short link
+            if (elements.isEmpty() && current === document && current.selectFirst(SEASON_LIST_SELECTOR) == null) {
+                current.select("div.shortLink").mapTo(episodes) { element ->
+                    SEpisode.create().apply {
+                        setUrlWithoutDomain(element.select("span#liskSh").text())
+                        name = "مشاهدة"
+                    }
+                }
+                break
+            }
+            // A season with no episodes yet adds nothing, and the later seasons still load
+            elements.mapTo(episodes, ::episodeFromElement)
+            val season = current.selectFirst(seasonSelector(seasonNumber)) ?: break
+            seasonNumber++
+            val seasonId = season.select("div.seasonDiv").attr("onclick")
+                .substringAfterLast("=").substringBeforeLast("'")
+            current = client.get("$baseUrl/?p=$seasonId", headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        }
+        // The page we start on is one of the seasons, so its episodes come twice: keep the copy at its season's place
+        return episodes.reversed().distinctBy { it.url }
     }
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/most_recent/page/$page", headers)
+    private fun seasonSelector(seasonNumber: Int) = "$SEASON_LIST_SELECTOR div.col-xl-2:nth-child($seasonNumber)"
 
-    override fun latestUpdatesSelector(): String = "div#postList div.col-xl-2 a"
+    private fun episodeFromElement(element: Element): SEpisode {
+        val episode = SEpisode.create()
+        episode.setUrlWithoutDomain(element.attr("abs:href"))
+        episode.name = element.ownerDocument()!!.select("div.seasonDiv.active > div.title").text() + " : " + element.text()
+        episode.episode_number = EPISODE_NUMBER_REGEX.find(element.text())?.value?.toFloatOrNull() ?: -1f
+        return episode
+    }
+
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(baseUrl + episode.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        return document.select(SERVER_SELECTOR).mapNotNull { element ->
+            val url = onClickRegex.find(element.attr("onclick"))?.groupValues?.get(1) ?: return@mapNotNull null
+            Hoster(hosterUrl = url, hosterName = element.text())
+        }
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val doc = client.get(hoster.hosterUrl, headers).use { it.asJsoup() }
+        return withContext(Dispatchers.IO) {
+            val script = doc.selectFirst("script:containsData(video), script:containsData(mainPlayer)")?.data()
+                ?.let(Deobfuscator::deobfuscateScript) ?: ""
+            val playlist = videoRegex.find(script)?.value ?: return@withContext emptyList()
+            playlistUtils.extractFromHls(if (playlist.startsWith("//")) "https:$playlist" else playlist)
+        }
+    }
+
+    override fun List<Video>.sortVideos(): List<Video> {
+        val quality = preferences.quality
+        return sortedByDescending { it.videoTitle.contains(quality) }
+    }
 
     // ============================ Filters =============================
 
@@ -281,6 +277,16 @@ abstract class FASELHD :
     }
 
     companion object {
+        private const val ANIME_SELECTOR = "div#postList div.col-xl-2 a"
+        private const val NEXT_PAGE_SELECTOR = "ul.pagination li a.page-link:contains(›)"
+        private const val SEASON_LIST_SELECTOR = "div#seasonList"
+        private const val EPISODE_SELECTOR = "div.epAll a"
+        private const val SERVER_SELECTOR = "li:contains(سيرفر)"
+
+        private val EPISODE_NUMBER_REGEX = Regex("""\d+(?:\.\d+)?""")
+        private val videoRegex = Regex("""(https?:)?//[^"]+\.m3u8""")
+        private val onClickRegex = Regex("""['"](https?://[^'"]+)['"]""")
+
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
     }
