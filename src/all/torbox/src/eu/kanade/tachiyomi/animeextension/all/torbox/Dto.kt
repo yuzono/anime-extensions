@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.all.torbox
 
 import eu.kanade.tachiyomi.animesource.model.SAnime
-import keiyoushi.utils.Source
 import keiyoushi.utils.formatBytes
 import keiyoushi.utils.toJsonString
 import kotlinx.serialization.SerialName
@@ -9,12 +8,12 @@ import kotlinx.serialization.Serializable
 import java.util.Locale.getDefault
 
 @Serializable
-data class DataDto<T>(
+class DataDto<T>(
     val data: T,
 )
 
 @Serializable
-data class ListDataDto(
+class ListDataDto(
     val id: Long,
     val name: String,
     @SerialName("created_at")
@@ -54,7 +53,7 @@ data class ListDataDto(
 }
 
 @Serializable
-data class FileDto(
+class FileDto(
     val id: Long,
     val size: Long,
     @SerialName("short_name")
@@ -63,20 +62,20 @@ data class FileDto(
 )
 
 @Serializable
-data class InfoDetailsDto(
+class InfoDetailsDto(
     val type: String,
     val id: Long,
 )
 
 @Serializable
-data class VideoDetailsDto(
+class VideoDetailsDto(
     val type: String,
     val seriesId: Long,
     val videoId: Long,
     val openSubsHash: String? = null,
 )
 
-data class InfoDataDto(
+class InfoDataDto(
     val id: Long,
     val name: String,
     val createdAt: String,
@@ -92,7 +91,6 @@ data class InfoDataDto(
     val files: List<FileDto>,
     val type: String,
 ) {
-    context(source: Source)
     fun toSAnime(trimName: Boolean): SAnime = SAnime.create().apply {
         this.title = if (trimName) name.trimInfo() else name
         this.description = buildString {
