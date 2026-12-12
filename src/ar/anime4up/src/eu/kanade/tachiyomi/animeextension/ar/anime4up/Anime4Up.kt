@@ -26,7 +26,7 @@ import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingMapNotNull
+import keiyoushi.utils.parallelMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
@@ -178,8 +178,8 @@ abstract class Anime4Up :
             .set("Accept", "application/json")
             .build()
 
-        return document.select("#episode-servers li[data-watch]")
-            .parallelCatchingMapNotNull { server ->
+        val resolved = document.select("#episode-servers li[data-watch]").parallelMap { server ->
+            runCatching {
                 val name = server.selectFirst(".watch-server-name")!!.text()
                 val body = FormBody.Builder()
                     .add("ep", episodeId)
@@ -187,9 +187,15 @@ abstract class Anime4Up :
                     .add("id", server.attr("data-watch"))
                     .build()
                 val link = client.post(resolveUrl, resolveHeaders, body).parseAs<ServerLink>().play
-                Hoster(hosterUrl = link, hosterName = name).takeIf { isSupported(link) }
+                Hoster(hosterUrl = link, hosterName = name)
             }
+        }
+        val hosters = resolved.mapNotNull { it.getOrNull() }
+            .filter { isSupported(it.hosterUrl) }
             .distinctBy { it.hosterUrl }
+        // Nothing usable and a lookup failed: show that error, which the user can retry, not an empty list
+        if (hosters.isEmpty()) resolved.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
+        return hosters
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
