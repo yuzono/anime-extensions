@@ -169,7 +169,7 @@ object Crypto {
 
     fun isRealSubtitleText(text: String): Boolean {
         if (text.length < 6) return false
-        val trimmed = text.trim()
+        val trimmed = text.removePrefix("\uFEFF").trim()
         if (trimmed.startsWith("WEBVTT", ignoreCase = true) ||
             trimmed.startsWith("[Script Info]", ignoreCase = true) ||
             trimmed.startsWith("{\\rtf", ignoreCase = true)

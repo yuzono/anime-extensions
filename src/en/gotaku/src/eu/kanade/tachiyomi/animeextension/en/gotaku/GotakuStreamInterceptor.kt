@@ -149,7 +149,7 @@ class GotakuStreamInterceptor(
                 url.toString() in keyUrls -> passthrough(request, headers)
                 url.toString() in playlistUrls -> fetchPlaylist(request, headers, state)
                 url.toString() in captionStates -> fetchCaption(request, headers, capState)
-                state?.keySeed == null || state.segmentBytes <= 0 -> passthrough(request, headers)
+                state?.keySeed == null || state.segmentBytes <= 0 -> fetchPlaintextSegment(request, headers, state)
                 else -> fetchSegment(request, headers, state)
             }
         } catch (e: SocketTimeoutException) {
@@ -162,6 +162,15 @@ class GotakuStreamInterceptor(
                 .body(e.toString().toResponseBody(null))
                 .build()
         }
+    }
+
+    private fun fetchPlaintextSegment(request: Request, headers: Headers, state: StreamState?): Response {
+        val rangeStart = request.header("Range")
+            ?.let { RANGE_START_REGEX.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: 0L
+        val req = request.newBuilder().apply {
+            if (rangeStart > 0) header("Range", "bytes=$rangeStart-")
+        }.build()
+        return executeWithFallback(req, headers, state?.cdnHosts ?: emptyList())
     }
 
     // ============================= Manifests ==============================
