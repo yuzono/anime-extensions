@@ -185,7 +185,7 @@ abstract class GoogleDrive :
 
         // Get cover
 
-        val coverResponse = fetchItems(driveDocument, folderId, nextPageToken, searchReqWithType(folderId, "cover", IMAGE_MIMETYPE))
+        val coverResponse = fetchItems(driveDocument, folderId, "", searchReqWithType(folderId, "cover", IMAGE_MIMETYPE))
 
         coverResponse.items?.firstOrNull()?.let {
             anime.thumbnail_url = "https://drive.google.com/uc?id=${it.id}"
@@ -193,7 +193,7 @@ abstract class GoogleDrive :
 
         // Get details
 
-        val detailsResponse = fetchItems(driveDocument, folderId, nextPageToken, searchReqWithType(folderId, "details.json", ""))
+        val detailsResponse = fetchItems(driveDocument, folderId, "", searchReqWithType(folderId, "details.json", ""))
 
         detailsResponse.items?.firstOrNull()?.let {
             val newPostHeaders = getHeaders.newBuilder().apply {
