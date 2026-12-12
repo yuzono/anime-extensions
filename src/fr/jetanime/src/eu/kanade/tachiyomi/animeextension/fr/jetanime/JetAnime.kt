@@ -5,7 +5,6 @@ import eu.kanade.tachiyomi.animeextension.fr.jetanime.extractors.SentinelExtract
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
-import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
 import keiyoushi.annotation.Source
@@ -24,15 +23,6 @@ abstract class JetAnime : DooPlay() {
     override fun popularAnimeNextPageSelector() = null
 
     // =============================== Latest ===============================
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = SAnime.create().apply {
-        val img = element.selectFirst("img")!!
-        val url = element.selectFirst("a")?.attr("href") ?: element.attr("href")
-        val slug = url.substringAfter("/episodes/")
-        setUrlWithoutDomain("/serie/${slug.substringBeforeLast("-episode").substringBeforeLast("-saison")}")
-        title = img.attr("alt")
-        thumbnail_url = img.getImageUrl()
-    }
 
     override fun latestUpdatesNextPageSelector(): String = "div.pagination > span.current + a"
 
