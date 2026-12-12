@@ -102,7 +102,7 @@ abstract class Jellyfin :
         ?.let { Headers.headersOf("Authorization", buildAuthHeader(deviceInfo, it)) }
         ?: Headers.headersOf()
 
-    /** The stream [url] with the access token as `api_key`, if the token belongs to that server. */
+    /** The stream [url] with the access token as `ApiKey`, if the token belongs to that server. */
     protected fun streamUrl(url: String): String = withServerToken(url) ?: url
 
     private val loginLock = Any()
@@ -405,12 +405,15 @@ abstract class Jellyfin :
             }
     }
 
-    /** The [url] with the access token added when it is on the server: the token must not go to another host. */
+    /**
+     * The [url] with the access token added when it is on the server: the token must not go to another host.
+     * Jellyfin 10.11 and later ignore the legacy `api_key` parameter by default, while 10.7 and later read `ApiKey`.
+     */
     private fun withServerToken(url: String): String? {
         val parsed = url.toHttpUrlOrNull() ?: return null
         val token = tokenFor(parsed)
-        if (token == null || parsed.queryParameter("api_key") != null) return parsed.toString()
-        return parsed.newBuilder().addQueryParameter("api_key", token).build().toString()
+        if (token == null || parsed.queryParameter("ApiKey") != null || parsed.queryParameter("api_key") != null) return parsed.toString()
+        return parsed.newBuilder().addQueryParameter("ApiKey", token).build().toString()
     }
 
     // ============================== Filters ===============================

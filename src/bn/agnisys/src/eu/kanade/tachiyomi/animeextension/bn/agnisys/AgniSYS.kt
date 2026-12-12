@@ -118,9 +118,11 @@ abstract class AgniSYS : Jellyfin() {
         val detailUrl = itemUrl(episode.url).addQueryParameter("Fields", "MediaSources").build()
         val item = client.get(detailUrl).parseAs<ItemDto>(json)
         // Both streams play the default media source of the item
-        val subtitles = item.mediaSources?.firstOrNull()?.let { subtitleTracks(item.id, it) }.orEmpty()
+        val source = item.mediaSources?.firstOrNull()
+        val subtitles = source?.let { subtitleTracks(item.id, it) }.orEmpty()
         val directUrl = streamUrl("$baseUrl/Videos/${item.id}/stream?static=True")
-        val hlsUrl = streamUrl("$baseUrl/Videos/${item.id}/master.m3u8?VideoCodec=h264&AudioCodec=aac&MaxStreamingBitrate=8000000")
+        // The server rejects a master playlist request without MediaSourceId
+        val hlsUrl = streamUrl("$baseUrl/Videos/${item.id}/master.m3u8?MediaSourceId=${source?.id ?: item.id}&VideoCodec=h264&AudioCodec=aac&MaxStreamingBitrate=8000000")
         return listOf(
             Video(
                 videoUrl = directUrl,
