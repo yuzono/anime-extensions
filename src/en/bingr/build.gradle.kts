@@ -6,14 +6,13 @@ plugins {
 
 yuzono {
     name = "Bingr"
-    className = "Bingr"
-    versionCode = 5
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://bingr.one"
+        baseUrl = "https://bingr.st"
     }
 }
 
