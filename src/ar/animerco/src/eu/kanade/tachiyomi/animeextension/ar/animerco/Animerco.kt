@@ -181,10 +181,14 @@ abstract class Animerco :
         return document.select(EPISODE_SELECTOR).parallelCatchingFlatMap { el ->
             val doc = client.get(el.absUrl("href"), CacheControl.FORCE_NETWORK).useAsJsoup()
             val seasonName = doc.selectFirst("div.media-title h1")?.text() ?: "Season"
-            val seasonNum = seasonName.substringAfterLast(" ").toIntOrNull() ?: 1
+            // Specials are season 0 here, and their titles don't end in a number
+            val seasonNum = el.parent()?.attr("data-number")?.toIntOrNull()
+                ?: seasonName.substringAfterLast(" ").toIntOrNull()
+                ?: 1
+            // Seasons and their episodes are listed oldest first
             doc.select(EPISODE_SELECTOR).map {
                 episodeFromElement(it, seasonName, seasonNum)
-            }.reversed()
+            }
         }.reversed()
     }
 
@@ -192,7 +196,8 @@ abstract class Animerco :
         setUrlWithoutDomain(element.absUrl("href"))
         val epText = element.selectFirst("h3")?.ownText() ?: "Episode"
         name = "$epText - $seasonName"
-        val epNum = epText.filter(Char::isDigit)
+        // Titles can follow the number ("الحلقة 23: …"), so take the first number only
+        val epNum = EPISODE_NUMBER_REGEX.find(epText)?.value.orEmpty()
         // good luck trying to track this xD
         episode_number = "$seasonNum.${epNum.padStart(3, '0')}".toFloatOrNull() ?: 1F
     }
@@ -389,6 +394,8 @@ abstract class Animerco :
         private const val NEXT_PAGE_SELECTOR = "ul.pagination li:last-child a:has(svg)"
         private const val EPISODE_SELECTOR = "ul.episodes-lists li a:has(h3)"
         private const val SERVER_SELECTOR = "ul.server-list > li > a"
+
+        private val EPISODE_NUMBER_REGEX = Regex("""\d+""")
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_TITLE = "Preferred quality"
