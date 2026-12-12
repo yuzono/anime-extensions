@@ -24,6 +24,7 @@ import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.commonEmptyRequestBody
+import keiyoushi.utils.firstInstance
 import keiyoushi.utils.formatBytes
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -90,7 +91,7 @@ abstract class GoogleDrive :
         filters: AnimeFilterList,
     ): AnimesPage {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val urlFilter = filterList.find { it is URLFilter } as URLFilter
+        val urlFilter = filterList.firstInstance<URLFilter>()
 
         return if (urlFilter.state.isEmpty()) {
             val url = searchFolderUrl(filterList)
@@ -116,7 +117,7 @@ abstract class GoogleDrive :
         require(!driveUrl.isNullOrEmpty()) { "Enter drive path(s) in extension settings." }
 
         // The filter can predate the paths, as they now change without a restart
-        val serverFilter = filters.find { it is ServerFilter } as ServerFilter
+        val serverFilter = filters.firstInstance<ServerFilter>()
         return folderUrl(serverFilter.toUriPartOrNull() ?: driveUrl)
     }
 
