@@ -390,7 +390,7 @@ abstract class RouVideo : AniSource() {
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         // The site moved the player data into the page; keep the old API as a fallback
-        val playlistUrl = fetchVideoPage(episode.url)?.ev?.decode()?.videoUrl
+        val playlistUrl = catchingFailures { fetchVideoPage(episode.url) }?.ev?.decode()?.videoUrl
             ?: client.get("$apiUrl/$VIDEO_SLUG/${episode.url}", apiHeaders)
                 .parseAs<RouVideoDto.VideoData>()
                 .video.videoUrl
