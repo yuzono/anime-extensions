@@ -70,6 +70,8 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
     private val goodStreamExtractor by lazy { GoodStreamExtractor(client, headers) }
     private val lamovieEmbedExtractor by lazy { LaMovieEmbedExtractor(client, headers) }
 
+    override val streamInterceptors = listOf(LaMovieEmbedExtractor.VimeosStream)
+
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val type = preferredListingType()
