@@ -63,7 +63,11 @@ abstract class Xvideos :
     private fun animeFromElement(element: Element): SAnime? {
         val titleLink = element.selectFirst("div.thumb-under p.title a") ?: return null
         return SAnime.create().apply {
-            setUrlWithoutDomain(element.selectFirst("div.thumb-inside div.thumb a")!!.absUrl("href"))
+            // Listings may add segments (a listing id, the THUMBNUM placeholder) between the video id and its slug
+            val segments = element.selectFirst("div.thumb-inside div.thumb a")!!.absUrl("href")
+                .toHttpUrl().encodedPathSegments.filter(String::isNotEmpty)
+            url = (if (segments.size > 2) listOf(segments.first(), segments.last()) else segments)
+                .joinToString("/", prefix = "/")
             title = titleLink.ownText()
             thumbnail_url = element.select("div.thumb-inside div.thumb a img").attr("data-src")
         }
