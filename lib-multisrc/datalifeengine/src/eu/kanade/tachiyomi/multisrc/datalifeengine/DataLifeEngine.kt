@@ -148,9 +148,14 @@ abstract class DataLifeEngine :
         url = baseAnime.url
         title = baseAnime.title
         thumbnail_url = baseAnime.thumbnail_url
-        description = document.selectFirst("div.mov-desc span[itemprop=description]")?.text() ?: ""
-        genre = document.select("div.mov-desc span[itemprop=genre] a").joinToString { it.text() }
+        description = (document.selectFirst("[itemprop=description]") ?: document.movInfo("Synopsis"))?.text()
+        genre = document.movInfo("Genre")?.select("a")?.joinToString { it.text() }
     }
+
+    /** The value next to the "[label]:" label of the info list. */
+    private fun Document.movInfo(label: String): Element? = select("div.mov-label")
+        .firstOrNull { it.text().startsWith(label, ignoreCase = true) }
+        ?.nextElementSibling()
 
     // ============================== Episodes ==============================
 
