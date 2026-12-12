@@ -113,10 +113,10 @@ abstract class Animerco :
     }
 
     private fun animeDetailsParse(document: Document) = SAnime.create().apply {
-        val poster = document.selectFirst("a.poster")
-        thumbnail_url = poster?.absUrl("data-src")
-        title = poster?.attr("title")?.ifEmpty { null }
-            ?: document.selectFirst("div.media-title h1")!!.text()
+        // a.poster now only marks the season cards, so the title and cover come from the page header
+        title = document.selectFirst("div.media-title h1")!!.text()
+        thumbnail_url = document.selectFirst("div.anime-card div.image")?.absUrl("data-src")?.ifEmpty { null }
+            ?: document.selectFirst("meta[property=og:image]")?.absUrl("content")
 
         val infosDiv = document.selectFirst("ul.media-info")
         author = infosDiv?.select("li:contains(الشبكات) a")
@@ -127,8 +127,9 @@ abstract class Animerco :
             ?.eachText()
             ?.joinToString()
             ?.takeIf(String::isNotBlank)
-        genre = document.select("nav.Nvgnrs a, ul.media-info li:contains(النوع) a")
+        genre = document.select("div.media-story div.genres a")
             .eachText()
+            .distinct()
             .joinToString()
 
         description = buildString {
@@ -138,15 +139,16 @@ abstract class Animerco :
             document.selectFirst("div.media-story p")?.also {
                 append(it.text())
             }
-            document.selectFirst("div.media-title > h3.alt-title")?.also {
+            document.selectFirst("div.media-title > h3")?.also {
                 append("\n\nAlternative title: " + it.text())
             }
         }
 
-        status = document.select("ul.chapters-list a.se-title > span.badge")
+        status = document.select("ul.episodes-lists a.title > span.badge")
             .eachText()
             .let { items ->
                 when {
+                    items.isEmpty() -> if (document.location().contains("/movies/")) SAnime.COMPLETED else SAnime.UNKNOWN
                     items.all { it.contains("مكتمل") } -> SAnime.COMPLETED
                     items.any { it.contains("يعرض الأن") } -> SAnime.ONGOING
                     else -> SAnime.UNKNOWN
