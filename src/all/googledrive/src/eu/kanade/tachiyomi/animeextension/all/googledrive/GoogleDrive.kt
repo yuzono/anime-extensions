@@ -105,10 +105,12 @@ abstract class GoogleDrive :
     }
 
     private fun searchFolderUrl(filters: AnimeFilterList): String {
-        require(!baseUrlInternal.isNullOrEmpty()) { "Enter drive path(s) in extension settings." }
+        val driveUrl = baseUrlInternal
+        require(!driveUrl.isNullOrEmpty()) { "Enter drive path(s) in extension settings." }
 
+        // The filter can predate the paths, as they now change without a restart
         val serverFilter = filters.find { it is ServerFilter } as ServerFilter
-        return folderUrl(serverFilter.toUriPart())
+        return folderUrl(serverFilter.toUriPartOrNull() ?: driveUrl)
     }
 
     private fun folderUrl(driveUrl: String): String {
@@ -146,7 +148,7 @@ abstract class GoogleDrive :
     }
 
     private open class UriPartFilter(displayName: String, val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
-        fun toUriPart() = vals[state].second
+        fun toUriPartOrNull() = vals.getOrNull(state)?.second
     }
 
     private class URLFilter : AnimeFilter.Text("Url")
