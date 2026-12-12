@@ -227,6 +227,7 @@ abstract class Torbox :
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
         val info = anime.url.parseAs<InfoDetailsDto>()
         val data = getInfo(info.type, info.id)
         return SAnimeUpdate(
