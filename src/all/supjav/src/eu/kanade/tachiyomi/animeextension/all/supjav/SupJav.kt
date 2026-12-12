@@ -146,13 +146,19 @@ abstract class SupJav :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(baseUrl + episode.url).useAsJsoup()
 
-        return document.select("div.btnst > a").mapNotNull { element ->
+        val players = document.select("div.btnst > a").filter { it.text() in SUPPORTED_PLAYERS }
+        val counts = players.groupingBy { it.text() }.eachCount()
+        val seen = mutableMapOf<String, Int>()
+
+        return players.map { element ->
             val player = element.text()
-            val playerName = SUPPORTED_PLAYERS[player] ?: return@mapNotNull null
+            val index = seen.getOrElse(player) { 0 } + 1
+            seen[player] = index
+            val playerName = SUPPORTED_PLAYERS.getValue(player)
             val id = element.attr("data-link").reversed()
             Hoster(
                 hosterUrl = "$PROTECTOR_URL/supjav.php?c=$id",
-                hosterName = playerName,
+                hosterName = if (counts.getValue(player) > 1) "$playerName $index" else playerName,
                 internalData = player,
             )
         }
