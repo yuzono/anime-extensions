@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.en.gotaku
 
-import android.util.Log
 import keiyoushi.source.stream.StreamInterceptor
 import okhttp3.ConnectionPool
 import okhttp3.Headers
@@ -40,6 +39,7 @@ class GotakuStreamInterceptor(
         val keySeed: ByteArray?, // null => playlists are plaintext
         val segmentBytes: Int, // 0 => segments pass through
         val referer: String?, // set => overrides Referer/Origin (download path)
+        val cdnHosts: List<String> = emptyList(),
     )
 
     // Exact-url keyed: every registered playlist, segment and key url maps to
@@ -58,12 +58,15 @@ class GotakuStreamInterceptor(
      *  and eviction must not drop their state. */
     private val playlistUrls: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
-    /**
-     * Caption urls registered exactly -> their seal nonce. Kept apart from
-     * stream state: captions decrypt with the handshake nonce, not the stream
-     * seed, whatever directory they share with playlists or segments.
-     */
-    private val captionNonces: MutableMap<String, ByteArray?> = Collections.synchronizedMap(mutableMapOf())
+    private class CaptionState(
+        val nonce: ByteArray?,
+        val keySeed: String?,
+        val segmentBytes: Int,
+        val cdnHosts: List<String>,
+        val referer: String?,
+    )
+
+    private val captionStates: MutableMap<String, CaptionState> = Collections.synchronizedMap(mutableMapOf())
 
     private val proxyClient by lazy {
         OkHttpClient.Builder()
@@ -79,20 +82,40 @@ class GotakuStreamInterceptor(
     // ============================ Registration ============================
 
     /** Registers a manifest and its crypto params; call once per extracted video. */
-    fun registerStream(manifestUrl: HttpUrl, keySeed: String, segmentBytes: Int, referer: String? = null) {
+    fun registerStream(manifestUrl: HttpUrl, keySeed: String, segmentBytes: Int, cdnHosts: List<String> = emptyList(), referer: String? = null) {
         streams[manifestUrl.toString()] = StreamState(
             keySeed.takeIf { it.isNotBlank() }?.let { Crypto.b64UrlDecode(it) },
             segmentBytes,
             referer = referer,
+            cdnHosts = cdnHosts,
         )
         playlistUrls += manifestUrl.toString()
         evictIfNeeded()
     }
 
-    /** Registers caption urls, decrypted with the manifest handshake's nonce. */
-    fun registerCaptions(urls: List<String>, nonce: ByteArray?) {
+    /** Registers caption urls. */
+    fun registerCaptions(
+        urls: List<String>,
+        nonce: ByteArray? = null,
+        keySeed: String? = null,
+        segmentBytes: Int = 0,
+        cdnHosts: List<String> = emptyList(),
+        referer: String? = null,
+    ) {
         urls.forEach { url ->
-            url.toHttpUrlOrNull()?.let { captionNonces[it.toString()] = nonce }
+            url.toHttpUrlOrNull()?.let { httpUrl ->
+                val key = httpUrl.toString()
+                val state = CaptionState(nonce, keySeed, segmentBytes, cdnHosts, referer)
+                captionStates[key] = state
+                if (referer != null && keySeed != null) {
+                    streams[key] = StreamState(
+                        keySeed.takeIf { it.isNotBlank() }?.let { Crypto.b64UrlDecode(it) },
+                        segmentBytes,
+                        referer = referer,
+                        cdnHosts = cdnHosts,
+                    )
+                }
+            }
         }
     }
 
@@ -100,7 +123,7 @@ class GotakuStreamInterceptor(
         val key = url.toString()
         return key in keyUrls ||
             key in playlistUrls ||
-            key in captionNonces ||
+            key in captionStates ||
             key in streams
     }
 
@@ -109,22 +132,24 @@ class GotakuStreamInterceptor(
         val request = chain.request()
         val url = request.url
         val state = streams[url.toString()]
+        val capState = captionStates[url.toString()]
         if (state == null &&
-            url.toString() !in keyUrls &&
-            url.toString() !in captionNonces
+            capState == null &&
+            url.toString() !in keyUrls
         ) {
             return chain.proceed(request)
         }
 
-        val headers = cdnHeaders(state?.referer)
+        val referer = capState?.referer ?: state?.referer
+        val headers = cdnHeaders(referer)
         // HEAD carries no body: skip decrypt/rewrite and answer with the upstream metadata.
         if (request.method.equals("HEAD", ignoreCase = true)) return passthrough(request, headers)
         return try {
             when {
                 url.toString() in keyUrls -> passthrough(request, headers)
                 url.toString() in playlistUrls -> fetchPlaylist(request, headers, state)
-                url.toString() in captionNonces -> fetchCaption(request, headers, captionNonces.getValue(url.toString()))
-                state?.keySeed == null || state.segmentBytes <= 0 -> passthrough(request, headers)
+                url.toString() in captionStates -> fetchCaption(request, headers, capState)
+                state?.keySeed == null || state.segmentBytes <= 0 -> fetchPlaintextSegment(request, headers, state)
                 else -> fetchSegment(request, headers, state)
             }
         } catch (e: SocketTimeoutException) {
@@ -139,19 +164,25 @@ class GotakuStreamInterceptor(
         }
     }
 
+    private fun fetchPlaintextSegment(request: Request, headers: Headers, state: StreamState?): Response {
+        val rangeStart = request.header("Range")
+            ?.let { RANGE_START_REGEX.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: 0L
+        val req = request.newBuilder().apply {
+            if (rangeStart > 0) header("Range", "bytes=$rangeStart-")
+        }.build()
+        return executeWithFallback(req, headers, state?.cdnHosts ?: emptyList())
+    }
+
     // ============================= Manifests ==============================
     private fun fetchPlaylist(request: Request, headers: Headers, state: StreamState?): Response {
-        val upstream = request.newBuilder().headers(headers).build()
-
         var response: Response? = null
         var attempt = 0
         while (response == null) {
             try {
-                response = proxyClient.newCall(upstream).execute()
+                response = executeWithFallback(request, headers, state?.cdnHosts ?: emptyList())
             } catch (e: SocketTimeoutException) {
                 attempt++
                 if (attempt >= 3) throw e
-                Log.w(TAG, "Manifest timeout, retrying ($attempt/3)")
             }
         }
         if (!response.isSuccessful) return response
@@ -161,7 +192,6 @@ class GotakuStreamInterceptor(
             decryptPlaylist(bodyBytes, request.url, state)
         } catch (e: Exception) {
             response.close()
-            Log.w(TAG, "Playlist decrypt failed: ${request.url} - ${e.message}")
             throw e
         }
 
@@ -229,7 +259,7 @@ class GotakuStreamInterceptor(
                 val isSubtitles = line.startsWith("#EXT-X-MEDIA") && line.contains("TYPE=SUBTITLES")
                 registerChild(
                     resolved,
-                    if (isSubtitles) StreamState(null, 0, state?.referer) else state,
+                    if (isSubtitles) StreamState(null, 0, state?.referer, state?.cdnHosts ?: emptyList()) else state,
                     isPlaylist = true,
                 )
             }
@@ -241,8 +271,44 @@ class GotakuStreamInterceptor(
         return URI_REGEX.replace(line) { "URI=\"$resolved\"" }
     }
 
+    private fun executeWithFallback(request: Request, headers: Headers, cdnHosts: List<String>): Response {
+        val originalUrl = request.url
+        val hostsToTry = linkedSetOf<String>().apply {
+            add(originalUrl.host)
+            addAll(cdnHosts.mapNotNull { it.toHttpUrlOrNull()?.host })
+        }.toList()
+
+        var lastResponse: Response? = null
+        fun dropSaved() {
+            lastResponse?.close()
+            lastResponse = null
+        }
+        for ((index, host) in hostsToTry.withIndex()) {
+            val targetUrl = originalUrl.newBuilder().host(host).build()
+            val upstream = request.newBuilder()
+                .url(targetUrl)
+                .headers(upstreamHeaders(request, headers))
+                .build()
+            try {
+                val response = proxyClient.newCall(upstream).execute()
+                if (response.isSuccessful || index == hostsToTry.size - 1) {
+                    dropSaved()
+                    return response
+                }
+                dropSaved()
+                lastResponse = response
+            } catch (e: Exception) {
+                if (index == hostsToTry.size - 1) {
+                    dropSaved()
+                    throw e
+                }
+            }
+        }
+        return lastResponse ?: proxyClient.newCall(request.newBuilder().headers(headers).build()).execute()
+    }
+
     private fun registerChild(url: String, state: StreamState?, isPlaylist: Boolean) {
-        streams[url] = state ?: StreamState(null, 0, null)
+        streams[url] = state ?: StreamState(null, 0, null, emptyList())
         if (isPlaylist) playlistUrls += url
         evictIfNeeded()
     }
@@ -262,11 +328,11 @@ class GotakuStreamInterceptor(
         val key = state.keySeed ?: return passthrough(request, headers)
         val rangeStart = request.header("Range")
             ?.let { RANGE_START_REGEX.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: 0L
-        val upstream = request.newBuilder().headers(headers).apply {
+        val req = request.newBuilder().apply {
             if (rangeStart > 0) header("Range", "bytes=$rangeStart-")
         }.build()
 
-        val response = proxyClient.newCall(upstream).execute()
+        val response = executeWithFallback(req, headers, state.cdnHosts)
         if (!response.isSuccessful) return response
 
         try {
@@ -291,7 +357,6 @@ class GotakuStreamInterceptor(
                     val decrypted = Crypto.decryptPrefix(head, request.url.toString(), key, candidate, state.segmentBytes) ?: continue
                     if (Crypto.looksLikeMedia(decrypted)) {
                         counterFullPath = candidate
-                        Log.i(TAG, "Counter interpretation: ${if (candidate) "full URL" else "path only"}")
                         break
                     }
                 }
@@ -320,26 +385,29 @@ class GotakuStreamInterceptor(
     private var counterFullPath: Boolean? = null
 
     // ====================== Passthrough & Subtitles =======================
-    private fun passthrough(request: Request, headers: Headers): Response = proxyClient.newCall(request.newBuilder().headers(headers).build()).execute()
+    private fun upstreamHeaders(request: Request, headers: Headers): Headers = headers.newBuilder()
+        .apply { request.header("Range")?.let { set("Range", it) } }
+        .build()
 
-    private fun fetchCaption(request: Request, headers: Headers, nonce: ByteArray?): Response {
+    private fun passthrough(request: Request, headers: Headers): Response = proxyClient.newCall(request.newBuilder().headers(upstreamHeaders(request, headers)).build()).execute()
+    private fun fetchCaption(request: Request, headers: Headers, state: CaptionState?): Response {
         val reqHeaders = headers.newBuilder()
-            .set("Accept", "text/plain, */*")
+            .set("Accept", "*/*")
             .build()
-        val response = proxyClient.newCall(request.newBuilder().headers(reqHeaders).build()).execute()
-        if (!response.isSuccessful) return response
+        val req = request.newBuilder().headers(reqHeaders).build()
+        val response = executeWithFallback(req, reqHeaders, state?.cdnHosts ?: emptyList())
+        if (!response.isSuccessful) {
+            return response
+        }
 
-        val bodyString = try {
-            // Bounded read: buffer up to MAX_CAPTION_BYTES + 1, reject oversize
-            // (works for chunked responses too — counts bytes, not Content-Length)
+        val bodyBytes = try {
             val source = response.body.source()
             source.request(MAX_CAPTION_BYTES + 1L)
             if (source.buffer.size > MAX_CAPTION_BYTES) {
                 response.close()
-                Log.w(TAG, "Caption too large (${source.buffer.size}B): ${request.url}")
                 return internalError(request, "Caption too large")
             }
-            source.readUtf8().trim()
+            source.readByteArray()
         } catch (e: SocketTimeoutException) {
             response.close()
             throw e
@@ -347,11 +415,34 @@ class GotakuStreamInterceptor(
             response.close()
             throw SocketTimeoutException("Caption read error")
         }
-        val plaintext = nonce?.let {
-            Crypto.decryptCaption(bodyString, it) ?: Crypto.decryptManifest(bodyString, it)
-        } ?: bodyString
+
+        val decrypted = when {
+            state?.nonce != null -> {
+                val bodyString = String(bodyBytes, Charsets.UTF_8).trim()
+                Crypto.decryptCaption(bodyString, state.nonce) ?: Crypto.decryptManifest(bodyString, state.nonce)
+            }
+            else -> {
+                Crypto.decryptCaption(
+                    bodyBytes = bodyBytes,
+                    keySeed = state?.keySeed,
+                    segmentBytes = state?.segmentBytes ?: 0,
+                    url = request.url.toString(),
+                )
+            }
+        }
+
+        val plaintext = decrypted
+            ?: String(bodyBytes, Charsets.UTF_8)
+                .removePrefix("\uFEFF")
+                .trim()
+                .takeIf { Crypto.isRealSubtitleText(it) }
+                .orEmpty()
+
+        val cleanPlaintext = plaintext.removePrefix("\uFEFF").trim()
         val bytes = plaintext.toByteArray(Charsets.UTF_8)
         val contentType = when {
+            cleanPlaintext.startsWith("[Script Info]", ignoreCase = true) -> "text/x-ass"
+            cleanPlaintext.startsWith("WEBVTT", ignoreCase = true) -> "text/vtt"
             request.url.encodedPath.endsWith(".ass", true) -> "text/x-ass"
             request.url.encodedPath.endsWith(".srt", true) -> "application/x-subrip"
             else -> "text/vtt"
@@ -392,11 +483,9 @@ class GotakuStreamInterceptor(
     }
 
     companion object {
-        private const val TAG = "GotakuProxy"
-
         private const val MAX_ENTRIES = 16384
 
-        private const val MAX_CAPTION_BYTES = 512 * 1024
+        private const val MAX_CAPTION_BYTES = 4096 * 1024
 
         private val URI_REGEX = Regex("URI=\"(.*?)\"")
         private val RANGE_START_REGEX = Regex("""bytes=(\d+)-""")
