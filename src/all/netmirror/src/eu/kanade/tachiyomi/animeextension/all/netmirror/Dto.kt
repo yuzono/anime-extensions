@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.animeextension.all.netmirror
 
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -107,20 +106,4 @@ class PlaylistTrack(
     val kind: String? = null,
     val file: String? = null,
     val label: String? = null,
-)
-
-@Serializable
-class NewTvCheckResponse(
-    @SerialName("token_hash") val tokenHash: String? = null,
-)
-
-@Serializable
-class NewTvOtpResponse(
-    val usertoken: String? = null,
-)
-
-@Serializable
-class NewTvPlayerResponse(
-    @SerialName("video_link") val videoLink: String? = null,
-    val referer: String? = null,
 )

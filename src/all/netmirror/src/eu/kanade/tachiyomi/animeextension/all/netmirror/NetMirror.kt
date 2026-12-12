@@ -18,15 +18,17 @@ import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.addListPreference
-import keiyoushi.utils.applicationContext
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.jsonInstance
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.CacheControl
@@ -55,13 +57,13 @@ abstract class NetMirror :
         get() = PLATFORMS.getValue(name)
 
     private val mobileHomeUrl: String
-        get() = "$baseUrl/mobile/home?app=1"
+        get() = "$baseUrl/home?app=1"
 
     override val homePageUrl: String
         get() = mobileHomeUrl
 
     private fun apiUrl(file: String): HttpUrl {
-        val path = if (platform.path.isEmpty()) "mobile/$file" else "mobile/${platform.path}/$file"
+        val path = if (platform.path.isEmpty()) file else "${platform.path}/$file"
         return "$baseUrl/$path".toHttpUrl().newBuilder()
             .addQueryParameter("t", (System.currentTimeMillis() / 1000).toString())
             .build()
@@ -72,35 +74,31 @@ abstract class NetMirror :
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = connectTimeout(60, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .callTimeout(120, TimeUnit.SECONDS)
-        .addNetworkInterceptor { addSessionCookies(it) }
+        .addNetworkInterceptor { addPlatformCookies(it) }
         .addInterceptor(CloudflareInterceptor(network.client, USER_AGENT))
 
     // Not addCookie: it also stores the cookies in the WebView cookie store, which backs the app's cookie
     // jar, so one platform's ott and studio would reach the requests of the others
-    private fun addSessionCookies(chain: Interceptor.Chain): Response {
+    private fun addPlatformCookies(chain: Interceptor.Chain): Response {
         val request = chain.request()
         if (!request.url.isSiteHost()) return chain.proceed(request)
-        val replaced = setOfNotNull("ott", "hd", "studio", "t_hash_t".takeIf { sessionCookie.value.isNotEmpty() })
         val cookies = request.header("Cookie")?.split("; ").orEmpty()
-            .filter { it.isNotEmpty() && it.substringBefore('=') !in replaced } + mediaCookie()
+            .filter { it.isNotEmpty() && it.substringBefore('=') !in PLATFORM_COOKIES } + platformCookies()
         return chain.proceed(request.newBuilder().header("Cookie", cookies.joinToString("; ")).build())
     }
 
-    /** Gets the session cookie, without the cookies and interceptors that [client] adds. */
-    private val sessionClient: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .addInterceptor(CloudflareInterceptor(network.client, USER_AGENT))
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .build()
-    }
+    private fun platformCookies(): List<String> = listOfNotNull(
+        "ott=${platform.ott}",
+        "hd=on",
+        platform.studio?.let { "studio=$it" },
+    )
 
-    private val newTvClient: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
-    }
+    /**
+     * The `t_hash_t` cookie the site sets once its check is passed in WebView, whose cookie store
+     * backs the app's cookie jar.
+     */
+    private fun sessionCookie(): String? = client.cookieJar.loadForRequest(mobileHomeUrl.toHttpUrl())
+        .firstOrNull { it.name == SESSION_COOKIE }?.value?.takeIf { it.isNotEmpty() }
 
     // The site serves its API to its own app, which it recognises by these headers
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
@@ -130,30 +128,15 @@ abstract class NetMirror :
 
     // ============================== Popular ===============================
 
+    // The home page lists posters without titles, which are fetched for one page at a time
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val document = siteRequest(mobileHomeUrl.toHttpUrl()).useAsJsoup()
-        val animes = document.select(".tray-container article, #top10 .top10-post").mapNotNull { element ->
-            val id = element.selectFirst("a[data-post]")?.attr("data-post")?.takeIf { it.isNotEmpty() }
-                ?: element.attr("data-post").takeIf { it.isNotEmpty() }
-                ?: return@mapNotNull null
-            val img = element.selectFirst("img")
-            val title = sequenceOf(
-                img?.attr("alt"),
-                img?.attr("title"),
-                element.selectFirst("a")?.attr("title"),
-                element.selectFirst(".card-title")?.text(),
-                element.selectFirst("h3")?.text(),
-            ).firstOrNull { !it.isNullOrBlank() } ?: return@mapNotNull null
-
-            SAnime.create().apply {
-                url = id
-                this.title = title
-                thumbnail_url = img?.absUrl("data-src")?.takeIf { it.isNotEmpty() }
-                    ?: img?.absUrl("src")?.takeIf { it.isNotEmpty() }
-                    ?: posterUrl(id)
-            }
-        }
-        return AnimesPage(animes.distinctBy { it.url }, false)
+        val ids = siteRequest(mobileHomeUrl.toHttpUrl()).useAsJsoup()
+            .select("#top10 [data-post], .tray-container article [data-post]")
+            .map { it.attr("data-post") }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val pageIds = ids.drop((page - 1) * POPULAR_PAGE_SIZE).take(POPULAR_PAGE_SIZE)
+        return AnimesPage(fetchAnimes(pageIds.map { it to "" }), ids.size > page * POPULAR_PAGE_SIZE)
     }
 
     // =============================== Search ===============================
@@ -176,7 +159,8 @@ abstract class NetMirror :
 
     // =========================== Anime Details ============================
 
-    override fun getAnimeUrl(anime: SAnime): String = postUrl(anime.url).toString()
+    // The site's check shows on its home page, which has no page per title
+    override fun getAnimeUrl(anime: SAnime): String = mobileHomeUrl
 
     override fun getEpisodeUrl(episode: SEpisode): String = mobileHomeUrl
 
@@ -212,20 +196,26 @@ abstract class NetMirror :
             .take(12)
         if (suggestions.isEmpty()) return emptyList()
 
-        val animes = coroutineScope {
-            suggestions.map { (id, knownTitle) ->
-                async {
-                    val title = knownTitle.ifEmpty { attempt("") { fetchPost(id).title?.trim().orEmpty() } }
-                    if (title.isEmpty()) return@async null
-                    SAnime.create().apply {
-                        url = id
-                        this.title = title
-                        thumbnail_url = posterUrl(id)
-                    }
-                }
-            }.awaitAll().filterNotNull()
-        }
+        val animes = fetchAnimes(suggestions)
         return if (animes.isEmpty()) emptyList() else listOf(Related("More Like This", animes))
+    }
+
+    /** Entries for [items], ids with their titles, fetching the titles that are empty. */
+    private suspend fun fetchAnimes(items: List<Pair<String, String>>): List<SAnime> = coroutineScope {
+        val permits = Semaphore(TITLE_REQUESTS)
+        items.map { (id, knownTitle) ->
+            async {
+                val title = knownTitle.ifEmpty {
+                    permits.withPermit { attempt("") { fetchPost(id).title?.trim().orEmpty() } }
+                }
+                if (title.isEmpty()) return@async null
+                SAnime.create().apply {
+                    url = id
+                    this.title = title
+                    thumbnail_url = posterUrl(id)
+                }
+            }
+        }.awaitAll().filterNotNull()
     }
 
     // ============================== Episodes ==============================
@@ -278,76 +268,8 @@ abstract class NetMirror :
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(Hoster(hosterUrl = episode.url, hosterName = "NetMirror"))
 
-    // The TV app's streams come first: the mobile playlist's are often cut short
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = fetchNewTvVideos(hoster.hosterUrl).ifEmpty { fetchMobileVideos(hoster.hosterUrl) }
-
-    private suspend fun fetchNewTvVideos(episodeId: String): List<Video> {
-        if (episodeId.isBlank()) return emptyList()
-        val ott = if (platform.ott == "dp") "hs" else platform.ott
-        val (videoLink, playerReferer) = attempt(null) { newTv.player(newTvClient, episodeId, ott) } ?: return emptyList()
-        if (videoLink.isDecoy()) return emptyList()
-
-        val referer = playerReferer.ifEmpty { baseUrl }
-        val origin = referer.toHttpUrlOrNull()
-            ?.let { HttpUrl.Builder().scheme(it.scheme).host(it.host).port(it.port).build().toString().trimEnd('/') }
-            ?: baseUrl
-        val videoHeaders = Headers.Builder()
-            .set("Accept", "*/*")
-            .set("Referer", referer)
-            .set("Origin", origin)
-            .set("User-Agent", NEWTV_PLAYER_USER_AGENT)
-            .build()
-        val masterHeaders = videoHeaders.newBuilder()
-            .set("X-Requested-With", NEWTV_REQUESTED_WITH)
-            .build()
-        val internalData = "$EPISODE_PREFIX$episodeId"
-
-        val extracted = attempt(emptyList()) {
-            withContext(Dispatchers.IO) {
-                PlaylistUtils(newTvClient, videoHeaders).extractFromHls(
-                    playlistUrl = videoLink,
-                    referer = referer,
-                    masterHeaders = masterHeaders,
-                    videoHeaders = videoHeaders,
-                )
-            }
-        }
-        return extracted
-            .filterNot { it.videoUrl.isDecoy() }
-            .map { video ->
-                Video(
-                    videoUrl = video.videoUrl,
-                    videoTitle = video.videoTitle,
-                    resolution = video.videoTitle.resolution(),
-                    headers = video.headers,
-                    subtitleTracks = video.subtitleTracks
-                        .map { track ->
-                            if (track.url.contains("subscdn.top/subs/") && track.url.endsWith(".m3u8")) {
-                                Track(track.url.removeSuffix(".m3u8") + ".vtt", track.lang)
-                            } else {
-                                track
-                            }
-                        }
-                        .distinctBy { it.url },
-                    audioTracks = video.audioTracks,
-                    internalData = internalData,
-                )
-            }
-            .ifEmpty {
-                listOf(Video(videoUrl = videoLink, videoTitle = "Auto", headers = videoHeaders, internalData = internalData))
-            }
-    }
-
-    private fun playlistUrl(episodeId: String): HttpUrl = apiUrl("playlist.php").newBuilder()
-        .addQueryParameter("id", episodeId)
-        .build()
-
-    private suspend fun fetchPlaylist(episodeId: String): List<PlaylistItem>? {
-        val response = siteRequest(playlistUrl(episodeId), playlistHeaders)
-        return attempt(null) { response.parseAs<List<PlaylistItem>>(json) }?.takeIf { it.isNotEmpty() }
-    }
-
-    private suspend fun fetchMobileVideos(episodeId: String): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val episodeId = hoster.hosterUrl
         val playlist = fetchPlaylist(episodeId) ?: return emptyList()
 
         val sources = playlist.flatMap { it.sources.orEmpty() }
@@ -414,23 +336,22 @@ abstract class NetMirror :
             }
     }
 
+    private fun playlistUrl(episodeId: String): HttpUrl = apiUrl("playlist.php").newBuilder()
+        .addQueryParameter("id", episodeId)
+        .build()
+
+    private suspend fun fetchPlaylist(episodeId: String): List<PlaylistItem>? {
+        val response = siteRequest(playlistUrl(episodeId), playlistHeaders)
+        return attempt(null) { response.parseAs<List<PlaylistItem>>(json) }?.takeIf { it.isNotEmpty() }
+    }
+
     /** Players don't share [client]'s cookies, so streams carry them in their headers. */
-    private fun mediaCookie(): String = buildList {
-        sessionCookie.value.takeIf { it.isNotEmpty() }?.let { add("t_hash_t=$it") }
-        add("ott=${platform.ott}")
-        add("hd=on")
-        platform.studio?.let { add("studio=$it") }
-    }.joinToString("; ")
+    private fun mediaCookie(): String = (listOfNotNull(sessionCookie()?.let { "$SESSION_COOKIE=$it" }) + platformCookies())
+        .joinToString("; ")
 
     override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
-        val internal = video.internalData
-        val vttUrl = when {
-            internal.startsWith(THUMBNAILS_PREFIX) -> internal.removePrefix(THUMBNAILS_PREFIX)
-            internal.startsWith(EPISODE_PREFIX) -> attempt(null) {
-                fetchPlaylist(internal.removePrefix(EPISODE_PREFIX))?.flatMap { it.tracks.orEmpty() }?.thumbnailsUrl()
-            } ?: return null
-            else -> return null
-        }.toHttpUrlOrNull() ?: return null
+        val vttUrl = video.internalData.takeIf { it.startsWith(THUMBNAILS_PREFIX) }
+            ?.removePrefix(THUMBNAILS_PREFIX)?.toHttpUrlOrNull() ?: return null
         val vttHeaders = headers.newBuilder().set("Cookie", "hd=on").build()
         return attempt(null) { VideoThumbnails.fromVtt(client.get(vttUrl, vttHeaders)) }
     }
@@ -458,27 +379,15 @@ abstract class NetMirror :
 
     // ============================== Utilities =============================
 
-    /**
-     * Makes a request to the site with the session cookie. When the site answers with its ad wall
-     * instead, the cookie is renewed and the request sent once more.
-     */
+    /** Makes a request to the site, which only answers with the session of a passed check. */
     private suspend fun siteRequest(url: HttpUrl, headers: Headers = this.headers): Response {
-        val cookie = sessionCookie.get(sessionClient, baseUrl)
+        if (sessionCookie() == null) throw SessionException()
         val response = client.get(url, headers, CacheControl.FORCE_NETWORK, ensureSuccess = false)
-        if (!response.isAdWall()) return response
-        response.close()
-
-        val renewed = sessionCookie.get(sessionClient, baseUrl, stale = cookie)
-        if (renewed.isEmpty()) {
-            throw IOException("Could not get a session, open the source in WebView and try again")
+        if (response.isAdWall()) {
+            response.close()
+            throw SessionException()
         }
-        val retry = client.get(url, headers, CacheControl.FORCE_NETWORK, ensureSuccess = false)
-        if (retry.isAdWall()) {
-            retry.close()
-            sessionCookie.clear(failed = renewed)
-            throw IOException("The site rejected the session, open the source in WebView and try again")
-        }
-        return retry
+        return response
     }
 
     private suspend inline fun <reified T> siteJson(url: HttpUrl): T {
@@ -558,7 +467,14 @@ abstract class NetMirror :
         // Playlists without a valid session point at streams that don't exist
         private const val NO_SESSION_MARKER = "in=unknown::"
         private const val THUMBNAILS_PREFIX = "thumbs:"
-        private const val EPISODE_PREFIX = "ep:"
+        private const val POPULAR_PAGE_SIZE = 20
+        private const val TITLE_REQUESTS = 5
+        private const val SESSION_COOKIE = "t_hash_t"
+        private val PLATFORM_COOKIES = setOf("ott", "hd", "studio")
+
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 12; RMX2117 Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/147.0.7727.55 Mobile Safari/537.36 /OS.Gatu v3.0"
+        private const val APP_REQUESTED_WITH = "app.netmirror.netmirrornew"
 
         private val QUALITY_PARAM_REGEX = Regex("""[?&]q=([^&]+)""")
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""")
@@ -570,10 +486,18 @@ abstract class NetMirror :
 
         // Some fields are numbers or strings depending on the title
         private val json = Json(jsonInstance) { isLenient = true }
-
-        // Shared by all sources: the session belongs to the site, not to a platform
-        private val sessionPreferences by lazy { applicationContext.getSharedPreferences("netmirror_session", 0) }
-        private val sessionCookie by lazy { SessionCookie(sessionPreferences) }
-        private val newTv by lazy { NewTvApi(sessionPreferences, json) }
     }
+}
+
+private class SessionException : IOException("Open the source in WebView and complete NetMirror's check on its home page, then retry")
+
+/** Runs [block], returning [default] on any failure but cancellation or a missing session. */
+private inline fun <T> attempt(default: T, block: () -> T): T = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: SessionException) {
+    throw e
+} catch (_: Exception) {
+    default
 }

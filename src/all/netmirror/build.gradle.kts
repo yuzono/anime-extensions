@@ -6,16 +6,17 @@ plugins {
 
 yuzono {
     name = "NetMirror"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
-    // Keep in step with PLATFORMS in NetMirror.kt
+    // Keep in step with PLATFORMS in NetMirror.kt. The path makes "Open in WebView" land on the site's
+    // landing page, from which its home page shows the check that sets the session cookie
     listOf("Netflix", "Prime Video", "Hotstar", "Disney", "Marvel", "Star Wars", "Pixar").forEach {
         source {
             name = it
             lang = "all"
-            baseUrl = "https://net89.cc"
+            baseUrl = "https://net89.cc/mobile"
         }
     }
 }
