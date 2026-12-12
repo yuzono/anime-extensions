@@ -313,6 +313,8 @@ abstract class Torbox :
             addPathSegment(type)
             addPathSegment("mylist")
             addQueryParameter("id", id.toString())
+            // The api otherwise serves data up to 10 minutes old, and files stay null until a download finishes
+            addQueryParameter("bypass_cache", "true")
         }.build()
 
         return client.get(url, CacheControl.FORCE_NETWORK)
