@@ -125,7 +125,7 @@ abstract class RouVideo : AniSource() {
     // =============================== Search ===============================
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        if (query.startsWith("https://")) {
+        if (query.startsWith("https://") || query.startsWith("http://")) {
             val url = query.toHttpUrl()
             if (url.host !in MIRROR_HOSTS) {
                 throw Exception("Unsupported url")
