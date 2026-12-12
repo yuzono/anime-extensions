@@ -5,24 +5,20 @@ import aniyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import keiyoushi.network.get
+import keiyoushi.utils.parseAs
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import okhttp3.Response
+import okhttp3.CacheControl
 import org.jsoup.nodes.Document
-import uy.kohesive.injekt.injectLazy
+import org.jsoup.nodes.Element
 
 @Source
 abstract class Hds : DooPlay() {
 
-    private val json: Json by injectLazy()
-
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/tendance/page/$page/", headers)
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/tendance/page/$page/"
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
@@ -46,28 +42,28 @@ abstract class Hds : DooPlay() {
 
     // ============================ Video Links =============================
     @Serializable
-    data class VideoLinkDTO(@SerialName("embed_url") val url: String)
+    private class VideoLinkDto(@SerialName("embed_url") val url: String)
 
     private val fileMoonExtractor by lazy { FilemoonExtractor(client) }
     private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
 
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        val players = document.select("#playeroptions li:not(#player-option-trailer)")
-        return players.parallelCatchingFlatMapBlocking { it ->
-            val post = it.attr("data-post")
-            val nume = it.attr("data-nume")
-            val type = it.attr("data-type")
-            val raw = client.newCall(GET("$baseUrl/wp-json/dooplayer/v1/post/$post?type=$type&source=$nume", headers))
-                .execute()
-                .body.string()
-            val securedUrl = json.decodeFromString<VideoLinkDTO>(raw).url
-            val playerUrl = client.newCall(GET(securedUrl, headers)).execute().use { it.request.url.toString() }
-            when {
-                playerUrl.contains("sentinel") -> fileMoonExtractor.videosFromUrl(playerUrl)
-                playerUrl.contains("hdsplay") -> vidHideExtractor.videosFromUrl(playerUrl)
-                else -> emptyList()
-            }
+    override val playerOptionSelector = "#playeroptions li:not(#player-option-trailer)"
+
+    override suspend fun getPlayerUrl(player: Element): String {
+        val post = player.attr("data-post")
+        val nume = player.attr("data-nume")
+        val type = player.attr("data-type")
+        val securedUrl = client.get("$baseUrl/wp-json/dooplayer/v2/$post/$type/$nume", CacheControl.FORCE_NETWORK)
+            .parseAs<VideoLinkDto>().url
+        return client.get(securedUrl, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { it.request.url.toString() }
+    }
+
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
+        val playerUrl = getPlayerUrl(player)
+        return when {
+            playerUrl.contains("sentinel") -> fileMoonExtractor.videosFromUrl(playerUrl)
+            playerUrl.contains("hdsplay") -> vidHideExtractor.videosFromUrl(playerUrl)
+            else -> emptyList()
         }
     }
 }

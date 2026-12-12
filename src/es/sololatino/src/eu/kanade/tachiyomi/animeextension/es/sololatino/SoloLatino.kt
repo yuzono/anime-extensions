@@ -12,33 +12,31 @@ import aniyomi.lib.vidguardextractor.VidGuardExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.lib.cryptoaes.CryptoAES
+import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.parallelCatchingFlatMap
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
-import keiyoushi.utils.useAsJsoup
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.CacheControl
 import okhttp3.FormBody
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -46,11 +44,11 @@ import java.util.Locale
 abstract class SoloLatino : DooPlay() {
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/tendencias/page/$page")
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/tendencias/page/$page"
 
     override fun popularAnimeSelector() = "article.item"
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/pelicula/estrenos/page/$page", headers)
+    override fun latestUpdatesUrl(page: Int) = "$baseUrl/pelicula/estrenos/page/$page"
 
     override fun latestUpdatesNextPageSelector() = popularAnimeNextPageSelector()
 
@@ -66,15 +64,14 @@ abstract class SoloLatino : DooPlay() {
 
     override fun popularAnimeNextPageSelector(): String = "div.pagMovidy a"
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val doc = response.useAsJsoup()
-        val seasonList = doc.select("div#seasons div.se-c")
+    override fun episodeListParse(document: Document): List<SEpisode> {
+        val seasonList = document.select("div#seasons div.se-c")
         return if (seasonList.isEmpty()) {
             SEpisode.create().apply {
-                setUrlWithoutDomain(doc.location())
+                setUrlWithoutDomain(document.location())
                 episode_number = 1F
                 name = episodeMovieText
-                date_upload = doc.selectFirst("span.date")?.text().let(dateFormat::tryParse)
+                date_upload = document.selectFirst("span.date")?.text().let(dateFormat::tryParse)
             }.let(::listOf)
         } else {
             seasonList.flatMap(::getSeasonEpisodes).reversed()
@@ -89,8 +86,6 @@ abstract class SoloLatino : DooPlay() {
             }.onFailure { it.printStackTrace() }.getOrNull()
         }
     }
-
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
 
     override fun episodeFromElement(element: Element, seasonName: String): SEpisode = SEpisode.create().apply {
         val epNum = element.selectFirst("div.numerando")?.text()
@@ -107,82 +102,52 @@ abstract class SoloLatino : DooPlay() {
         setUrlWithoutDomain(href)
     }
 
-    override fun videoListSelector() = "li.dooplay_player_option"
-
     override val episodeMovieText = "Película"
 
     override val episodeSeasonPrefix = "Temporada"
     override val prefQualityTitle = "Calidad preferida"
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
-        val path = response.use { it.request.url.toString() }
-        val links = mutableListOf<Pair<String, String>>()
+    override val playerOptionSelector = "[data-type][data-post][data-nume]"
 
-        runBlocking {
-            getLinks({ videoLinks -> links.addAll(videoLinks) }, { error ->
-                Log.e("SoloLatino", "Error al obtener los enlaces: $error")
-            }, path)
+    override suspend fun hosterListParse(document: Document): List<Hoster> = super.hosterListParse(document).ifEmpty {
+        // No player options: the page embeds the player itself
+        val iframe = document.selectFirst(".pframe > iframe[src]") ?: return emptyList()
+        listOf(playerHoster(iframe, "Player", document.location()))
+    }
+
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
+        val links = if (player.tagName() == "iframe") {
+            embeddedPlayerLinks(player.attr("src"), pageUrl)
+        } else {
+            playerOptionLinks(player, pageUrl)
         }
 
-        if (links.isEmpty()) {
-            return emptyList()
-        }
-
-        return links.filter { it.first.isNotBlank() }.parallelCatchingFlatMapBlocking { (link, languageCode) ->
+        return links.filter { it.first.isNotBlank() }.parallelCatchingFlatMap { (link, languageCode) ->
             extractVideos(link, languageCode)
         }
     }
 
-    private suspend fun getLinks(after: (List<Pair<String, String>>) -> Unit, onError: (Throwable) -> Unit, path: String) {
-        try {
-            val result = httpGet(path)
-            val links = mutableListOf<Pair<String, String>>()
-
-            val linkPages = Regex("""data-type=["'](.+?)["'] data-post=["'](.+?)["'] data-nume=["'](.+?)["']""")
-                .findAll(result)
-                .toList()
-
-            linkPages.parallelCatchingFlatMap { matchResult ->
-                processLinkPage(matchResult, path)
-            }.let(links::addAll)
-
-            if (links.isEmpty()) {
-                handleEmptyLinks(result, links, path)
-            }
-
-            after(links)
-        } catch (error: Throwable) {
-            onError(error)
-        }
-    }
-
-    private suspend fun processLinkPage(matchResult: MatchResult, path: String): List<Pair<String, String>> = try {
+    private suspend fun playerOptionLinks(player: Element, referer: String): List<Pair<String, String>> = try {
         val postParams = mapOf(
             "action" to "doo_player_ajax",
-            "post" to (matchResult.groups[2]?.value ?: ""),
-            "nume" to (matchResult.groups[3]?.value ?: ""),
-            "type" to (matchResult.groups[1]?.value ?: ""),
+            "post" to player.attr("data-post"),
+            "nume" to player.attr("data-nume"),
+            "type" to player.attr("data-type"),
         )
-        val presp = httpPost("$baseUrl/wp-admin/admin-ajax.php", postParams, path)
-        val iframeUrl = getFirstMatch("""<iframe[^>]+src=['"]([^'"]+)""".toRegex(), presp)
-        val bData = httpGet(iframeUrl, path)
+        val presp = httpPost("$baseUrl/wp-admin/admin-ajax.php", postParams, referer)
+        val iframeUrl = getFirstMatch(IFRAME_SRC_REGEX, presp)
+        val bData = httpGet(iframeUrl, referer)
 
         parseLinks(bData)
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        Log.e("SoloLatino", "Error al obtener los enlaces: $e")
         emptyList()
     }
 
-    private suspend fun handleEmptyLinks(result: String, links: MutableList<Pair<String, String>>, referer: String) {
-        val iframeUrl = Regex("""pframe"><iframe class="[^"]+" src="([^"]+)""").find(result)?.groups?.get(1)?.value
-        iframeUrl?.let { web ->
-            val newResult = httpGet(web, referer)
-            links.addAll(parseLinks(newResult))
-
-            if (links.isEmpty() && web.contains("xyz")) {
-                links.add(Pair(web, "unknown"))
-            }
-        }
+    private suspend fun embeddedPlayerLinks(iframeUrl: String, referer: String): List<Pair<String, String>> {
+        val links = parseLinks(httpGet(iframeUrl, referer))
+        return if (links.isEmpty() && iframeUrl.contains("xyz")) listOf(Pair(iframeUrl, "unknown")) else links
     }
 
     private suspend fun httpGet(url: String, referer: String? = null): String {
@@ -190,8 +155,7 @@ abstract class SoloLatino : DooPlay() {
             referer?.let { set("Referer", it) }
         }.build()
 
-        val request = GET(url, headers)
-        return client.newCall(request).awaitSuccess().bodyString()
+        return client.get(url, headers, CacheControl.FORCE_NETWORK).bodyString()
     }
 
     private suspend fun httpPost(url: String, params: Map<String, String>, referer: String): String {
@@ -205,13 +169,7 @@ abstract class SoloLatino : DooPlay() {
             set("Referer", referer)
         }.build()
 
-        val request = Request.Builder()
-            .url(url)
-            .headers(headers)
-            .post(formBody)
-            .build()
-
-        return client.newCall(request).awaitSuccess().bodyString()
+        return client.post(url, headers, formBody).bodyString()
     }
 
     private val uqloadExtractor by lazy { UqloadExtractor(client) }
@@ -425,7 +383,7 @@ abstract class SoloLatino : DooPlay() {
 
     override fun searchAnimeSelector() = popularAnimeSelector()
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = SoloLatinoFilters.getSearchParameters(filters)
         val path = when {
             params.genre.isNotBlank() -> {
@@ -442,34 +400,28 @@ abstract class SoloLatino : DooPlay() {
 
             params.year.isNotBlank() -> "/year/${params.year}"
 
-            else -> buildString {
-                append(
-                    when {
-                        query.isNotBlank() -> "/?s=$query"
-                        else -> "/"
-                    },
-                )
+            query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
 
-                append(
-                    when (params.type) {
-                        "serie" -> "series"
-                        "pelicula" -> "peliculas"
-                        "anime" -> "animes"
-                        "toon" -> "genre_series/toons"
-                        "todos" -> ""
-                        else -> "tendencias"
-                    },
-
-                )
-
-                if (params.isInverted) append("&orden=asc")
+            else -> when (params.type) {
+                "serie" -> "/series"
+                "pelicula" -> "/peliculas"
+                "anime" -> "/animes"
+                "toon" -> "/genre_series/toons"
+                "todos" -> ""
+                else -> "/tendencias"
             }
         }
 
-        return if (path.startsWith("/?s=")) {
-            GET("$baseUrl/page/$page$path")
+        val url = if (path.startsWith("/?s=")) {
+            "$baseUrl/page/$page$path"
         } else {
-            GET("$baseUrl$path/page/$page")
+            "$baseUrl$path/page/$page"
+        }
+
+        return when {
+            !params.isInverted || params.genre.isNotBlank() || params.platform.isNotBlank() || params.year.isNotBlank() -> url
+            path.startsWith("/?s=") -> "$url&orden=asc"
+            else -> "$url?orden=asc"
         }
     }
 
@@ -477,10 +429,9 @@ abstract class SoloLatino : DooPlay() {
     override val additionalInfoSelector = "#single > div.content > div.wp-content"
 
     override fun animeDetailsParse(document: Document): SAnime {
-        val doc = getRealAnimeDoc(document)
-        val sheader = doc.selectFirst("div.sheader")!!
+        val sheader = document.selectFirst("div.sheader")!!
         return SAnime.create().apply {
-            setUrlWithoutDomain(doc.location())
+            setUrlWithoutDomain(document.location())
             sheader.selectFirst("div.poster > img")!!.let {
                 thumbnail_url = it.getImageUrl()
                 title = it.attr("alt").ifEmpty {
@@ -492,9 +443,9 @@ abstract class SoloLatino : DooPlay() {
                 .eachText()
                 .joinToString()
 
-            doc.selectFirst(additionalInfoSelector)?.let { info ->
+            document.selectFirst(additionalInfoSelector)?.let { info ->
                 description = buildString {
-                    append(doc.getDescription())
+                    append(document.getDescription())
                     additionalInfoItems.forEach {
                         info.getInfo(it)?.let(::append)
                     }
@@ -564,6 +515,7 @@ abstract class SoloLatino : DooPlay() {
     override val prefQualityEntries = prefQualityValues
 
     companion object {
+        private val IFRAME_SRC_REGEX = """<iframe[^>]+src=['"]([^'"]+)""".toRegex()
         private val DATA_LINK_REGEX = """dataLink\s*=\s*([^;]+);""".toRegex(RegexOption.DOT_MATCHES_ALL)
         private const val AES_KEY = "Ak7qrvvH4WKYxV2OgaeHAEg2a5eh16vE"
         private const val PREF_LANG_KEY = "preferred_lang"

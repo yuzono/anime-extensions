@@ -8,7 +8,7 @@ yuzono {
     name = "VerPelisTop"
     versionCode = 12
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "dooplay"
 
     source {

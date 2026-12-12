@@ -22,14 +22,11 @@ import aniyomi.lib.youruploadextractor.YourUploadExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.lib.cryptoaes.CryptoAES
+import keiyoushi.network.get
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.parallelCatchingFlatMap
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
@@ -37,72 +34,45 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.FormBody
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.CacheControl
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
+import java.net.URLEncoder
 
 @Source
 abstract class FlixLatam : DooPlay() {
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/pelicula/page/$page")
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/pelicula/page/$page"
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
     override fun popularAnimeNextPageSelector() = latestUpdatesNextPageSelector()
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/lanzamiento/2024/page/$page")
+    override fun latestUpdatesUrl(page: Int) = "$baseUrl/lanzamiento/2024/page/$page"
 
     override val episodeMovieText = "Película"
 
     override val episodeSeasonPrefix = "Temporada"
     override val prefQualityTitle = "Calidad preferida"
 
-    override fun videoListSelector() = "li.dooplay_player_option" // ul#playeroptionsul
-
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.useAsJsoup()
-        val players = document.select("ul#playeroptionsul li")
-        val referer = response.request.url.toString()
-        val embedHeaders = headersBuilder().set("Referer", referer).build()
+    override val playerOptionSelector = "ul#playeroptionsul li"
 
-        return players.parallelCatchingFlatMapBlocking { player ->
-            val url = getPlayerUrl(player)
-                ?: return@parallelCatchingFlatMapBlocking emptyList()
-            if (url.contains("embed69")) {
-                val htmlContent = client.newCall(GET(url, embedHeaders)).awaitSuccess().bodyString()
-                if (htmlContent.isBlank()) return@parallelCatchingFlatMapBlocking emptyList()
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
+        val url = getPlayerUrl(player) ?: return emptyList()
+        if (!url.contains("embed69")) return emptyList()
 
-                val embedDoc = Jsoup.parse(htmlContent)
-                val links = extractNewExtractorLinks(embedDoc, htmlContent)
-                    ?: return@parallelCatchingFlatMapBlocking emptyList()
+        val embedHeaders = headersBuilder().set("Referer", pageUrl).build()
+        val htmlContent = client.get(url, embedHeaders, CacheControl.FORCE_NETWORK).bodyString()
+        if (htmlContent.isBlank()) return emptyList()
 
-                links.parallelCatchingFlatMap { (link, language) ->
-                    serverVideoResolver(link, " $language")
-                }
-            } else {
-                emptyList()
-            }
+        val embedDoc = Jsoup.parse(htmlContent)
+        val links = extractNewExtractorLinks(embedDoc, htmlContent) ?: return emptyList()
+
+        return links.parallelCatchingFlatMap { (link, language) ->
+            serverVideoResolver(link, " $language")
         }
-    }
-
-    private suspend fun getPlayerUrl(player: Element): String? {
-        val body = FormBody.Builder()
-            .add("action", "doo_player_ajax")
-            .add("post", player.attr("data-post"))
-            .add("nume", player.attr("data-nume"))
-            .add("type", player.attr("data-type"))
-            .build()
-
-        return client.newCall(POST("$baseUrl/wp-admin/admin-ajax.php", headers, body))
-            .awaitSuccess().bodyString()
-            .substringAfter("\"embed_url\":\"")
-            .substringBefore("\",")
-            .replace("\\", "")
-            .takeIf(String::isNotBlank)
     }
 
     /*-------------------------------- Video extractors ------------------------------------*/
@@ -168,18 +138,18 @@ abstract class FlixLatam : DooPlay() {
     )
 
     private suspend fun extractAmazonVideo(url: String, prefix: String): List<Video> {
-        val body = client.newCall(GET(url)).awaitSuccess().useAsJsoup()
+        val body = client.get(url, CacheControl.FORCE_NETWORK).useAsJsoup()
         val shareId = body.selectFirst("script:containsData(var shareId)")
             ?.data()
             ?.substringAfter("shareId = \"")
             ?.substringBefore("\"") ?: return emptyList()
 
-        val amazonApiJson = client.newCall(GET("https://www.amazon.com/drive/v1/shares/$shareId?resourceVersion=V2&ContentType=JSON&asset=ALL"))
-            .awaitSuccess().useAsJsoup()
+        val amazonApiJson = client.get("https://www.amazon.com/drive/v1/shares/$shareId?resourceVersion=V2&ContentType=JSON&asset=ALL", CacheControl.FORCE_NETWORK)
+            .useAsJsoup()
 
         val epId = amazonApiJson.toString().substringAfter("\"id\":\"").substringBefore("\"")
-        val amazonApi = client.newCall(GET("https://www.amazon.com/drive/v1/nodes/$epId/children?resourceVersion=V2&ContentType=JSON&limit=200&sort=%5B%22kind+DESC%22%2C+%22modifiedDate+DESC%22%5D&asset=ALL&tempLink=true&shareId=$shareId"))
-            .awaitSuccess().useAsJsoup()
+        val amazonApi = client.get("https://www.amazon.com/drive/v1/nodes/$epId/children?resourceVersion=V2&ContentType=JSON&limit=200&sort=%5B%22kind+DESC%22%2C+%22modifiedDate+DESC%22%5D&asset=ALL&tempLink=true&shareId=$shareId", CacheControl.FORCE_NETWORK)
+            .useAsJsoup()
 
         val videoUrl = amazonApi.toString().substringAfter("\"FOLDER\":").substringAfter("tempLink\":\"").substringBefore("\"")
         return listOf(Video(videoUrl = videoUrl, videoTitle = "$prefix Amazon"))
@@ -307,7 +277,7 @@ abstract class FlixLatam : DooPlay() {
 
     override fun getFilterList() = FlixLatamFilters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = FlixLatamFilters.getSearchParameters(filters)
         val path = when {
             params.genre.isNotBlank() -> {
@@ -318,22 +288,21 @@ abstract class FlixLatam : DooPlay() {
                 }
             }
 
-            else -> buildString {
-                append(
-                    when {
-                        query.isNotBlank() -> "/?s=$query"
-                        else -> "/"
-                    },
-                )
+            query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
 
-                if (params.isInverted) append("&orden=asc")
-            }
+            else -> ""
         }
 
-        return if (path.startsWith("/?s=")) {
-            GET("$baseUrl/page/$page$path")
+        val url = if (path.startsWith("/?s=")) {
+            "$baseUrl/page/$page$path"
         } else {
-            GET("$baseUrl$path/page/$page")
+            "$baseUrl$path/page/$page"
+        }
+
+        return when {
+            !params.isInverted || params.genre.isNotBlank() -> url
+            path.startsWith("/?s=") -> "$url&orden=asc"
+            else -> "$url?orden=asc"
         }
     }
 
