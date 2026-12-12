@@ -165,6 +165,7 @@ abstract class Cimaleek :
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
         val response = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK)
         val pageUrl = response.request.url
         val document = response.use { it.asJsoup() }
