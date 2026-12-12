@@ -13,7 +13,7 @@ yuzono {
 
     source {
         lang = "fr"
-        baseUrl = "https://flemmix.run"
+        baseUrl = "https://flemmix.bio"
     }
 }
 
