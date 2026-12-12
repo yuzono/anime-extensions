@@ -398,6 +398,8 @@ abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
         val root = parseAs<JsonElement>().jsonObject
         if (root["error"]?.jsonPrimitive?.booleanOrNull == true) {
             val message = root["message"]?.jsonPrimitive?.contentOrNull ?: "Error desconocido"
+            // A search without results answers "empty"
+            if (message.equals("empty", ignoreCase = true)) return AnimesPage(emptyList(), false)
             if (allowShortQueryFallback && message.contains("muy corta", ignoreCase = true)) {
                 return AnimesPage(emptyList(), false)
             }
