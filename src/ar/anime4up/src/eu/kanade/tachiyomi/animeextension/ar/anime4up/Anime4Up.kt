@@ -278,7 +278,7 @@ abstract class Anime4Up :
         // "قائمة-الانمي"
         private const val ANIME_LIST_PATH = "%d9%82%d8%a7%d8%a6%d9%85%d8%a9-%d8%a7%d9%84%d8%a7%d9%86%d9%85%d9%8a"
         private const val ANIME_SELECTOR = "div.anime-grid div.anime-card-poster > div.hover"
-        private const val NEXT_PAGE_SELECTOR = "div.pagination a.next"
+        private const val NEXT_PAGE_SELECTOR = ".pagination a.next"
         private const val EPISODE_SELECTOR = "#episodesList div.ep_num > a"
 
         private val EPISODE_ID_REGEX = Regex("""episodeId\s*=\s*(\d+)""")
