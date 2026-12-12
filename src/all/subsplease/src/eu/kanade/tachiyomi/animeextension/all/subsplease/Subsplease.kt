@@ -112,9 +112,11 @@ abstract class Subsplease :
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
         val document = client.get("$baseUrl${anime.url}", CacheControl.FORCE_NETWORK).asJsoup()
+        // Episodes first: a failed episode fetch must not leave the anime half-updated
+        val newEpisodes = if (fetchEpisodes) fetchEpisodes(document) else episodes
         return SAnimeUpdate(
             anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
-            episodes = if (fetchEpisodes) fetchEpisodes(document) else episodes,
+            episodes = newEpisodes,
         )
     }
 
