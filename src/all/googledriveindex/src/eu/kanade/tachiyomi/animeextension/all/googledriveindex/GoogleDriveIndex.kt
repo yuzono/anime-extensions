@@ -37,6 +37,7 @@ import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 
 @Source
 abstract class GoogleDriveIndex :
@@ -46,7 +47,8 @@ abstract class GoogleDriveIndex :
     override val baseUrl: String
         get() = preferences.domainList.split(",").first().trim().removeName()
 
-    private var pageToken: String? = ""
+    // Next-page token of each list, so popular and search don't continue each other
+    private val pageTokens = ConcurrentHashMap<String, String>()
 
     override val supportsLatest = false
 
@@ -84,7 +86,8 @@ abstract class GoogleDriveIndex :
             "This extension is only for Google Drive Index sites, not drive.google.com folders."
         }
 
-        if (page == 1) pageToken = ""
+        val tokenKey = "popular $driveUrl"
+        val pageToken = if (page == 1) "" else pageTokens[tokenKey].orEmpty()
         val popHeaders = headers.newBuilder()
             .add("Accept", "*/*")
             .add("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
@@ -96,7 +99,7 @@ abstract class GoogleDriveIndex :
 
         val popBody = "password=&page_token=$pageToken&page_index=${page - 1}".toRequestBody(FORM_MEDIA_TYPE)
 
-        return parsePage(client.post(driveUrl, popHeaders, popBody), driveUrl)
+        return parsePage(client.post(driveUrl, popHeaders, popBody), driveUrl, tokenKey)
     }
 
     // =============================== Search ===============================
@@ -118,7 +121,8 @@ abstract class GoogleDriveIndex :
 
         val serverUrl = filterList.firstInstance<ServerFilter>().toUriPart()
 
-        if (page == 1) pageToken = ""
+        val tokenKey = "search $serverUrl $query"
+        val pageToken = if (page == 1) "" else pageTokens[tokenKey].orEmpty()
         val searchHeaders = headers.newBuilder()
             .add("Accept", "*/*")
             .add("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
@@ -136,7 +140,7 @@ abstract class GoogleDriveIndex :
             searchUrl.toHttpUrl() to "q=$cleanQuery&page_token=$pageToken&page_index=${page - 1}".toRequestBody(FORM_MEDIA_TYPE)
         }
 
-        return parsePage(client.post(url, searchHeaders.build(), body), url.toString())
+        return parsePage(client.post(url, searchHeaders.build(), body), url.toString(), tokenKey)
     }
 
     private fun addSinglePage(inputUrl: String): AnimesPage {
@@ -459,7 +463,7 @@ abstract class GoogleDriveIndex :
 
     private fun String.removeName(): String = Regex("""^(\[[^\[\];]+\])""").replace(this, "")
 
-    private fun parsePage(response: Response, url: String): AnimesPage {
+    private fun parsePage(response: Response, url: String, tokenKey: String): AnimesPage {
         val referer = response.request.header("Referer")
         val parsed = response.parseAs<ResponseData> { it.decrypt() }
         val animeList = mutableListOf<SAnime>()
@@ -523,7 +527,7 @@ abstract class GoogleDriveIndex :
             }
         }
 
-        pageToken = parsed.nextPageToken
+        parsed.nextPageToken?.let { pageTokens[tokenKey] = it } ?: pageTokens.remove(tokenKey)
 
         return AnimesPage(animeList, parsed.nextPageToken != null)
     }
