@@ -424,13 +424,16 @@ class GotakuStreamInterceptor(
 
         val plaintext = decrypted
             ?: String(bodyBytes, Charsets.UTF_8)
+                .removePrefix("\uFEFF")
+                .trim()
                 .takeIf { Crypto.isRealSubtitleText(it) }
                 .orEmpty()
 
+        val cleanPlaintext = plaintext.removePrefix("\uFEFF").trim()
         val bytes = plaintext.toByteArray(Charsets.UTF_8)
         val contentType = when {
-            plaintext.startsWith("[Script Info]", ignoreCase = true) -> "text/x-ass"
-            plaintext.startsWith("WEBVTT", ignoreCase = true) -> "text/vtt"
+            cleanPlaintext.startsWith("[Script Info]", ignoreCase = true) -> "text/x-ass"
+            cleanPlaintext.startsWith("WEBVTT", ignoreCase = true) -> "text/vtt"
             request.url.encodedPath.endsWith(".ass", true) -> "text/x-ass"
             request.url.encodedPath.endsWith(".srt", true) -> "application/x-subrip"
             else -> "text/vtt"

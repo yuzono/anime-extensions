@@ -651,9 +651,8 @@ abstract class Gotaku :
 
     private fun resolveCaptionsBase(raw: String?, pageUrl: String): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val resolved = pageUrl.toHttpUrlOrNull()?.resolve(trimmed)?.toString()
+        return pageUrl.toHttpUrlOrNull()?.resolve(trimmed)?.toString()
             ?: trimmed.takeIf { it.startsWith("https://") }
-        return resolved?.takeIf { it.startsWith("https://") }
     }
 
     private fun extractManifestAttrs(html: String, pageUrl: String): ManifestAttrs? {
@@ -727,18 +726,12 @@ abstract class Gotaku :
         gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes, cdnHosts = cdnHosts)
         val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
 
-        val embedId = EMBED_ID_REGEX.find(html)?.groupValues?.get(1)
+        val embedId = EMBED_ID_REGEX.find(html)?.groupValues?.get(1) ?: extractEmbedId(embedUrl)
         val capBase = attrs.captionsBase
-            ?: embedUrl.toHttpUrlOrNull()
-                ?.takeIf { it.encodedPath.contains("/embed/") }
-                ?.newBuilder()
-                ?.query(null)
-                ?.fragment(null)
-                ?.addPathSegment("captions")
-                ?.build()?.toString()
             ?: embedId?.let { id ->
                 embedUrl.toHttpUrlOrNull()?.let { u -> "${u.scheme}://${u.host}/embed/$id/captions" }
             }
+            ?: embedUrl.takeIf { it.contains("/embed/") }?.substringBefore("?")?.removeSuffix("/")?.let { "$it/captions" }
         val subtitleTracks = manifest.subtitles.orEmpty().mapNotNull { s ->
             val langCode = s.lang ?: s.language
             val genUrl = generatedCaptionUrl(capBase, handshake, langCode)
@@ -829,9 +822,10 @@ abstract class Gotaku :
         val embedPath = embedDto.url ?: return emptyList()
         val embedUrl = if (embedPath.startsWith("https")) embedPath else "$baseUrl$embedPath"
 
-        // 2. Fetch the embed page HTML to scrape data-download-url
+        // 2. Fetch the embed page HTML to scrape data-download-url and embed attrs
         val embedHtml = client.get(embedUrl, apiHeaders(watchReferer))
             .readBodyBoundedString(MAX_HTML_BODY_BYTES) ?: return emptyList()
+        val embedAttrs = extractManifestAttrs(embedHtml, embedUrl)
         val downloadUrl = DOWNLOAD_URL_REGEX.find(embedHtml)?.groupValues?.get(1)
             ?.takeIf { it.startsWith("https://") } ?: return emptyList()
 
@@ -881,18 +875,14 @@ abstract class Gotaku :
         gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes, cdnHosts = cdnHosts, referer = downloadReferer)
         val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
 
-        val downloadId = EMBED_ID_REGEX.find(downloadHtml)?.groupValues?.get(1)
-        val capBase = attrs.captionsBase
-            ?: finalDownloadUrl.toHttpUrlOrNull()
-                ?.takeIf { it.encodedPath.contains("/download/") || it.encodedPath.contains("/embed/") }
-                ?.newBuilder()
-                ?.query(null)
-                ?.fragment(null)
-                ?.addPathSegment("captions")
-                ?.build()?.toString()
-            ?: downloadId?.let { id ->
+        val downloadEmbedId = EMBED_ID_REGEX.find(downloadHtml)?.groupValues?.get(1) ?: extractEmbedId(embedUrl)
+        val capBase = embedAttrs?.captionsBase
+            ?: attrs.captionsBase
+            ?: downloadEmbedId?.let { id ->
                 finalDownloadUrl.toHttpUrlOrNull()?.let { u -> "${u.scheme}://${u.host}/embed/$id/captions" }
             }
+            ?: finalDownloadUrl.takeIf { it.contains("/embed/") || it.contains("/download/") }
+                ?.substringBefore("?")?.removeSuffix("/")?.let { "$it/captions" }
         val subtitleTracks = manifest.subtitles.orEmpty().mapNotNull { s ->
             val langCode = s.lang ?: s.language
             val genUrl = generatedCaptionUrl(capBase, handshake, langCode)
@@ -973,6 +963,20 @@ abstract class Gotaku :
             mb >= 10 -> "${mb.toInt()} MB"
             else -> "%.1f MB".format(mb)
         }
+    }
+
+    private fun extractEmbedId(url: String): String? {
+        val httpUrl = url.toHttpUrlOrNull() ?: return null
+        val segments = httpUrl.pathSegments
+        val embedIndex = segments.indexOf("embed")
+        if (embedIndex >= 0 && embedIndex + 1 < segments.size) {
+            return segments[embedIndex + 1]
+        }
+        val downloadIndex = segments.indexOf("download")
+        if (downloadIndex >= 0 && downloadIndex + 1 < segments.size) {
+            return segments[downloadIndex + 1]
+        }
+        return segments.firstOrNull { it.all { ch -> ch.isDigit() } } ?: segments.getOrNull(1)
     }
 
     /** Generated captions url — needs both the captions base and the entry's lang. */

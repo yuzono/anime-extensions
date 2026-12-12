@@ -180,14 +180,18 @@ object Crypto {
         return !hasBinaryControlChars(sample) && (sample.contains(" --> ") || (sample.contains(":") && sample.contains(",")))
     }
 
-    private val SRT_TIME = Regex("""(\d{2}):(\d{2}):(\d{2})[,.](\d{3})""")
-
-    private fun srtTimestampsToVtt(text: String): String = SRT_TIME.replace(text) { m -> m.value.replace(',', '.') }
+    private fun srtTimestampsToVtt(text: String): String = text.lineSequence().joinToString("\n") { line ->
+        if (line.contains("-->")) {
+            line.replace(',', '.')
+        } else {
+            line
+        }
+    }
 
     private fun formatSubtitleText(rawText: String): String {
-        val trimmed = rawText.trim()
-        if (trimmed.startsWith("WEBVTT", ignoreCase = true)) return trimmed
-        if (trimmed.startsWith("[Script Info]", ignoreCase = true) ||
+        val trimmed = rawText.removePrefix("\uFEFF").trim()
+        if (trimmed.startsWith("WEBVTT", ignoreCase = true) ||
+            trimmed.startsWith("[Script Info]", ignoreCase = true) ||
             trimmed.startsWith("{\\rtf", ignoreCase = true)
         ) {
             return trimmed
@@ -236,7 +240,7 @@ object Crypto {
         }
 
         val decompressedBytes = tryDecompress(processedBytes)
-        val rawText = runCatching { decompressedBytes.toString(Charsets.UTF_8) }.getOrNull()
+        val rawText = runCatching { decompressedBytes.toString(Charsets.UTF_8).removePrefix("\uFEFF").trim() }.getOrNull()
 
         if (rawText != null && isRealSubtitleText(rawText)) {
             return formatSubtitleText(rawText)
