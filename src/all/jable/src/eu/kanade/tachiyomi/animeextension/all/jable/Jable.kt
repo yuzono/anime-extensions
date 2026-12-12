@@ -152,6 +152,7 @@ abstract class Jable : AniSource() {
         val doc = client.get("$baseUrl${episode.url}").useAsJsoup()
         val videoUrl = doc.selectFirst("script:containsData(var hlsUrl)")?.data()
             ?.substringAfter("var hlsUrl = '")?.substringBefore("'")
+            ?.takeIf { it.isNotEmpty() }
             ?: return emptyList()
         return listOf(Video(videoUrl = videoUrl, videoTitle = "Default", headers = headers)).toHosterList()
     }
