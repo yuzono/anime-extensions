@@ -76,6 +76,8 @@ abstract class DebridIndex :
 
         val tokenKey = requireToken()
         val debridProvider = debridProvider()
+        // Debrid Search answers 400 Bad request for Premiumize
+        if (debridProvider == "Premiumize") throw Exception("Search isn't available for Premiumize.")
         // Used Debrid Search v0.1.8 https://68d69db7dc40-debrid-search.baby-beamup.club/configure
         val url = "https://68d69db7dc40-debrid-search.baby-beamup.club/%7B%22DebridProvider%22%3A%22$debridProvider%22%2C%22DebridApiKey%22%3A%22$tokenKey%22%7D/catalog/other/debridsearch/"
             .toHttpUrl().newBuilder()
