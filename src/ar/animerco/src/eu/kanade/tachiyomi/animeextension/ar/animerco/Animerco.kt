@@ -225,7 +225,7 @@ abstract class Animerco :
         val videoHeaders = headers.newBuilder().set("Referer", "$baseUrl/").build()
         val variants = page.selectFirst("mirai-quality-group[data-variants]")
             ?.attr("data-variants")
-            ?.parseAs<List<VariantDto>>()
+            ?.let { runCatching { it.parseAs<List<VariantDto>>() }.getOrNull() }
             .orEmpty()
         if (variants.isNotEmpty()) {
             return variants.map { Video(videoUrl = it.file, videoTitle = "$name: ${it.label}", headers = videoHeaders) }
