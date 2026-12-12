@@ -63,7 +63,6 @@ abstract class GoogleDrive :
         get() = headers.newBuilder().apply {
             add("Accept", "*/*")
             add("Connection", "keep-alive")
-            add("Cookie", getCookie("https://drive.google.com"))
             add("Host", "drive.google.com")
         }.build()
 
@@ -221,7 +220,6 @@ abstract class GoogleDrive :
             val downloadHeaders = headers.newBuilder().apply {
                 add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
                 add("Connection", "keep-alive")
-                add("Cookie", getCookie("https://drive.usercontent.google.com"))
                 add("Host", "drive.usercontent.google.com")
             }.build()
 
@@ -410,7 +408,6 @@ abstract class GoogleDrive :
         val postHeaders = headers.newBuilder().apply {
             add("Content-Type", "text/plain; charset=UTF-8")
             add("Origin", "https://drive.google.com")
-            add("Cookie", getCookie("https://drive.google.com"))
         }.build()
 
         return client.post(postUrl, postHeaders, body, ensureSuccess = false)
@@ -507,15 +504,6 @@ abstract class GoogleDrive :
         }
 
         return newString.trim()
-    }
-
-    private fun getCookie(url: String): String {
-        val cookieList = client.cookieJar.loadForRequest(url.toHttpUrl())
-        return if (cookieList.isNotEmpty()) {
-            cookieList.joinToString("; ") { "${it.name}=${it.value}" }
-        } else {
-            ""
-        }
     }
 
     private fun isFolder(text: String) = DRIVE_FOLDER_REGEX matches text
