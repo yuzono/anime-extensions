@@ -1,15 +1,19 @@
 package eu.kanade.tachiyomi.animeextension.all.rouvideo
 
+import android.util.Base64
 import eu.kanade.tachiyomi.animeextension.all.rouvideo.RouVideo.Companion.resolutionDesc
 import eu.kanade.tachiyomi.animeextension.all.rouvideo.RouVideoFilter.SORT_LIKE_KEY
 import eu.kanade.tachiyomi.animeextension.all.rouvideo.RouVideoFilter.SORT_VIEW_KEY
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.time.Duration.Companion.seconds
 
 internal object RouVideoDto {
@@ -129,9 +133,30 @@ internal object RouVideoDto {
             data class PagePropsObject(
                 val video: Video,
                 val relatedVideos: List<Video>,
+                val ev: EncodedVideo? = null,
             )
         }
     }
+
+    /** The player data on the video page: base64 [d], each byte shifted up by [k]. */
+    @Serializable
+    class EncodedVideo(
+        private val d: String,
+        private val k: Int,
+    ) {
+        fun decode(): EncodedVideoData? = runCatching {
+            Base64.decode(d, Base64.DEFAULT)
+                .map { (it - k).toByte() }
+                .toByteArray()
+                .toString(Charsets.UTF_8)
+                .parseAs<EncodedVideoData>()
+        }.getOrNull()
+    }
+
+    @Serializable
+    class EncodedVideoData(
+        val videoUrl: String,
+    )
 
     @Serializable
     data class Video(
@@ -250,8 +275,10 @@ internal object RouVideoDto {
     )
 
     private val DATE_FORMATTER by lazy {
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ENGLISH)
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
     }
 
-    private fun String.toDate(): Long = runCatching { DATE_FORMATTER.parse(trim())?.time }.getOrNull() ?: 0L
+    private fun String.toDate(): Long = DATE_FORMATTER.tryParse(trim())
 }

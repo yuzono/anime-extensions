@@ -11,30 +11,32 @@ import eu.kanade.tachiyomi.animeextension.all.rouvideo.RouVideoFilter.categories
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.lib.i18n.Intl
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.serialization.json.Json
-import okhttp3.Headers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Document
-import uy.kohesive.injekt.injectLazy
 import java.util.Locale
 
 @Source
-abstract class RouVideo : AnimeHttpLegacySource() {
+abstract class RouVideo : AniSource() {
 
     private val videoUrl: String get() = baseUrl.toHttpUrl().run { "$scheme://$host" }
 
@@ -42,7 +44,9 @@ abstract class RouVideo : AnimeHttpLegacySource() {
 
     override val supportsLatest = true
 
-    private val json: Json by injectLazy()
+    override val hasRelatedAnime = true
+
+    override val relatedAnimeBySearch = true
 
     private val preferences by getPreferencesLazy()
 
@@ -65,89 +69,36 @@ abstract class RouVideo : AnimeHttpLegacySource() {
         add("Host", videoUrl.toHttpUrl().host)
     }.build()
 
-    private val videoHeaders by lazy {
-        headers.newBuilder().apply {
-            add("Accept", "video/webm,video/ogg,video/*;q=0.9,application/ogg;q=0.7,audio/*;q=0.6,*/*;q=0.5")
-            add("Host", apiUrl.toHttpUrl().host)
-            add("Referer", "$videoUrl/")
-        }.build()
-    }
-
     private val playlistUtils by lazy { PlaylistUtils(client) }
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = browseVideos(page, SORT_LIKE_KEY)
+
+    private suspend fun browseVideos(page: Int, order: String): AnimesPage {
         fetchTagsListOnce()
-        if (page == 0) updateHotSearch()
+        if (page == 1) updateHotSearch()
 
-        return GET(
-            videoUrl.toHttpUrl().newBuilder().apply {
-                addPathSegment("v")
-                addQueryParameter("order", SORT_LIKE_KEY)
-                addQueryParameter("page", page.toString())
-            }.build(),
-            docHeaders,
-        )
+        val url = videoUrl.toHttpUrl().newBuilder().apply {
+            addPathSegment(VIDEO_SLUG)
+            addQueryParameter("order", order)
+            addQueryParameter("page", page.toString())
+        }.build()
+        return fetchVideoList(url)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
-        val data = document.selectFirst("script#__NEXT_DATA__")?.data()
-            ?: return AnimesPage(emptyList(), false)
+    private suspend fun fetchVideoList(url: HttpUrl): AnimesPage = client.get(url, docHeaders).useAsJsoup().parseVideoList()
 
-        return json.decodeFromString<RouVideoDto.VideoList>(data)
-            .props.pageProps.toAnimePage()
-    }
+    private fun Document.parseVideoList(): AnimesPage = nextData()
+        ?.parseAs<RouVideoDto.VideoList>()
+        ?.props?.pageProps?.toAnimePage()
+        ?: AnimesPage(emptyList(), false)
 
-    override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> = coroutineScope {
-        listOf(
-            async {
-                client.newCall(relatedAnimeListRequest(anime))
-                    .execute()
-                    .let { response ->
-                        relatedAnimeListParse(response)
-                    }
-            },
-            async {
-                runCatching {
-                    handleSearchAnime(watchingURL, apiHeaders) {
-                        json.decodeFromString<List<RouVideoDto.Video>>(body.string()).toAnimePage()
-                    }
-                }
-                    .getOrNull()
-                    ?.animes ?: emptyList()
-            },
-        ).awaitAll()
-            .flatten()
-    }
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val document = response.asJsoup()
-        val data = document.selectFirst("script#__NEXT_DATA__")?.data()
-            ?: return emptyList()
-
-        return json.decodeFromString<RouVideoDto.VideoDetails>(data)
-            .props.pageProps.relatedVideos.map { video -> video.toSAnime() }
-    }
+    private fun Document.nextData(): String? = selectFirst("script#__NEXT_DATA__")?.data()
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request {
-        fetchTagsListOnce()
-        if (page == 0) updateHotSearch()
-
-        return GET(
-            videoUrl.toHttpUrl().newBuilder().apply {
-                addPathSegment("v")
-                addQueryParameter("order", SORT_LATEST_KEY)
-                addQueryParameter("page", page.toString())
-            }.build(),
-            docHeaders,
-        )
-    }
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = browseVideos(page, SORT_LATEST_KEY)
 
     // =============================== Search ===============================
 
@@ -167,9 +118,8 @@ abstract class RouVideo : AnimeHttpLegacySource() {
         // Handle direct ID search (no need for tag/hot search fetching)
         if (query.startsWith(PREFIX_ID)) {
             val id = query.removePrefix(PREFIX_ID)
-            return handleSearchAnime(animeUrl(id), docHeaders) {
-                AnimesPage(listOf(parseAnimeDetails(this)), false)
-            }
+            val video = fetchVideoPage(id)?.video ?: return AnimesPage(emptyList(), false)
+            return AnimesPage(listOf(video.toDetails()), false)
         }
 
         // Handle direct Tag search from query (no need for tag/hot search fetching)
@@ -179,39 +129,33 @@ abstract class RouVideo : AnimeHttpLegacySource() {
                 addPathSegments("$CATEGORY_SLUG/$tagValue")
                 addQueryParameter("page", page.toString())
             }.build()
-            return handleSearchAnime(url.toString(), docHeaders, ::popularAnimeParse)
+            return fetchVideoList(url)
         }
 
         // For other search/browse types, ensure tags and hot searches are fetched
         fetchTagsListOnce()
-        if (page == 0) updateHotSearch()
+        if (page == 1) updateHotSearch()
 
-        val categoryFilter = filters.filterIsInstance<RouVideoFilter.CategoryFilter>().firstOrNull()
-        val sortFilter = filters.filterIsInstance<RouVideoFilter.SortFilter>().firstOrNull()
-        val tagFilter = filters.filterIsInstance<RouVideoFilter.TagFilter>().firstOrNull()
-        val hotSearchFilter = filters.filterIsInstance<RouVideoFilter.HotSearchFilter>().firstOrNull()
+        val categoryFilter = filters.firstInstanceOrNull<RouVideoFilter.CategoryFilter>()
+        val sortFilter = filters.firstInstanceOrNull<RouVideoFilter.SortFilter>()
+        val tagFilter = filters.firstInstanceOrNull<RouVideoFilter.TagFilter>()
+        val hotSearchFilter = filters.firstInstanceOrNull<RouVideoFilter.HotSearchFilter>()
 
         val categoryUriPart = categoryFilter?.toUriPart()
 
         if (query.isBlank() || categoryUriPart == FEATURED) {
             // Browsing scenarios (no text query)
             return when (categoryUriPart) {
-                WATCHING -> {
-                    handleSearchAnime(watchingURL, apiHeaders) {
-                        json.decodeFromString<List<RouVideoDto.Video>>(body.string()).toAnimePage()
-                    }
-                }
+                WATCHING -> fetchWatching()
 
                 FEATURED, null, "" -> { // "Featured", "No category", or "All Categories" -> Show featured content
-                    handleSearchAnime(featuredURL, docHeaders) {
-                        asJsoup().parseFeaturedPage(sortFilter)
-                    }
+                    client.get(featuredURL, docHeaders).useAsJsoup().parseFeaturedPage(sortFilter)
                 }
 
                 else -> {
                     // Specific category (e.g., "asian") or "All Videos" (ALL_VIDEOS)
                     val url = buildBrowseUrl(page, categoryUriPart, sortFilter, tagFilter, hotSearchFilter)
-                    handleSearchAnime(url, docHeaders, ::popularAnimeParse)
+                    fetchVideoList(url)
                 }
             }
         } else {
@@ -227,15 +171,17 @@ abstract class RouVideo : AnimeHttpLegacySource() {
                 addQueryParameter("page", page.toString())
                 // Sort filter is not applied for text search
             }.build()
-            return handleSearchAnime(url.toString(), docHeaders, ::popularAnimeParse)
+            return fetchVideoList(url)
         }
     }
 
-    private fun Document.parseFeaturedPage(sortFilter: RouVideoFilter.SortFilter?): AnimesPage = this.selectFirst("script#__NEXT_DATA__")?.data()
-        ?.let {
-            json.decodeFromString<RouVideoDto.HotVideoList>(it)
-                .props.pageProps.toAnimePage(sortFilter?.toUriPart())
-        }
+    private suspend fun fetchWatching(): AnimesPage = client.get(watchingURL, apiHeaders)
+        .parseAs<List<RouVideoDto.Video>>()
+        .toAnimePage()
+
+    private fun Document.parseFeaturedPage(sortFilter: RouVideoFilter.SortFilter?): AnimesPage = nextData()
+        ?.parseAs<RouVideoDto.HotVideoList>()
+        ?.props?.pageProps?.toAnimePage(sortFilter?.toUriPart())
         ?: AnimesPage(emptyList(), false)
 
     private fun buildBrowseUrl(
@@ -244,7 +190,7 @@ abstract class RouVideo : AnimeHttpLegacySource() {
         sortFilter: RouVideoFilter.SortFilter?,
         tagFilter: RouVideoFilter.TagFilter?,
         hotSearchFilter: RouVideoFilter.HotSearchFilter?,
-    ): String = videoUrl.toHttpUrl().newBuilder().apply {
+    ): HttpUrl = videoUrl.toHttpUrl().newBuilder().apply {
         when {
             // Specific category (e.g., "asian") is provided
             categoryUri != null && categoryUri != ALL_VIDEOS -> {
@@ -273,18 +219,10 @@ abstract class RouVideo : AnimeHttpLegacySource() {
         // Add sorting and pagination parameters
         sortFilter?.let { addQueryParameter("order", it.toUriPart()) }
         addQueryParameter("page", page.toString())
-    }.build().toString()
+    }.build()
 
-    private suspend fun handleSearchAnime(url: String, headers: Headers, parse: Response.() -> AnimesPage): AnimesPage = client.newCall(GET(url, headers))
-        .awaitSuccess()
-        .use(parse)
-
-    private val featuredURL = baseUrl
-    private val watchingURL by lazy { "$apiUrl/$VIDEO_SLUG/watching" }
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = throw UnsupportedOperationException()
-
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
+    private val featuredURL get() = baseUrl
+    private val watchingURL get() = "$apiUrl/$VIDEO_SLUG/watching"
 
     // ============================== Filters ===============================
 
@@ -321,37 +259,25 @@ abstract class RouVideo : AnimeHttpLegacySource() {
     private lateinit var tagsArray: Tags
 
     /**
-     * The request to the page that have the tags list.
-     */
-    private fun tagsListRequest() = GET("$videoUrl/cat", docHeaders)
-
-    /**
      * Fetch the genres from the source to be used in the filters.
      */
-    private fun fetchTagsListOnce() {
+    private suspend fun fetchTagsListOnce() {
         if (!this::tagsArray.isInitialized) {
-            runCatching {
-                client.newCall(tagsListRequest())
-                    .execute()
-                    .asJsoup()
-                    .let(::tagsListParse)
-                    .let { tags ->
-                        if (tags.isNotEmpty()) {
-                            tagsArray = tags
-                        }
-                    }
-            }.onFailure { it.printStackTrace() }
+            catchingFailures {
+                val tags = client.get("$videoUrl/cat", docHeaders).useAsJsoup().let(::tagsListParse)
+                if (tags.isNotEmpty()) {
+                    tagsArray = tags
+                }
+            }
         }
     }
 
     /**
      * Get the genres from the document.
      */
-    private fun tagsListParse(document: Document): Tags = document.selectFirst("script#__NEXT_DATA__")?.data()
-        ?.let {
-            json.decodeFromString<RouVideoDto.TagList>(it)
-                .props.pageProps.toTagList()
-        }
+    private fun tagsListParse(document: Document): Tags = document.nextData()
+        ?.parseAs<RouVideoDto.TagList>()
+        ?.props?.pageProps?.toTagList()
         ?: emptyArray<Tag>()
 
     private var savedTags: Set<Tag> = loadTagListFromPreferences()
@@ -363,6 +289,12 @@ abstract class RouVideo : AnimeHttpLegacySource() {
             field = value
         }
 
+    // Details of several videos can load at once
+    @Synchronized
+    private fun addSavedTags(tags: Set<Tag>) {
+        savedTags = savedTags.plus(tags)
+    }
+
     private fun loadTagListFromPreferences(): Set<Tag> = preferences.getStringSet(TAG_LIST_PREF, emptySet())
         ?.mapNotNull { Tag(it, it) }
         ?.toSet()
@@ -370,30 +302,21 @@ abstract class RouVideo : AnimeHttpLegacySource() {
 
     private lateinit var hotSearch: Set<String>
 
-    private fun hotSearchRequest() = GET("$videoUrl/search", docHeaders)
-
-    private fun updateHotSearch() {
-        runCatching {
-            client.newCall(hotSearchRequest())
-                .execute()
-                .asJsoup()
-                .let(::hotSearchParse)
-                .let {
-                    hotSearch = if (!this::hotSearch.isInitialized) {
-                        it
-                    } else {
-                        hotSearch.plus(it)
-                    }
-                }
-        }.onFailure { it.printStackTrace() }
+    private suspend fun updateHotSearch() {
+        catchingFailures {
+            val keywords = client.get("$videoUrl/search", docHeaders).useAsJsoup().let(::hotSearchParse)
+            hotSearch = if (!this::hotSearch.isInitialized) {
+                keywords
+            } else {
+                hotSearch.plus(keywords)
+            }
+        }
     }
 
-    private fun hotSearchParse(document: Document): Set<String> = document.selectFirst("script#__NEXT_DATA__")?.data()
-        ?.let {
-            val hotSearches = json.decodeFromString<RouVideoDto.VideoList>(it)
-                .props.pageProps.hotSearches
-            hotSearches?.toSet()
-        }
+    private fun hotSearchParse(document: Document): Set<String> = document.nextData()
+        ?.parseAs<RouVideoDto.VideoList>()
+        ?.props?.pageProps?.hotSearches
+        ?.toSet()
         ?: emptySet()
 
     // =========================== Anime Details ============================
@@ -401,28 +324,39 @@ abstract class RouVideo : AnimeHttpLegacySource() {
     private fun animeUrl(id: String) = "$videoUrl/$VIDEO_SLUG/$id"
     override fun getAnimeUrl(anime: SAnime) = animeUrl(anime.url)
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    private suspend fun fetchVideoPage(id: String): RouVideoDto.VideoDetails.PropsObject.PagePropsObject? = client.get(animeUrl(id), docHeaders)
+        .useAsJsoup()
+        .nextData()
+        ?.parseAs<RouVideoDto.VideoDetails>()
+        ?.props?.pageProps
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+
+        val video = fetchVideoPage(anime.url)?.video
+        if (video == null) {
+            if (fetchDetails) throw Exception("Video not found")
+            return SAnimeUpdate(anime, emptyList())
+        }
+
         val resolution = anime.description?.let { resolutionRegex.find(it) }
             ?.groupValues?.get(1)
-        return client.newCall(animeDetailsRequest(anime))
-            .execute()
-            .let { response ->
-                parseAnimeDetails(response, resolution)
-            }
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) video.toDetails(resolution) else anime,
+            episodes = if (fetchEpisodes) listOf(video.toEpisode()) else episodes,
+        )
     }
 
-    override fun animeDetailsRequest(anime: SAnime) = GET(getAnimeUrl(anime), docHeaders)
+    private fun RouVideoDto.Video.toDetails(resolution: String? = null): SAnime {
+        addSavedTags(getTagList())
 
-    override fun animeDetailsParse(response: Response): SAnime = parseAnimeDetails(response)
-
-    private fun parseAnimeDetails(response: Response, resolution: String? = null): SAnime {
-        val document = response.asJsoup()
-        val data = document.selectFirst("script#__NEXT_DATA__")?.data() ?: return SAnime.create()
-        val video = json.decodeFromString<RouVideoDto.VideoDetails>(data).props.pageProps.video
-
-        savedTags = savedTags.plus(video.getTagList())
-
-        return video.toSAnime()
+        return toSAnime()
             .apply {
                 // Search & RelatedVideos doesn't have likeCount while AnimeDetails doesn't have resolution
                 val resolutionSet = description?.matches(resolutionRegex) ?: false
@@ -432,40 +366,57 @@ abstract class RouVideo : AnimeHttpLegacySource() {
             }
     }
 
-    // ============================== Episodes ==============================
+    // =============================== Related ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request = GET("$videoUrl/$VIDEO_SLUG/${anime.url}", docHeaders)
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = coroutineScope {
+        val related = async {
+            catchingFailures { fetchVideoPage(anime.url)?.relatedVideos }.orEmpty().map { it.toSAnime() }
+        }
+        val watching = async {
+            catchingFailures { fetchWatching().animes }.orEmpty()
+        }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        val data = document.selectFirst("script#__NEXT_DATA__")?.data() ?: return emptyList()
-        val video = json.decodeFromString<RouVideoDto.VideoDetails>(data).props.pageProps.video
-
-        return listOf(video.toEpisode())
+        listOf(
+            Related(intl["related_videos"], related.await()),
+            Related(intl["other_watching"], watching.await()),
+        ).filter { it.animes.isNotEmpty() }
     }
+
+    // ============================== Episodes ==============================
 
     override fun getEpisodeUrl(episode: SEpisode) = "$videoUrl/$VIDEO_SLUG/${episode.url}"
 
     // ============================ Video Links =============================
 
-    override fun videoListRequest(episode: SEpisode) = GET("$apiUrl/$VIDEO_SLUG/${episode.url}", apiHeaders)
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        // The site moved the player data into the page; keep the old API as a fallback
+        val playlistUrl = catchingFailures { fetchVideoPage(episode.url) }?.ev?.decode()?.videoUrl
+            ?: client.get("$apiUrl/$VIDEO_SLUG/${episode.url}", apiHeaders)
+                .parseAs<RouVideoDto.VideoData>()
+                .video.videoUrl
 
-    override fun videoListParse(response: Response): List<Video> {
-        val jsonStr = response.body.string()
-        val data = json.decodeFromString<RouVideoDto.VideoData>(jsonStr).video
-
-        return playlistUtils.extractFromHls(
-            playlistUrl = data.videoUrl,
-            referer = "$videoUrl/",
-        )
+        return withContext(Dispatchers.IO) {
+            playlistUtils.extractFromHls(
+                playlistUrl = playlistUrl,
+                referer = "$videoUrl/",
+            )
+        }.toHosterList()
     }
-
-    // Sorts by quality
-    override fun List<Video>.sortVideos(): List<Video> = sortedByDescending { it.videoTitle }
 
     // ============================= Utilities ==============================
 
+    // runCatching would also swallow the coroutine's cancellation
+    private inline fun <T> catchingFailures(block: () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        e.printStackTrace()
+        null
+    }
+
     private val resolutionRegex = Regex("""Resolution: (\d+)p""")
+
     companion object {
         internal fun resolutionDesc(resolution: String) = "Resolution: ${resolution}p"
 
