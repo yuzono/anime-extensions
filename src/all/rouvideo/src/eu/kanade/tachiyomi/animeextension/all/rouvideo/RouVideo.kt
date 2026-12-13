@@ -83,9 +83,11 @@ abstract class RouVideo : AniSource() {
     // Redirects to the video's playlist on one of the CDN hosts
     private fun playlistApiUrl(id: String) = "$apiUrl/hls/$id"
 
-    private fun isPlaylistApiUrl(url: HttpUrl): Boolean = url.host in MIRROR_HOSTS &&
-        url.querySize == 0 &&
-        url.pathSegments.let { it.size == 3 && it[0] == "api" && it[1] == "hls" }
+    private fun isPlaylistApiUrl(url: HttpUrl): Boolean = url.querySize == 0 &&
+        url.pathSegments.let { it.size == 3 && it[0] == "api" && it[1] == "hls" } &&
+        isSiteHost(url.host)
+
+    private fun isSiteHost(host: String) = host in MIRROR_HOSTS || host == baseUrl.toHttpUrl().host
 
     // ============================== Popular ===============================
 
@@ -127,7 +129,7 @@ abstract class RouVideo : AniSource() {
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (query.startsWith("https://") || query.startsWith("http://")) {
             val url = query.toHttpUrl()
-            if (url.host !in MIRROR_HOSTS) {
+            if (!isSiteHost(url.host)) {
                 throw Exception("Unsupported url")
             }
             val type = url.pathSegments.getOrNull(0)
