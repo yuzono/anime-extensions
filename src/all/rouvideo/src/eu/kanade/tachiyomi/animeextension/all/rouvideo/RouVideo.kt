@@ -227,6 +227,12 @@ abstract class RouVideo : AniSource() {
                 }
             }
 
+            // Only the hot search filter is active => search for it
+            hotSearchFilter?.isEmpty() == false -> {
+                addPathSegment("search")
+                addQueryParameter("q", hotSearchFilter.toUriPart())
+            }
+
             else -> {
                 // Default to browsing all videos
                 addPathSegment(VIDEO_SLUG)
