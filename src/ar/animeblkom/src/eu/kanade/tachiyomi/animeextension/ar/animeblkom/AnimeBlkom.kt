@@ -103,7 +103,7 @@ abstract class AnimeBlkom :
         status = document.selectFirst("div.info-table div:contains(حالة الأنمي) span.info")?.text()?.let {
             when {
                 it.contains("مستمر") -> SAnime.ONGOING
-                it.contains("مكتمل") -> SAnime.COMPLETED
+                it.contains("مكتمل") || it.contains("منتهي") -> SAnime.COMPLETED
                 else -> null
             }
         } ?: SAnime.UNKNOWN
