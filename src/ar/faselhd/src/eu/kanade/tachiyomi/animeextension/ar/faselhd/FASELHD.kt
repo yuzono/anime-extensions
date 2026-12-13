@@ -140,35 +140,35 @@ abstract class FASELHD :
 
     // ============================== Episodes ==============================
     private suspend fun episodeListParse(document: Document): List<SEpisode> {
-        val episodes = mutableListOf<SEpisode>()
-        var seasonNumber = 1
-        var current = document
-        while (true) {
-            val elements = current.select(EPISODE_SELECTOR)
+        val seasons = document.select("$SEASON_LIST_SELECTOR div.col-xl-2")
+        if (seasons.isEmpty()) {
+            val elements = document.select(EPISODE_SELECTOR)
             // A movie has neither episodes nor seasons, only its short link
-            if (elements.isEmpty() && current === document && current.selectFirst(SEASON_LIST_SELECTOR) == null) {
-                current.select("div.shortLink").mapTo(episodes) { element ->
+            if (elements.isEmpty()) {
+                return document.select("div.shortLink").map { element ->
                     SEpisode.create().apply {
                         setUrlWithoutDomain(element.select("span#liskSh").text())
                         name = "مشاهدة"
                     }
                 }
-                break
             }
-            // A season with no episodes yet adds nothing, and the later seasons still load
-            elements.mapTo(episodes, ::episodeFromElement)
-            val season = current.selectFirst(seasonSelector(seasonNumber)) ?: break
-            seasonNumber++
-            // window.location.href = '<season url>', absolute or relative ('/?p=<id>' on older pages)
-            val seasonUrl = quotedRegex.find(season.select("div.seasonDiv").attr("onclick"))?.groupValues?.get(1)
-                ?.let { "$baseUrl/".toHttpUrl().resolve(it) } ?: break
-            current = client.get(seasonUrl, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+            return elements.map(::episodeFromElement).reversed()
         }
-        // The page we start on is one of the seasons, so its episodes come twice: keep the copy at its season's place
+        val episodes = mutableListOf<SEpisode>()
+        for (season in seasons) {
+            val seasonDocument = if (season.selectFirst("div.seasonDiv.active") != null) {
+                document
+            } else {
+                // window.location.href = '<season url>', absolute or relative ('/?p=<id>' on older pages)
+                val seasonUrl = quotedRegex.find(season.select("div.seasonDiv").attr("onclick"))?.groupValues?.get(1)
+                    ?.let { "$baseUrl/".toHttpUrl().resolve(it) } ?: continue
+                client.get(seasonUrl, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+            }
+            // A season with no episodes yet adds nothing
+            seasonDocument.select(EPISODE_SELECTOR).mapTo(episodes, ::episodeFromElement)
+        }
         return episodes.reversed().distinctBy { it.url }
     }
-
-    private fun seasonSelector(seasonNumber: Int) = "$SEASON_LIST_SELECTOR div.col-xl-2:nth-child($seasonNumber)"
 
     private fun episodeFromElement(element: Element): SEpisode {
         val episode = SEpisode.create()
