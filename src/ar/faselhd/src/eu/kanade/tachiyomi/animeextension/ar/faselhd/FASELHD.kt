@@ -159,9 +159,10 @@ abstract class FASELHD :
             elements.mapTo(episodes, ::episodeFromElement)
             val season = current.selectFirst(seasonSelector(seasonNumber)) ?: break
             seasonNumber++
-            val seasonId = season.select("div.seasonDiv").attr("onclick")
-                .substringAfterLast("=").substringBeforeLast("'")
-            current = client.get("$baseUrl/?p=$seasonId", headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+            // window.location.href = '<season url>', absolute or relative ('/?p=<id>' on older pages)
+            val seasonUrl = quotedRegex.find(season.select("div.seasonDiv").attr("onclick"))?.groupValues?.get(1)
+                ?.let { "$baseUrl/".toHttpUrl().resolve(it) } ?: break
+            current = client.get(seasonUrl, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
         }
         // The page we start on is one of the seasons, so its episodes come twice: keep the copy at its season's place
         return episodes.reversed().distinctBy { it.url }
@@ -285,6 +286,7 @@ abstract class FASELHD :
 
         private val EPISODE_NUMBER_REGEX = Regex("""\d+(?:\.\d+)?""")
         private val videoRegex = Regex("""(https?:)?//[^"]+\.m3u8""")
+        private val quotedRegex = Regex("""['"]([^'"]+)['"]""")
         private val onClickRegex = Regex("""['"](https?://[^'"]+)['"]""")
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
