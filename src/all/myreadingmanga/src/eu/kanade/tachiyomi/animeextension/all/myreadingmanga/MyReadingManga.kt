@@ -164,7 +164,7 @@ abstract class MyReadingManga :
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val document = client.get("$baseUrl/popular/popular-videos").useAsJsoup()
         cacheAssistant()
-        val animes = document.select(".wpp-list li:has(img[src*=vlcsnap])").map { element ->
+        val animes = document.select(".PopularVideos .wpp-list li").map { element ->
             buildAnime(element.select(".wpp-post-title").first()!!, element.select(".wpp-thumbnail").first())
         }
         return AnimesPage(animes, false)
