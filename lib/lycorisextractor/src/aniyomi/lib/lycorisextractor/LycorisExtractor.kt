@@ -83,7 +83,6 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
                 }
             }
         }
-
         if (episodeId != null) {
             val linkList = fetchAndDecodeVideo(client, headers, episodeId)
 
@@ -115,7 +114,6 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
                     return emptyList()
                 }
             }
-
         }
         return videos
     }
