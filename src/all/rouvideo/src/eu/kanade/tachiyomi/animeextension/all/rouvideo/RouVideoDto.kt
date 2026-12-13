@@ -119,10 +119,16 @@ internal object RouVideoDto {
     }
 
     private val DATE_FORMATTER by lazy {
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssX", Locale.ROOT).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
     }
 
-    private fun String.toDate(): Long = DATE_FORMATTER.tryParse(trim())
+    private val fractionOfSecond = Regex("""(?<=:\d\d)\.\d+""")
+
+    // Details of several videos can load at once, and SimpleDateFormat isn't thread-safe
+    private fun String.toDate(): Long {
+        val date = trim().replace(fractionOfSecond, "")
+        return synchronized(DATE_FORMATTER) { DATE_FORMATTER.tryParse(date) }
+    }
 }
