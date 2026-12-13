@@ -150,7 +150,8 @@ abstract class RouVideo : AniSource() {
         if (query.startsWith(PREFIX_TAG)) {
             val tagValue = query.removePrefix(PREFIX_TAG)
             val url = videoUrl.toHttpUrl().newBuilder().apply {
-                addPathSegments("$CATEGORY_SLUG/$tagValue")
+                addPathSegment(CATEGORY_SLUG)
+                addPathSegment(tagValue)
                 addQueryParameter("page", page.toString())
             }.build()
             return fetchVideoList(url)
@@ -213,7 +214,8 @@ abstract class RouVideo : AniSource() {
         when {
             // Specific category (e.g., "asian") is provided
             categoryUri != null && categoryUri != ALL_VIDEOS -> {
-                addPathSegments("$CATEGORY_SLUG/$categoryUri")
+                addPathSegment(CATEGORY_SLUG)
+                addPathSegment(categoryUri)
             }
 
             // Tag filter is active
@@ -225,7 +227,8 @@ abstract class RouVideo : AniSource() {
                     addQueryParameter(CATEGORY_SLUG, tagFilter.toUriPart())
                 } else {
                     // Only tag filter is active => browse by tag
-                    addPathSegments("$CATEGORY_SLUG/${tagFilter.toUriPart()}")
+                    addPathSegment(CATEGORY_SLUG)
+                    addPathSegment(tagFilter.toUriPart())
                 }
             }
 
