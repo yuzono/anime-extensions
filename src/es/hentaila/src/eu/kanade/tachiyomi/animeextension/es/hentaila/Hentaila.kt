@@ -45,13 +45,7 @@ abstract class Hentaila :
 
     override val supportsLatest = true
 
-    private val preferences by getPreferencesLazy {
-        val server = getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)
-
-        if (server !in SERVER_LIST) {
-            edit().putString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT).apply()
-        }
-    }
+    private val preferences by getPreferencesLazy()
 
     companion object {
         private const val CDN_BASE_URL = "https://cdn.hentaila.com"
@@ -266,7 +260,9 @@ abstract class Hentaila :
         val entries = serverList.distinctBy { it.name to it.url }
         if (entries.isEmpty()) return emptyList()
 
-        val defaultServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT).orEmpty()
+        val defaultServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)
+            ?.takeIf { it in SERVER_LIST }
+            ?: PREF_SERVER_DEFAULT
         val activeEntry = entries.firstOrNull { it.name.equals(defaultServer, ignoreCase = true) }
             ?: entries.firstOrNull { it.name.equals(PREF_SERVER_DEFAULT, ignoreCase = true) }
             ?: entries.first()
@@ -316,7 +312,10 @@ abstract class Hentaila :
         videoTitle = "VIP",
         headers = headers,
         preferred = preferred,
-        ffmpegStreamArgs = listOf("allowed_extensions" to "ALL"),
+        ffmpegStreamArgs = listOf(
+            "protocol_whitelist" to "http,https,tcp,tls,crypto",
+            "allowed_extensions" to "html,m3u8,mp4,m4s,ts",
+        ),
         initialized = true,
     )
 
@@ -336,7 +335,9 @@ abstract class Hentaila :
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
-        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT).orEmpty()
+        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)
+            ?.takeIf { it in QUALITY_LIST }
+            ?: PREF_QUALITY_DEFAULT
 
         return sortedWith(
             compareByDescending<Video> { it.videoTitle.contains(quality) }
