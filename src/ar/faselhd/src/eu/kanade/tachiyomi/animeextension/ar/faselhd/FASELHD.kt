@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.lib.synchrony.Deobfuscator
@@ -23,12 +24,15 @@ import keiyoushi.utils.delegate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferences
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class FASELHD :
@@ -167,12 +171,25 @@ abstract class FASELHD :
                 // window.location.href = '<season url>', absolute or relative ('/?p=<id>' on older pages)
                 val seasonUrl = quotedRegex.find(season.select("div.seasonDiv").attr("onclick"))?.groupValues?.get(1)
                     ?.let { "$baseUrl/".toHttpUrl().resolve(it) } ?: continue
-                client.get(seasonUrl, docHeaders, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+                getSeasonDocument(seasonUrl)
             }
             // A season with no episodes yet adds nothing
             seasonDocument.select(EPISODE_SELECTOR).mapTo(episodes, ::episodeFromElement)
         }
         return episodes.reversed().distinctBy { it.url }
+    }
+
+    // The site answers a burst of requests with 429 for a while, so wait and retry rather than fail the whole episode list
+    private suspend fun getSeasonDocument(url: HttpUrl): Document {
+        repeat(SEASON_RETRIES) { attempt ->
+            try {
+                return client.get(url, docHeaders, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+            } catch (e: HttpException) {
+                if (e.code != 429) throw e
+                delay(3.seconds * (attempt + 1))
+            }
+        }
+        return client.get(url, docHeaders, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
     }
 
     private fun episodeFromElement(element: Element): SEpisode {
@@ -288,6 +305,7 @@ abstract class FASELHD :
         private const val SEASON_LIST_SELECTOR = "div#seasonList"
         private const val EPISODE_SELECTOR = "div.epAll a"
         private const val SERVER_SELECTOR = "li:contains(سيرفر)"
+        private const val SEASON_RETRIES = 2
 
         private val EPISODE_NUMBER_REGEX = Regex("""\d+(?:\.\d+)?""")
         private val videoRegex = Regex("""(https?:)?//[^"]+\.m3u8""")
