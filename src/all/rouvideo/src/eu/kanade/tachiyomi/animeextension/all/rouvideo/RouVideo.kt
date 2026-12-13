@@ -30,6 +30,7 @@ import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.SerializationException
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -364,8 +365,15 @@ abstract class RouVideo : AniSource() {
 
     private fun Document.videoObject(): RouVideoDto.VideoObject? = select("script[type=application/ld+json]")
         .firstNotNullOfOrNull { script ->
+            // Other structured data may mention a VideoObject without being one
             script.data().takeIf { "VideoObject" in it }
-                ?.parseAs<RouVideoDto.VideoObject>()
+                ?.let { data ->
+                    try {
+                        data.parseAs<RouVideoDto.VideoObject>()
+                    } catch (_: SerializationException) {
+                        null
+                    }
+                }
                 ?.takeIf { it.type == "VideoObject" }
         }
 
