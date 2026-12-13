@@ -31,7 +31,6 @@ import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
 import okhttp3.FormBody
 import okhttp3.Headers
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -257,21 +256,18 @@ abstract class MyReadingManga :
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
 
-        val needCover = fetchDetails &&
-            anime.thumbnail_url?.let { url ->
-                client.get(url, ensureSuccess = false).use { !it.isSuccessful }
-            } ?: true
-
         val document = client.get(baseUrl + anime.url).useAsJsoup()
         return SAnimeUpdate(
-            anime = if (fetchDetails) animeDetailsParse(document, anime, needCover) else anime,
+            anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
             episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
         )
     }
 
-    private suspend fun animeDetailsParse(document: Document, anime: SAnime, needCover: Boolean): SAnime = SAnime.create().apply {
+    private fun animeDetailsParse(document: Document, anime: SAnime): SAnime = SAnime.create().apply {
         url = anime.url
-        thumbnail_url = anime.thumbnail_url
+        thumbnail_url = document.selectFirst("meta[property=og:image]")?.absUrl("content")
+            ?.takeIf { it.isNotEmpty() }
+            ?: anime.thumbnail_url
         title = cleanTitle(document.select("h1").text())
         author = document.select(".entry-terms a[href*=artist]").firstOrNull()?.text()
         artist = author
@@ -290,17 +286,6 @@ abstract class MyReadingManga :
             "Discontinued" -> SAnime.CANCELLED
             "Hiatus" -> SAnime.ON_HIATUS
             else -> SAnime.UNKNOWN
-        }
-
-        if (needCover) {
-            val searchUrl = "$baseUrl/search/".toHttpUrl().newBuilder()
-                .addQueryParameter("search", document.location())
-                .build()
-            client.get(searchUrl)
-                .useAsJsoup()
-                .selectFirst("div.wdm_results div.p_content img")
-                ?.getImage()?.getThumbnail()
-                ?.let { thumbnail_url = it }
         }
     }
 
