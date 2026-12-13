@@ -107,7 +107,7 @@ abstract class AnimeBlkom :
                 else -> null
             }
         } ?: SAnime.UNKNOWN
-        artist = document.selectFirst("div:contains(المخرج) > span.info")?.text()
+        artist = document.selectFirst("div:contains(المخرج) > span.info")?.text()?.takeIf { it != "-" }
     }
 
     // ============================== Episodes ==============================
