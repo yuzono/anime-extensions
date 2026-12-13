@@ -84,7 +84,13 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
             }
         }
         if (episodeId != null) {
-            val linkList = fetchAndDecodeVideo(client, headers, episodeId)
+            val linkList = try {
+                fetchAndDecodeVideo(client, headers, episodeId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                VideoLinksApi()
+            }
 
             linkList.FHD?.let { raw ->
                 extractUrls(raw).forEach { link ->
@@ -107,12 +113,12 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
                     }
                 }
             }
-            if (videos.isEmpty() && !rumbleUrl.isNullOrBlank()) {
-                try {
-                    videos.addAll(rumbleExtractor.videosFromUrl(rumbleUrl, prefix))
-                } catch (e: Exception) {
-                    return emptyList()
-                }
+        }
+        if (videos.isEmpty() && !rumbleUrl.isNullOrBlank()) {
+            try {
+                videos.addAll(rumbleExtractor.videosFromUrl(rumbleUrl, prefix))
+            } catch (e: Exception) {
+                return emptyList()
             }
         }
         return videos
