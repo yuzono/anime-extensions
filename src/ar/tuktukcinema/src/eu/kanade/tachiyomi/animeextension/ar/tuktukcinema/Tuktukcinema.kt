@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.util.Locale
@@ -152,32 +153,36 @@ abstract class Tuktukcinema :
 
     // ============================== Episodes ==============================
     private suspend fun parseEpisodeList(document: Document): List<SEpisode> {
-        val seasonsDOM = document.select("section.allseasonss div.Block--Item")
+        val seasonsDOM = document.select("section.allseasonss div.Block--Item, section.SeriesSeasons div.Block--Item")
         if (seasonsDOM.isEmpty()) {
+            val episodes = parseSeasonEpisodes(document, document.selectFirst("h1.post-title")?.text().orEmpty())
+            if (episodes.isNotEmpty()) return episodes
             return SEpisode.create().apply {
                 setUrlWithoutDomain(document.location())
                 name = "مشاهدة"
             }.let(::listOf)
         }
 
-        val selectedSeason = document.selectFirst("div#mpbreadcrumbs a span:contains(الموسم)")?.text().orEmpty()
+        val documentUrl = document.location().toHttpUrlOrNull()
         return seasonsDOM.reversed().parallelCatchingFlatMap { season ->
             val seasonText = season.select("h3").text()
-            val seasonUrl = season.selectFirst("a")?.attr("abs:href") ?: return@parallelCatchingFlatMap emptyList()
-            val seasonDoc = if (selectedSeason == seasonText) {
-                document
+            val seasonUrl = season.selectFirst("a")?.absUrl("href")?.toHttpUrlOrNull() ?: return@parallelCatchingFlatMap emptyList()
+            val seasonDoc = if (seasonUrl == documentUrl) document else client.get(seasonUrl).useAsJsoup()
+            parseSeasonEpisodes(seasonDoc, seasonText)
+        }
+    }
+
+    // Newest first, as the site lists them
+    private fun parseSeasonEpisodes(document: Document, seasonText: String): List<SEpisode> = document.select("section.SeriesEpisodes a.SeriesEpisodeCard").map { episode ->
+        val episodeNum = episode.selectFirst("div.SeriesEpisodeNumber strong")?.text()?.toFloatOrNull()
+        SEpisode.create().apply {
+            setUrlWithoutDomain(episode.absUrl("href"))
+            name = if (episodeNum != null) {
+                "$seasonText : الحلقة ${episodeNum.toString().removeSuffix(".0")}"
             } else {
-                client.get(seasonUrl).useAsJsoup()
+                "$seasonText : ${episode.select("h3").text()}"
             }
-            seasonDoc.select("section.allepcont a").mapIndexed { index, episode ->
-                val episodeNum = episode.select("div.epnum").text().filter { it.isDigit() }
-                    .ifEmpty { (index + 1).toString() }
-                SEpisode.create().apply {
-                    setUrlWithoutDomain(episode.attr("abs:href"))
-                    name = "$seasonText : الحلقة $episodeNum"
-                    episode_number = episodeNum.toFloat()
-                }
-            }
+            episodeNum?.let { episode_number = it }
         }
     }
 
