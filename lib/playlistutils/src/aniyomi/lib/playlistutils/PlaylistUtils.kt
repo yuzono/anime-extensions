@@ -99,8 +99,14 @@ class PlaylistUtils(
     ): List<Video> {
         val masterHeaders = masterHeadersGen(headers, referer)
 
-        val masterPlaylist = client.newCall(GET(playlistUrl, masterHeaders))
-            .execute().bodyString()
+        val response = client.newCall(GET(playlistUrl, masterHeaders)).execute()
+
+        if (!response.isSuccessful) {
+            response.close()
+            return emptyList()
+        }
+
+        val masterPlaylist = response.use { it.bodyString() }
 
         val variants = parseHlsMasterPlaylist(playlistUrl, masterPlaylist)
             ?: return listOf(
