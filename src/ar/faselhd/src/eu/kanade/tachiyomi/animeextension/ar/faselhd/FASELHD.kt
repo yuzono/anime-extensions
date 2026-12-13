@@ -44,11 +44,16 @@ abstract class FASELHD :
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
+    // Covers and other app-made requests
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("Referer", baseUrl)
+        .add("Referer", "$baseUrl/")
+
+    // headers is built once, so set the Referer again for a custom URL changed since
+    private val docHeaders: Headers
+        get() = headers.newBuilder().set("Referer", "$baseUrl/").build()
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/anime/page/$page", headers).use { it.asJsoup().toAnimesPage() }
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/anime/page/$page", docHeaders).use { it.asJsoup().toAnimesPage() }
 
     private fun Document.toAnimesPage(): AnimesPage {
         val animes = select(ANIME_SELECTOR).mapNotNull(::animeFromElement)
@@ -67,7 +72,7 @@ abstract class FASELHD :
     }
 
     // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get("$baseUrl/most_recent/page/$page", headers).use { it.asJsoup().toAnimesPage() }
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get("$baseUrl/most_recent/page/$page", docHeaders).use { it.asJsoup().toAnimesPage() }
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -93,7 +98,7 @@ abstract class FASELHD :
                 addPathSegment("$page")
             }
         }.build()
-        return client.get(url, headers).use { it.asJsoup().toAnimesPage() }
+        return client.get(url, docHeaders).use { it.asJsoup().toAnimesPage() }
     }
 
     // =========================== Anime Details ============================
@@ -104,7 +109,7 @@ abstract class FASELHD :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        val document = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        val document = client.get(baseUrl + anime.url, docHeaders, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
         return SAnimeUpdate(
             anime = if (fetchDetails) {
                 animeDetailsParse(document).apply {
@@ -162,7 +167,7 @@ abstract class FASELHD :
                 // window.location.href = '<season url>', absolute or relative ('/?p=<id>' on older pages)
                 val seasonUrl = quotedRegex.find(season.select("div.seasonDiv").attr("onclick"))?.groupValues?.get(1)
                     ?.let { "$baseUrl/".toHttpUrl().resolve(it) } ?: continue
-                client.get(seasonUrl, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+                client.get(seasonUrl, docHeaders, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
             }
             // A season with no episodes yet adds nothing
             seasonDocument.select(EPISODE_SELECTOR).mapTo(episodes, ::episodeFromElement)
@@ -180,7 +185,7 @@ abstract class FASELHD :
 
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.get(baseUrl + episode.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        val document = client.get(baseUrl + episode.url, docHeaders, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
         return document.select(SERVER_SELECTOR).mapNotNull { element ->
             val url = onClickRegex.find(element.attr("onclick"))?.groupValues?.get(1) ?: return@mapNotNull null
             Hoster(hosterUrl = url, hosterName = element.text())
@@ -188,7 +193,7 @@ abstract class FASELHD :
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val doc = client.get(hoster.hosterUrl, headers).use { it.asJsoup() }
+        val doc = client.get(hoster.hosterUrl, docHeaders).use { it.asJsoup() }
         return withContext(Dispatchers.IO) {
             val script = doc.selectFirst("script:containsData(video), script:containsData(mainPlayer)")?.data()
                 ?.let(Deobfuscator::deobfuscateScript) ?: ""
