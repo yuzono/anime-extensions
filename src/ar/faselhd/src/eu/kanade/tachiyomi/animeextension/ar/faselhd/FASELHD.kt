@@ -279,7 +279,7 @@ abstract class FASELHD :
 
     companion object {
         private const val ANIME_SELECTOR = "div#postList div.col-xl-2 a"
-        private const val NEXT_PAGE_SELECTOR = "ul.pagination li a.page-link:contains(›)"
+        private const val NEXT_PAGE_SELECTOR = "ul.pagination li.active + li a.page-link"
         private const val SEASON_LIST_SELECTOR = "div#seasonList"
         private const val EPISODE_SELECTOR = "div.epAll a"
         private const val SERVER_SELECTOR = "li:contains(سيرفر)"
