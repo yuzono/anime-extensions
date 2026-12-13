@@ -186,8 +186,8 @@ abstract class RouVideo : AniSource() {
                 addPathSegment("search")
                 addQueryParameter("q", query)
 
-                // Add category to search query if it's a specific one (not null or empty string)
-                if (!categoryUriPart.isNullOrEmpty()) {
+                // Add category to search query if it's a site category, not "All videos" or "Watching"
+                if (!categoryUriPart.isNullOrEmpty() && categoryUriPart != ALL_VIDEOS && categoryUriPart != WATCHING) {
                     addQueryParameter(CATEGORY_SLUG, categoryUriPart)
                 }
                 addQueryParameter("page", page.toString())
