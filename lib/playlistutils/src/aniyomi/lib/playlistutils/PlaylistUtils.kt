@@ -105,8 +105,7 @@ class PlaylistUtils(
             response.close()
             return emptyList()
         }
-
-        val masterPlaylist = response.use { it.bodyString() }
+        val masterPlaylist = response.body.string()
 
         val variants = parseHlsMasterPlaylist(playlistUrl, masterPlaylist)
             ?: return listOf(
