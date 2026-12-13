@@ -16,6 +16,7 @@ import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import kotlin.coroutines.cancellation.CancellationException
 
 class LycorisExtractor(private val client: OkHttpClient, private val headers: Headers) {
 
@@ -25,6 +26,8 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
         private const val DECRYPTURL = "https://www.lycoris.cafe/api/watch/decryptVideoLink"
 
         private const val DECRYPT_API_KEY = "303a897d-sd12-41a8-84d1-5e4f5e208878"
+
+        private val URL_SEPARATOR_REGEX = Regex("""\s+or\s+""")
     }
 
     private val rumbleExtractor by lazy { RumbleExtractor(client, headers) }
@@ -37,7 +40,7 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
             GET(url, headers = headers),
         ).awaitSuccess().useAsJsoup()
 
-        val episodeNumFromUrl = url.toHttpUrl().queryParameter("episode")?.toIntOrNull()
+        val episodeNumFromUrl = url.toHttpUrl().queryParameter("episode")?.toDoubleOrNull()
 
         val scripts = document.select("script[type='application/json']")
 
@@ -68,45 +71,51 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
 
             if (episodeId != null) break
 
-            val episode = data.anime?.episodes?.find { it.number == episodeNumFromUrl }
-            if (episode != null) {
-                episodeId = episode.id?.toString()
-                rumbleUrl = episode.rumbleLink
-                break
-            }
-        }
+            if (episodeNumFromUrl != null) {
+                val episode = data.anime?.episodes?.find {
+                    it.number != null && it.number == episodeNumFromUrl
+                }
 
-        if (episodeId == null) return emptyList()
-
-        val linkList = fetchAndDecodeVideo(client, headers, episodeId)
-
-        linkList.FHD?.let { raw ->
-            extractUrls(raw).forEach { link ->
-                if (checkLinks(client, link)) {
-                    videos.add(Video(videoTitle = "${prefix}lycoris.cafe - 1080p", videoUrl = link))
+                if (episode != null) {
+                    episodeId = episode.id?.toString()
+                    rumbleUrl = episode.rumbleLink
+                    break
                 }
             }
         }
-        linkList.HD?.let { raw ->
-            extractUrls(raw).forEach { link ->
-                if (checkLinks(client, link)) {
-                    videos.add(Video(videoTitle = "${prefix}lycoris.cafe - 720p", videoUrl = link))
+
+        if (episodeId != null) {
+            val linkList = fetchAndDecodeVideo(client, headers, episodeId)
+
+            linkList.FHD?.let { raw ->
+                extractUrls(raw).forEach { link ->
+                    if (checkLinks(client, link)) {
+                        videos.add(Video(videoTitle = "${prefix}lycoris.cafe - 1080p", videoUrl = link))
+                    }
                 }
             }
-        }
-        linkList.SD?.let { raw ->
-            extractUrls(raw).forEach { link ->
-                if (checkLinks(client, link)) {
-                    videos.add(Video(videoTitle = "${prefix}lycoris.cafe - 480p", videoUrl = link))
+            linkList.HD?.let { raw ->
+                extractUrls(raw).forEach { link ->
+                    if (checkLinks(client, link)) {
+                        videos.add(Video(videoTitle = "${prefix}lycoris.cafe - 720p", videoUrl = link))
+                    }
                 }
             }
-        }
-        if (videos.isEmpty() && !rumbleUrl.isNullOrBlank()) {
-            try {
-                videos.addAll(rumbleExtractor.videosFromUrl(rumbleUrl, prefix))
-            } catch (e: Exception) {
-                return emptyList()
+            linkList.SD?.let { raw ->
+                extractUrls(raw).forEach { link ->
+                    if (checkLinks(client, link)) {
+                        videos.add(Video(videoTitle = "${prefix}lycoris.cafe - 480p", videoUrl = link))
+                    }
+                }
             }
+            if (videos.isEmpty() && !rumbleUrl.isNullOrBlank()) {
+                try {
+                    videos.addAll(rumbleExtractor.videosFromUrl(rumbleUrl, prefix))
+                } catch (e: Exception) {
+                    return emptyList()
+                }
+            }
+
         }
         return videos
     }
@@ -136,7 +145,7 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
             .parseAs<VideoLinksApi>()
     }
 
-    private fun extractUrls(raw: String): List<String> = raw.split(Regex("""\s+or\s+"""))
+    private fun extractUrls(raw: String): List<String> = raw.split(URL_SEPARATOR_REGEX)
         .map { it.trim() }
         .filter { it.isNotBlank() && it.contains("https://") }
 
@@ -147,36 +156,38 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
             client.newCall(GET(link)).await().use { response ->
                 response.code == 200
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             false
         }
     }
 
     @Serializable
-    data class EncodedPayload(
+    class EncodedPayload(
         val encoded: String,
     )
 
     @Serializable
-    data class ScriptBody(
+    class ScriptBody(
         val body: String,
     )
 
     @Serializable
-    data class ScriptEpisode(
+    class ScriptEpisode(
         val episodeInfo: EpisodeInfo? = null,
         val anime: AnimeData? = null,
     )
 
     @Serializable
-    data class AnimeData(
+    class AnimeData(
         val episodes: List<EpisodeInfo>? = emptyList(),
     )
 
     @Serializable
-    data class EpisodeInfo(
+    class EpisodeInfo(
         val id: Int? = null,
-        val number: Int? = null,
+        val number: Double? = null,
         val rumbleLink: String? = null,
         val FHD: String? = null,
         val HD: String? = null,
@@ -184,7 +195,7 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
     )
 
     @Serializable
-    data class VideoLinksApi(
+    class VideoLinksApi(
         val FHD: String? = null,
         val HD: String? = null,
         val SD: String? = null,
