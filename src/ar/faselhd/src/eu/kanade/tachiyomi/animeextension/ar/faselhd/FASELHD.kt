@@ -210,7 +210,7 @@ abstract class FASELHD :
     // ============================ Filters =============================
 
     override fun getFilterList() = AnimeFilterList(
-        AnimeFilter.Header("هذا القسم يعمل لو كان البحث فارع"),
+        AnimeFilter.Header("هذا القسم يعمل لو كان البحث فارغ"),
         SectionFilter(),
         AnimeFilter.Separator(),
         AnimeFilter.Header("الفلتره تعمل فقط لو كان اقسام الموقع على 'اختر'"),
