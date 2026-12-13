@@ -374,7 +374,6 @@ abstract class MyReadingManga :
      * tag/genre/pairing/etc xml sitemaps. Filters could be populated from those instead of HTML pages
      */
     private var filtersCached = false
-    private var mainPage = ""
     private var searchPage = ""
 
     // Grabs page containing filters and puts it into cache
@@ -385,25 +384,9 @@ abstract class MyReadingManga :
 
     private suspend fun cacheAssistant() {
         if (!filtersCached) {
-            mainPage = filterAssist(baseUrl)
             searchPage = filterAssist("$baseUrl/?s=")
             filtersCached = true
         }
-    }
-
-    // Parses main page for filters
-    private fun getFiltersFromMainPage(@Suppress("SameParameterValue") filterTitle: String): List<MrmFilter> {
-        val document = if (mainPage == "") {
-            filtersCached = false
-            null
-        } else {
-            filtersCached = true
-            Jsoup.parse(mainPage)
-        }
-        val parent = document?.select(".widget-title")?.firstOrNull { it.text() == filterTitle }?.parent()
-        return parent?.select(".tag-cloud-link")
-            ?.map { MrmFilter(it.text(), it.attr("href").split("/").reversed()[1]) }
-            ?: listOf(MrmFilter("Press 'Reset' to load filters", ""))
     }
 
     // Parses search page for filters
@@ -430,7 +413,7 @@ abstract class MyReadingManga :
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         EnforceLanguageFilter(langSlug),
         SearchSortTypeList(getFiltersFromSearchPage("Sort by", true)),
-        GenreFilter(getFiltersFromMainPage("Genres")),
+        GenreFilter(getFiltersFromSearchPage("Genre")),
         CatFilter(getFiltersFromSearchPage("Category")),
         TagFilter(getFiltersFromSearchPage("Tag")),
         ArtistFilter(getFiltersFromSearchPage("Circle/ artist")),
