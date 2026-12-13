@@ -96,7 +96,7 @@ abstract class AnimeBlkom :
 
     private fun animeDetailsParse(document: Document) = SAnime.create().apply {
         thumbnail_url = document.selectFirst("div.poster img")!!.attr("abs:data-original")
-        title = document.selectFirst("div.name span h1")!!.text()
+        title = document.selectFirst("div.name span h1")!!.ownText()
         genre = document.select("p.genres a").joinToString { it.text() }
         description = document.selectFirst("div.story p, div.story")?.text()
         author = document.selectFirst("div:contains(الاستديو) span > a")?.text()
