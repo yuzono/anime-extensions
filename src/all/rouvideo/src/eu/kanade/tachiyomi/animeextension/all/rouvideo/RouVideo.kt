@@ -93,7 +93,7 @@ abstract class RouVideo : AniSource() {
 
     private suspend fun browseVideos(page: Int, order: String): AnimesPage {
         fetchTagsListOnce()
-        if (page == 1) updateHotSearch()
+        fetchHotSearchOnce()
 
         val url = videoUrl.toHttpUrl().newBuilder().apply {
             addPathSegment(VIDEO_SLUG)
@@ -156,7 +156,7 @@ abstract class RouVideo : AniSource() {
 
         // For other search/browse types, ensure tags and hot searches are fetched
         fetchTagsListOnce()
-        if (page == 1) updateHotSearch()
+        fetchHotSearchOnce()
 
         val categoryFilter = filters.firstInstanceOrNull<RouVideoFilter.CategoryFilter>()
         val sortFilter = filters.firstInstanceOrNull<RouVideoFilter.SortFilter>()
@@ -330,13 +330,13 @@ abstract class RouVideo : AniSource() {
 
     private lateinit var hotSearch: Set<String>
 
-    private suspend fun updateHotSearch() {
-        catchingFailures {
-            val keywords = client.get("$videoUrl/search", docHeaders).useAsJsoup().let(::hotSearchParse)
-            hotSearch = if (!this::hotSearch.isInitialized) {
-                keywords
-            } else {
-                hotSearch.plus(keywords)
+    private suspend fun fetchHotSearchOnce() {
+        if (!this::hotSearch.isInitialized) {
+            catchingFailures {
+                val keywords = client.get("$videoUrl/search", docHeaders).useAsJsoup().let(::hotSearchParse)
+                if (keywords.isNotEmpty()) {
+                    hotSearch = keywords
+                }
             }
         }
     }
