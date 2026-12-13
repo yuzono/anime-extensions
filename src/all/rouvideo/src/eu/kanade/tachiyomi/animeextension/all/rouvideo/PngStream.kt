@@ -45,9 +45,9 @@ internal object PngStream {
         val response = chain.proceed(request)
         if (!response.isSuccessful) return response
 
-        val source = response.body.source()
-        if (!source.request(8) || !source.rangeEquals(0, SIGNATURE)) return response
         return try {
+            val source = response.body.source()
+            if (!source.request(8) || !source.rangeEquals(0, SIGNATURE)) return response
             unwrap(response, source)
         } catch (e: Exception) {
             response.close()
@@ -60,7 +60,8 @@ internal object PngStream {
         while (true) {
             val length = source.readInt().toLong() and 0xFFFFFFFFL
             val type = source.readInt()
-            if (type == DATA_CHUNK && length > 0) {
+            // A flag byte and at least one byte of data
+            if (type == DATA_CHUNK && length > 1) {
                 val compressed = source.readByte() == 1.toByte()
                 val data = FixedLengthSource(source, length - 1)
                 val body = if (compressed) InflaterSource(data, Inflater()).buffer() else data.buffer()
