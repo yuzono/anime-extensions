@@ -50,11 +50,8 @@ abstract class MyReadingManga :
     /*
      *  ========== Basic Info ==========
      */
-    private val siteLang: String
-        get() = siteLanguages.getValue(lang).siteLang
-
-    private val latestLang: String
-        get() = siteLanguages.getValue(lang).latestLang
+    private val langSlug: String
+        get() = siteLanguages.getValue(lang).latestLang.lowercase()
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("User-Agent", "Mozilla/5.0 (Linux; Android 13; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.7258.159 Mobile Safari/537.36")
@@ -175,7 +172,7 @@ abstract class MyReadingManga :
      */
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val uri = Uri.parse(baseUrl).buildUpon()
-            .appendQueryParameter("ep_filter_lang", latestLang.lowercase())
+            .appendQueryParameter("ep_filter_lang", langSlug)
             .appendQueryParameter("ep_filter_category", "video")
             .appendQueryParameter("s", "")
         if (page > 1) {
@@ -431,7 +428,7 @@ abstract class MyReadingManga :
 
     // Generates the filter lists for app
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        EnforceLanguageFilter(siteLang),
+        EnforceLanguageFilter(langSlug),
         SearchSortTypeList(getFiltersFromSearchPage("Sort by", true)),
         GenreFilter(getFiltersFromMainPage("Genres")),
         CatFilter(getFiltersFromSearchPage("Category")),
@@ -441,11 +438,11 @@ abstract class MyReadingManga :
         StatusFilter(getFiltersFromSearchPage("Status")),
     )
 
-    private class EnforceLanguageFilter(val siteLang: String) :
+    private class EnforceLanguageFilter(val langSlug: String) :
         AnimeFilter.CheckBox("Enforce language", true),
         UriFilter {
         override fun addToUri(uri: Uri.Builder) {
-            if (state) uri.appendQueryParameter("ep_filter_lang", siteLang)
+            if (state) uri.appendQueryParameter("ep_filter_lang", langSlug)
         }
     }
 
