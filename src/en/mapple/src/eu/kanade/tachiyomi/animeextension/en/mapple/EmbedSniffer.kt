@@ -102,10 +102,11 @@ class EmbedSniffer(private val siteReferer: String) {
             // the next server can start while the previous hidden WebView is still alive.
             withContext(NonCancellable + Dispatchers.Main.immediate) {
                 webViewRef.getAndSet(null)?.apply {
-                    mappleLog("embed: webview-cleanup begin url=${diagnosticUrl(url)}")
+                    val cleanupUrl = url
+                    mappleLog("embed: webview-cleanup begin url=${diagnosticUrl(cleanupUrl)}")
                     stopLoading()
                     destroy()
-                    mappleLog("embed: webview-cleanup complete url=${diagnosticUrl(url)}")
+                    mappleLog("embed: webview-cleanup complete url=${diagnosticUrl(cleanupUrl)}")
                 } ?: mappleLog("embed: webview-cleanup skipped reason=webview-not-created")
             }
         }
