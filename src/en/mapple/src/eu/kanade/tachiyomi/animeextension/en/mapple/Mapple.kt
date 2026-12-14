@@ -178,6 +178,13 @@ abstract class Mapple :
         val subtitles: List<Track>,
     )
 
+    private data class VideasyBackendProfile(
+        val apiBase: String,
+        val backend: String,
+        val sourcesPath: String,
+        val playerOrigin: String? = null,
+    )
+
     @Serializable
     private data class VideasySeedDto(val seed: String)
 
@@ -1029,44 +1036,52 @@ abstract class Mapple :
         embedUrl: String,
         episodeData: EpisodeData,
     ): List<Video> {
-        val origin = embedUrl.toHttpUrl().let { "${it.scheme}://${it.host}" }
-        val apiHeaders = headers.newBuilder()
-            .set("Referer", "$origin/")
-            .set("Origin", origin)
-            .set("Accept", "application/json, text/plain, */*")
-            .set("Accept-Language", "en-US,en;q=0.9")
-            .set("Sec-Fetch-Dest", "empty")
-            .set("Sec-Fetch-Mode", "cors")
-            .set("Sec-Fetch-Site", "cross-site")
-            .build()
-        val seedStarted = System.nanoTime()
-        mappleLog("videasy: seed-start mediaId=${episodeData.tmdbId} type=${episodeData.type} url=${diagnosticUrl("$VIDEASY_API_BASE/seed")}")
-        val seed = try {
-            protectedApiClient.get("$VIDEASY_API_BASE/seed?mediaId=${episodeData.tmdbId}", apiHeaders).use { response ->
-                mappleLog("videasy: seed-response status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
-                response.parseAs<VideasySeedDto>().seed.also {
-                    mappleLog("videasy: seed-success seedPresent=${it.isNotBlank()} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mappleLog("videasy: seed-failed type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
-            mappleLogError("videasy: seed-stack", e)
-            return emptyList()
-        }
-
+        val embedOrigin = embedUrl.toHttpUrl().let { "${it.scheme}://${it.host}" }
+        val profiles = VIDEASY_BACKEND_PROFILES
         val results = mutableListOf<Video>()
-        // These are the two Videasy backends explicitly marked as potentially 4K by the
-        // existing Yuzono Movy extractor. Keep the scope narrow for Mapple's 4K server.
-        for (backend in VIDEASY_4K_BACKENDS) {
+
+        for (profile in profiles) {
             currentCoroutineContext().ensureActive()
+            val apiOrigin = profile.playerOrigin ?: embedOrigin
+            val apiHeaders = headers.newBuilder()
+                .set("Referer", "$apiOrigin/")
+                .set("Origin", apiOrigin)
+                .set("Accept", "application/json, text/plain, */*")
+                .set("Accept-Language", "en-US,en;q=0.9")
+                .set("Sec-Fetch-Dest", "empty")
+                .set("Sec-Fetch-Mode", "cors")
+                .set("Sec-Fetch-Site", "cross-site")
+                .build()
+
+            val seedStarted = System.nanoTime()
+            mappleLog("videasy: seed-start backend=${profile.backend} api=${profile.apiBase} mediaId=${episodeData.tmdbId}")
+            val seed = try {
+                protectedApiClient.get(
+                    "${profile.apiBase}/seed?mediaId=${episodeData.tmdbId}",
+                    apiHeaders,
+                ).use { response ->
+                    mappleLog("videasy: seed-response backend=${profile.backend} status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
+                    if (!response.isSuccessful) {
+                        throw IOException("Videasy seed endpoint returned HTTP ${response.code}")
+                    }
+                    response.parseAs<VideasySeedDto>().seed.takeIf(String::isNotBlank)
+                        ?: throw IOException("Videasy seed endpoint returned an empty seed")
+                }.also {
+                    mappleLog("videasy: seed-success backend=${profile.backend} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mappleLog("videasy: seed-failed backend=${profile.backend} api=${profile.apiBase} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
+                continue
+            }
+
             val backendStarted = System.nanoTime()
-            mappleLog("videasy: backend-start backend=$backend mediaId=${episodeData.tmdbId}")
+            mappleLog("videasy: backend-start backend=${profile.backend} api=${profile.apiBase} mediaId=${episodeData.tmdbId}")
             try {
-                val url = VIDEASY_API_BASE.toHttpUrl().newBuilder().apply {
-                    addPathSegment(backend)
-                    addPathSegment("sources")
+                val url = profile.apiBase.toHttpUrl().newBuilder().apply {
+                    addPathSegment(profile.backend)
+                    addPathSegment(profile.sourcesPath)
                     addEncodedQueryParameter("title", doubleEncode(episodeData.title))
                     addQueryParameter("mediaType", episodeData.type)
                     addQueryParameter("year", episodeData.year)
@@ -1081,34 +1096,42 @@ abstract class Mapple :
                     addQueryParameter("enc", "2")
                     addQueryParameter("seed", seed)
                 }.build()
-                mappleLog("videasy: sources-request backend=$backend url=${diagnosticUrl(url.toString())}")
+                mappleLog("videasy: sources-request backend=${profile.backend} url=${diagnosticUrl(url.toString())}")
                 val encrypted = protectedApiClient.get(url, apiHeaders).use { response ->
-                    mappleLog("videasy: sources-response backend=$backend status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
+                    mappleLog("videasy: sources-response backend=${profile.backend} status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
+                    if (!response.isSuccessful) {
+                        throw IOException("Videasy sources endpoint returned HTTP ${response.code}")
+                    }
                     response.body?.string().orEmpty()
                 }
-                mappleLog("videasy: encrypted-payload backend=$backend chars=${encrypted.length}")
                 if (encrypted.isBlank()) {
-                    mappleLog("videasy: empty-encrypted-payload backend=$backend")
+                    mappleLog("videasy: empty-encrypted-payload backend=${profile.backend}")
                     continue
                 }
+
                 val decryptionBody = VideasyDecryptionRequest(
                     text = encrypted,
                     id = episodeData.tmdbId,
                     seed = seed,
                 ).toJsonRequestBody(customJson)
                 val decryptStarted = System.nanoTime()
-                mappleLog("videasy: decrypt-start backend=$backend endpoint=${diagnosticUrl(VIDEASY_DECRYPTION_URL)}")
                 val decrypted = protectedApiClient.post(VIDEASY_DECRYPTION_URL, headers, decryptionBody)
-                    .parseAs<VideasyDecryptionDto>().result
-                mappleLog("videasy: decrypt-success backend=$backend sources=${decrypted.sources?.size ?: 0} streams=${decrypted.streams?.size ?: 0} legacyUrl=${!decrypted.url.isNullOrBlank()} subtitles=${decrypted.subtitles.size} elapsedMs=${(System.nanoTime() - decryptStarted) / 1_000_000}")
+                    .use { response ->
+                        if (!response.isSuccessful) {
+                            throw IOException("Videasy decryption returned HTTP ${response.code}")
+                        }
+                        response.parseAs<VideasyDecryptionDto>().result
+                    }
+                mappleLog("videasy: decrypt-success backend=${profile.backend} sources=${decrypted.sources?.size ?: 0} streams=${decrypted.streams?.size ?: 0} legacyUrl=${!decrypted.url.isNullOrBlank()} subtitles=${decrypted.subtitles.size} elapsedMs=${(System.nanoTime() - decryptStarted) / 1_000_000}")
+
                 val subtitles = decrypted.subtitles.mapNotNull { subtitle ->
                     val subtitleUrl = subtitle.url?.takeIf { it.isNotBlank() && isSafePublicHttpUrl(it) }
                         ?: return@mapNotNull null
                     Track(subtitleUrl, subtitle.language?.takeIf(String::isNotBlank) ?: "Unknown")
-                }
+                }.distinctBy { it.url }
                 val streamHeaders = headers.newBuilder()
-                    .set("Referer", "$origin/")
-                    .set("Origin", origin)
+                    .set("Referer", "$apiOrigin/")
+                    .set("Origin", apiOrigin)
                     .set("Accept", "*/*")
                     .build()
                 val sources = buildList {
@@ -1116,17 +1139,18 @@ abstract class Mapple :
                     decrypted.streams.orEmpty().forEach { (quality, streamUrl) -> add(streamUrl to quality) }
                     decrypted.url?.let { add(it to "Auto") }
                 }.distinctBy { it.first }
+
                 for ((streamUrl, quality) in sources) {
                     currentCoroutineContext().ensureActive()
                     if (!isSafePublicHttpUrl(streamUrl)) {
-                        mappleLog("videasy: source-skipped backend=$backend reason=non-public-or-invalid-url url=${diagnosticUrl(streamUrl)}")
+                        mappleLog("videasy: source-skipped backend=${profile.backend} reason=non-public-or-invalid-url url=${diagnosticUrl(streamUrl)}")
                         continue
                     }
-                    val label = { resolvedQuality: String -> "${hoster.hosterName} - $backend - $resolvedQuality" }
+                    val label = { resolvedQuality: String -> "${hoster.hosterName} - ${profile.backend} - $resolvedQuality" }
                     val streamPath = streamUrl.substringBefore('?').lowercase()
                     if (streamPath.endsWith(".mp4") || streamPath.endsWith(".m4v")) {
                         if (!probeDirectMedia(streamUrl, streamHeaders, hoster.hosterName)) {
-                            mappleLog("videasy: source-skipped backend=$backend quality=$quality reason=failed-direct-media-probe url=${diagnosticUrl(streamUrl)}")
+                            mappleLog("videasy: source-skipped backend=${profile.backend} quality=$quality reason=failed-direct-media-probe url=${diagnosticUrl(streamUrl)}")
                             continue
                         }
                         results += Video(
@@ -1137,13 +1161,12 @@ abstract class Mapple :
                         )
                         continue
                     }
-                    mappleLog("videasy: source-candidate backend=$backend quality=$quality url=${diagnosticUrl(streamUrl)}")
+
                     val manifestType = readManifestType(streamUrl, streamHeaders, hoster.hosterName)
-                    mappleLog("videasy: source-manifest backend=$backend quality=$quality type=${manifestType ?: "unknown"}")
                     val expanded = when (manifestType) {
                         ManifestType.HLS -> playlistUtils.extractFromHls(
                             playlistUrl = streamUrl,
-                            referer = "$origin/",
+                            referer = "$apiOrigin/",
                             videoNameGen = label,
                             subtitleList = subtitles,
                             masterHeaders = streamHeaders,
@@ -1154,49 +1177,38 @@ abstract class Mapple :
                             videoNameGen = label,
                             mpdHeaders = streamHeaders,
                             videoHeaders = streamHeaders,
-                            referer = "$origin/",
+                            referer = "$apiOrigin/",
                             subtitleList = subtitles,
                         )
                         null -> emptyList()
                     }
                     if (manifestType != null) {
-                        // Keep a validated master manifest available for MPD layouts that do not
-                        // expose standalone Representation URLs to the playlist helper.
                         results += Video(
                             videoUrl = streamUrl,
                             videoTitle = label("Auto (adaptive)"),
                             headers = streamHeaders,
                             subtitleTracks = subtitles,
                         )
-                        val usableExpanded = if (manifestType == ManifestType.DASH) {
-                            expanded.filter { variant -> isSafePublicHttpUrl(variant.videoUrl) }
-                        } else {
-                            expanded
-                        }
+                        val usableExpanded = expanded.filter { isSafePublicHttpUrl(it.videoUrl) }
                         if (usableExpanded.size != expanded.size) {
-                            mappleLog("videasy: dash-variants-filtered backend=$backend rejected=${expanded.size - usableExpanded.size}")
+                            mappleLog("videasy: variants-filtered backend=${profile.backend} rejected=${expanded.size - usableExpanded.size}")
                         }
                         results += usableExpanded
                     } else {
-                        // An unrecognized or failed manifest probe is not proof that this URL is
-                        // a direct media file. Returning an HTML/JSON error page as a Video creates
-                        // a selectable entry that can never play.
-                        mappleLog("videasy: source-skipped backend=$backend quality=$quality reason=unrecognized-or-unavailable-media")
+                        mappleLog("videasy: source-skipped backend=${profile.backend} quality=$quality reason=unrecognized-or-unavailable-media")
                     }
                 }
-                mappleLog("videasy: backend-finish backend=$backend sources=${sources.size} cumulativeVideos=${results.size} elapsedMs=${(System.nanoTime() - backendStarted) / 1_000_000}")
+                mappleLog("videasy: backend-finish backend=${profile.backend} sources=${sources.size} cumulativeVideos=${results.size} elapsedMs=${(System.nanoTime() - backendStarted) / 1_000_000}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                mappleLog(
-                    "videasy: backend-failed backend=$backend type=${e::class.simpleName} " +
-                        "message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - backendStarted) / 1_000_000}",
-                )
-                mappleLogError("videasy: backend-stack backend=$backend", e)
+                mappleLog("videasy: backend-failed backend=${profile.backend} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - backendStarted) / 1_000_000}")
+                mappleLogError("videasy: backend-stack backend=${profile.backend}", e)
             }
         }
+
         val distinct = results.distinctBy { it.videoUrl }
-        mappleLog("videasy: complete totalVideos=${distinct.size} backends=${VIDEASY_4K_BACKENDS.size}")
+        mappleLog("videasy: complete totalVideos=${distinct.size} profiles=${profiles.size}")
         return distinct
     }
 
@@ -2936,8 +2948,18 @@ abstract class Mapple :
         private const val VIDFAST_BASE_URL = "https://vidfast.vc"
         private const val VIDFAST_DECRYPTION_BASE = "https://enc-dec.app/api"
         private const val VIDEASY_API_BASE = "https://api.wecollege.net"
+        private const val VIDEASY_SPEEDRACELIGHT_BASE = "https://api.speedracelight.com"
         private const val VIDEASY_DECRYPTION_URL = "https://enc-dec.app/api/dec-videasy"
-        private val VIDEASY_4K_BACKENDS = listOf("miami", "boise")
+        private val VIDEASY_BACKEND_PROFILES = listOf(
+            VideasyBackendProfile(VIDEASY_API_BASE, "miami", "sources"),
+            VideasyBackendProfile(VIDEASY_API_BASE, "boise", "sources"),
+            VideasyBackendProfile(
+                VIDEASY_SPEEDRACELIGHT_BASE,
+                "cdn",
+                "sources-with-title",
+                "https://player.videasy.to",
+            ),
+        )
 
         private val ALL_HOSTER_NAMES = HOSTERS.map { it.name } + EMBED_SERVERS.map { it.name }
         private val ALL_HOSTER_LABELS = HOSTERS.map { it.label } + EMBED_SERVERS.map { it.name }
