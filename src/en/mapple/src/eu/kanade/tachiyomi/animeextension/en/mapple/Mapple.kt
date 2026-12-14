@@ -1554,21 +1554,29 @@ abstract class Mapple :
         val startedAt = System.nanoTime()
         mappleLog("subtitles: request-start mediaId=${data.tmdbId} type=${data.type} season=${data.season ?: "-"} episode=${data.episode ?: "-"} endpoint=${diagnosticUrl(subUrl.toString())}")
         return try {
-            val subLimit = preferences.subLimitPref.toIntOrNull() ?: PREF_SUB_LIMIT_DEFAULT.toInt()
-            val preferredSubLang = preferences.subLangPref
+            val subLimit = (preferences.subLimitPref.toIntOrNull() ?: PREF_SUB_LIMIT_DEFAULT.toInt())
+                .coerceIn(0, 100)
+            val preferredSubLang = preferences.subLangPref.trim()
 
             val subtitles = client.get(subUrl).use { response ->
                 mappleLog("subtitles: http-response status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
                 response.parseAs<List<SubtitleDto>>()
-            }.filter { isSafePublicHttpUrl(it.url) }
-            mappleLog("subtitles: response received=${subtitles.size} configuredLimit=$subLimit preferredLanguage=$preferredSubLang elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
-            subtitles
+            }.asSequence()
+                .filter { it.url.isNotBlank() && isSafePublicHttpUrl(it.url) }
+                .distinctBy { it.url }
+                // Rank the preferred language before applying the limit, otherwise a long
+                // provider list can truncate every preferred-language subtitle.
+                .sortedByDescending {
+                    preferredSubLang.isNotBlank() && it.language.startsWith(preferredSubLang, ignoreCase = true)
+                }
                 .take(subLimit)
                 .map { sub ->
                     val langLabel = if (sub.isHearingImpaired) "${sub.language} (CC)" else sub.language
                     Track(sub.url, langLabel)
                 }
-                .sortedByDescending { preferredSubLang.let(it.lang::startsWith) }
+                .toList()
+            mappleLog("subtitles: response selected=${subtitles.size} configuredLimit=$subLimit preferredLanguage=$preferredSubLang elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
+            subtitles
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
