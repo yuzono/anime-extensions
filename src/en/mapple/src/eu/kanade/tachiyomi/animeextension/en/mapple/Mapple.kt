@@ -1126,10 +1126,10 @@ abstract class Mapple :
             response.body?.string().orEmpty()
         }
 
-        val dataId = Regex("""data-id=["']([^"']+)["']\\s+data-number=""")
+        val dataId = Regex("""data-id=["']([^"']+)["']\s+data-number=""")
             .find(html)?.groupValues?.get(1)
             ?: throw IOException("VidSrc embed page did not contain its server data ID")
-        val metadataValue = Regex("""\\bvar\\s+v\\s*=\\s*["']([^"']+)["']""")
+        val metadataValue = Regex("""\bvar\s+v\s*=\s*["']([^"']+)["']""")
             .find(html)?.groupValues?.get(1)
             ?: throw IOException("VidSrc embed page did not contain its metadata value")
 
