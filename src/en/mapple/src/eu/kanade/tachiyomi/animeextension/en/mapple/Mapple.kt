@@ -95,6 +95,9 @@ abstract class Mapple :
         val episodeData: EpisodeData,
     )
 
+    @Serializable
+    private class EmptySessionRequest
+
     // ============================== Popular ===============================
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
