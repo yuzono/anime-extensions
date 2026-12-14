@@ -1371,7 +1371,7 @@ abstract class Mapple :
             cachedSessionToken = it.token
             // Mapple's API has returned both seconds and milliseconds across deployments;
             // the WebView fallback already supplies milliseconds.
-            val expiresInMs = if (it.expiresIn in 1..604_800L) it.expiresIn * 1_000L else it.expiresIn
+            val expiresInMs = if (it.expiresInIsMilliseconds || it.expiresIn > 604_800L) it.expiresIn else it.expiresIn * 1_000L
             cachedSessionExpiry = System.currentTimeMillis() + (expiresInMs - SESSION_MARGIN_MS).coerceAtLeast(0L)
             mappleLog("session: cache-store expiresInMs=$expiresInMs effectiveLifetimeMs=${(cachedSessionExpiry - System.currentTimeMillis()).coerceAtLeast(0L)}")
         }.token
@@ -1429,6 +1429,7 @@ abstract class Mapple :
         return RequestTokenResponse(
             token = page.token,
             expiresIn = (page.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L),
+            expiresInIsMilliseconds = true,
         )
     }
 
