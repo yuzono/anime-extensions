@@ -591,7 +591,7 @@ abstract class Mapple :
 
         repeat(2) { attempt ->
             val encryptStartedAt = System.nanoTime()
-            mappleLog("api: encrypt-start serverKey=\${activeData.hosterKey} endpoint=\${diagnosticUrl("$baseUrl/api/encrypt")} mediaType=\${activeData.episodeData.type} mediaId=\${activeData.episodeData.tmdbId}")
+            mappleLog("api: encrypt-start serverKey=${activeData.hosterKey} endpoint=${diagnosticUrl("$baseUrl/api/encrypt")} mediaType=${activeData.episodeData.type} mediaId=${activeData.episodeData.tmdbId}")
             val encryptResult = try {
                 credentialClient.post(
                     "$baseUrl/api/encrypt",
@@ -608,7 +608,7 @@ abstract class Mapple :
                     ).toJsonRequestBody(customJson),
                 ).use { response ->
                     if (!response.isSuccessful) {
-                        mappleLog("api: encrypt-http-failure serverKey=\${activeData.hosterKey} status=\${response.code} message=\${diagnosticError(response.message)} elapsedMs=\${(System.nanoTime() - encryptStartedAt) / 1_000_000}")
+                        mappleLog("api: encrypt-http-failure serverKey=${activeData.hosterKey} status=${response.code} message=${diagnosticError(response.message)} elapsedMs=${(System.nanoTime() - encryptStartedAt) / 1_000_000}")
                         if (response.code == 401 || response.code == 403) null else return null
                     } else {
                         response.parseAs<EncryptResponse>()
@@ -617,8 +617,8 @@ abstract class Mapple :
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                mappleLog("api: encrypt-exception serverKey=\${activeData.hosterKey} type=\${e::class.simpleName} message=\${diagnosticError(e.message)} elapsedMs=\${(System.nanoTime() - encryptStartedAt) / 1_000_000}")
-                mappleLogError("api: encrypt-stack serverKey=\${activeData.hosterKey}", e)
+                mappleLog("api: encrypt-exception serverKey=${activeData.hosterKey} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - encryptStartedAt) / 1_000_000}")
+                mappleLogError("api: encrypt-stack serverKey=${activeData.hosterKey}", e)
                 return null
             }
 
@@ -638,7 +638,7 @@ abstract class Mapple :
                 resolvedEncryptUrl.host != siteOrigin.host ||
                 resolvedEncryptUrl.port != siteOrigin.port
             ) {
-                mappleLog("api: encrypt-url-rejected reason=off-origin url=\${diagnosticUrl(resolvedEncryptUrl.toString())}")
+                mappleLog("api: encrypt-url-rejected reason=off-origin url=${diagnosticUrl(resolvedEncryptUrl.toString())}")
                 return null
             }
 
@@ -650,7 +650,7 @@ abstract class Mapple :
             val streamResponse = try {
                 credentialClient.get(streamRequestUrl, streamHeaders).use { response ->
                     if (!response.isSuccessful) {
-                        mappleLog("api: stream-http-failure serverKey=\${activeData.hosterKey} status=\${response.code} message=\${diagnosticError(response.message)} elapsedMs=\${(System.nanoTime() - streamStarted) / 1_000_000}")
+                        mappleLog("api: stream-http-failure serverKey=${activeData.hosterKey} status=${response.code} message=${diagnosticError(response.message)} elapsedMs=${(System.nanoTime() - streamStarted) / 1_000_000}")
                         if (response.code == 401 || response.code == 403) null else return null
                     } else {
                         response.parseAs<StreamEncryptedResponse>()
@@ -659,8 +659,8 @@ abstract class Mapple :
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                mappleLog("api: stream-exception serverKey=\${activeData.hosterKey} type=\${e::class.simpleName} message=\${diagnosticError(e.message)} elapsedMs=\${(System.nanoTime() - streamStarted) / 1_000_000}")
-                mappleLogError("api: stream-stack serverKey=\${activeData.hosterKey}", e)
+                mappleLog("api: stream-exception serverKey=${activeData.hosterKey} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - streamStarted) / 1_000_000}")
+                mappleLogError("api: stream-stack serverKey=${activeData.hosterKey}", e)
                 return null
             }
 
@@ -673,13 +673,13 @@ abstract class Mapple :
                 return null
             }
             if (!streamResponse.success || streamResponse.data == null) {
-                mappleLog("stream rejected serverKey=\${activeData.hosterKey} success=\${streamResponse.success} hasData=\${streamResponse.data != null}")
+                mappleLog("stream rejected serverKey=${activeData.hosterKey} success=${streamResponse.success} hasData=${streamResponse.data != null}")
                 return null
             }
 
             val resolvedStreamUrl = siteOrigin.resolve(streamResponse.data.streamUrl) ?: return null
             if (!isSafePublicHttpUrl(resolvedStreamUrl.toString())) {
-                mappleLog("api: stream-url-rejected reason=non-public-or-invalid url=\${diagnosticUrl(resolvedStreamUrl.toString())}")
+                mappleLog("api: stream-url-rejected reason=non-public-or-invalid url=${diagnosticUrl(resolvedStreamUrl.toString())}")
                 return null
             }
             return resolvedStreamUrl.toString()
@@ -1417,7 +1417,8 @@ abstract class Mapple :
         } ?: createSession().also {
             require(it.token.isNotBlank()) { "Mapple returned an empty request token" }
             cachedSessionToken = it.token
-            // Mapple's API has returned both seconds and milliseconds across deployments;
+            // Normalize small API expiry values as seconds and larger values as milliseconds.
+            // The WebView fallback is explicitly marked as milliseconds.
             // the WebView fallback already supplies milliseconds.
             val expiresInMs = if (it.expiresInIsMilliseconds || it.expiresIn > 604_800L) it.expiresIn else it.expiresIn * 1_000L
             cachedSessionExpiry = System.currentTimeMillis() + (expiresInMs - SESSION_MARGIN_MS).coerceAtLeast(0L)
