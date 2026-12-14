@@ -1520,6 +1520,7 @@ abstract class Mapple :
                         videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
                         masterHeaders = streamHeaders,
                         videoHeaders = streamHeaders,
+                        subtitleList = emptyList(),
                     )
                     if (variants.isNotEmpty()) videos += variants
                     if (variants.none { it.videoUrl == playlist }) {
@@ -1540,6 +1541,7 @@ abstract class Mapple :
                         mpdHeaders = streamHeaders,
                         videoHeaders = streamHeaders,
                         referer = "$VIDLINK_BASE_URL/",
+                        subtitleList = emptyList(),
                     )
                     if (variants.isNotEmpty()) videos += variants
                     if (variants.none { it.videoUrl == playlist }) {
