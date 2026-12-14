@@ -1361,7 +1361,25 @@ abstract class Mapple :
         }
     }
 
+    private class PlaybackSessionRejectedException(endpoint: String, status: Int) :
+        IOException("$endpoint rejected the cached request token (HTTP $status)")
+
     private suspend fun getPlaybackToken(
+        episodeData: EpisodeData,
+        requestToken: String,
+    ): String {
+        return try {
+            getPlaybackTokenOnce(episodeData, requestToken)
+        } catch (e: PlaybackSessionRejectedException) {
+            mappleLog("playback-session: rejected-request-token; invalidating and retrying once")
+            invalidateSessionToken(requestToken)
+            val refreshedToken = getRequestToken()
+            if (refreshedToken == requestToken) throw e
+            getPlaybackTokenOnce(episodeData, refreshedToken)
+        }
+    }
+
+    private suspend fun getPlaybackTokenOnce(
         episodeData: EpisodeData,
         requestToken: String,
     ): String {
@@ -1388,9 +1406,10 @@ abstract class Mapple :
             "$baseUrl/api/media-session",
             apiHeaders,
             initPayload.toJsonRequestBody(customJson),
+            ensureSuccess = false,
         ).use { response ->
             mappleLog("playback-session: challenge-http status=${response.code} contentType=${response.header("Content-Type")}")
-            response.parseAs<PlaybackInitResponse>()
+            response.parsePlaybackInit("challenge")
         }
         mappleLog("playback-session: challenge-result success=${challengeResponse.success} tokenPresent=${challengeResponse.token != null} requiresPow=${challengeResponse.requiresPow} powPresent=${challengeResponse.pow != null} elapsedMs=${(System.nanoTime() - challengeStarted) / 1_000_000}")
 
@@ -1425,9 +1444,10 @@ abstract class Mapple :
             "$baseUrl/api/media-session",
             apiHeaders,
             powPayload.toJsonRequestBody(customJson),
+            ensureSuccess = false,
         ).use { response ->
             mappleLog("playback-session: pow-http status=${response.code} contentType=${response.header("Content-Type")}")
-            response.parseAs<PlaybackInitResponse>()
+            response.parsePlaybackInit("proof-of-work submission")
         }
 
         mappleLog("playback-session: pow-submit-result success=${tokenResponse.success} tokenPresent=${tokenResponse.token != null} elapsedMs=${(System.nanoTime() - submitStarted) / 1_000_000}")
@@ -1437,6 +1457,16 @@ abstract class Mapple :
 
         mappleLog("playback-session: token-issued path=pow")
         return tokenResponse.token
+    }
+
+    private fun Response.parsePlaybackInit(endpoint: String): PlaybackInitResponse {
+        if (code == 401 || code == 403) {
+            throw PlaybackSessionRejectedException(endpoint, code)
+        }
+        if (!isSuccessful) {
+            throw IOException("$endpoint failed with HTTP $code")
+        }
+        return parseAs<PlaybackInitResponse>()
     }
 
     // ============================ Site session ============================
@@ -1458,7 +1488,7 @@ abstract class Mapple :
         cachedSessionToken?.takeIf { System.currentTimeMillis() < cachedSessionExpiry }?.also {
             mappleLog("session: cache-hit expiresInMs=${(cachedSessionExpiry - System.currentTimeMillis()).coerceAtLeast(0L)}")
         } ?: createSession().also {
-            require(it.token.isNotBlank()) { "Mapple returned an empty request token" }
+            require(!it.token.isNullOrBlank()) { "Mapple returned an empty request token" }
             cachedSessionToken = it.token
             // Normalize small API expiry values as seconds and larger values as milliseconds.
             // The WebView fallback is explicitly marked as milliseconds.
@@ -1466,7 +1496,7 @@ abstract class Mapple :
             val expiresInMs = if (it.expiresInIsMilliseconds || it.expiresIn > 604_800L) it.expiresIn else it.expiresIn * 1_000L
             cachedSessionExpiry = System.currentTimeMillis() + (expiresInMs - SESSION_MARGIN_MS).coerceAtLeast(0L)
             mappleLog("session: cache-store expiresInMs=$expiresInMs effectiveLifetimeMs=${(cachedSessionExpiry - System.currentTimeMillis()).coerceAtLeast(0L)}")
-        }.token
+        }.token!!
     }
 
     @Volatile
@@ -1505,20 +1535,28 @@ abstract class Mapple :
             response = postSession()
             mappleLog("session: after warm-up -> HTTP ${response.code}")
         }
-        if (response.code == 200) {
-            val parsed = response.parseAs<RequestTokenResponse>()
-            if (parsed.token.isNotBlank()) {
-                val expiryUnit = if (parsed.expiresIn in 1..604_800L) "seconds" else "milliseconds"
+        val responseCode = response.code
+        if (responseCode == 200) {
+            val parsed = try {
+                response.parseAs<RequestTokenResponse>()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mappleLog("session: API response could not be decoded; falling back to WebView type=${e::class.simpleName}")
+                null
+            }
+            if (!parsed?.token.isNullOrBlank()) {
+                val expiryUnit = if (parsed!!.expiresIn in 1..604_800L) "seconds" else "milliseconds"
                 mappleLog("session: api-token-parsed tokenPresent=true expiresIn=${parsed.expiresIn} unit=$expiryUnit elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
                 return parsed
             }
-            mappleLog("session: API returned HTTP 200 with a blank token; falling back to WebView")
+            mappleLog("session: API returned no usable token; falling back to WebView")
         }
         response.close()
         diagStep = "page session (WebView)"
 
         // The site wants its browser check first. Let the real page run it in a WebView.
-        mappleLog("session: fallback-to-webview previousHttp=${response.code}")
+        mappleLog("session: fallback-to-webview previousHttp=$responseCode")
         val page = siteSession.load()
         mappleLog("session: page session received tokenPresent=${page.token.isNotBlank()} expiresAt=${page.expiresAtMs} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
         return RequestTokenResponse(
