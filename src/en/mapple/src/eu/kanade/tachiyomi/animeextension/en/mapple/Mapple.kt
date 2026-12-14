@@ -943,7 +943,7 @@ abstract class Mapple :
         val seedStarted = System.nanoTime()
         mappleLog("videasy: seed-start mediaId=${episodeData.tmdbId} type=${episodeData.type} url=${diagnosticUrl("$VIDEASY_API_BASE/seed")}")
         val seed = try {
-            client.get("$VIDEASY_API_BASE/seed?mediaId=${episodeData.tmdbId}", apiHeaders).use { response ->
+            mediaClient.get("$VIDEASY_API_BASE/seed?mediaId=${episodeData.tmdbId}", apiHeaders).use { response ->
                 mappleLog("videasy: seed-response status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
                 response.parseAs<VideasySeedDto>().seed.also {
                     mappleLog("videasy: seed-success seedPresent=${it.isNotBlank()} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
@@ -983,7 +983,7 @@ abstract class Mapple :
                     addQueryParameter("seed", seed)
                 }.build()
                 mappleLog("videasy: sources-request backend=$backend url=${diagnosticUrl(url.toString())}")
-                val encrypted = client.get(url, apiHeaders).use { response ->
+                val encrypted = mediaClient.get(url, apiHeaders).use { response ->
                     mappleLog("videasy: sources-response backend=$backend status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
                     response.body?.string().orEmpty()
                 }
@@ -999,7 +999,7 @@ abstract class Mapple :
                 ).toJsonRequestBody(customJson)
                 val decryptStarted = System.nanoTime()
                 mappleLog("videasy: decrypt-start backend=$backend endpoint=${diagnosticUrl(VIDEASY_DECRYPTION_URL)}")
-                val decrypted = client.post(VIDEASY_DECRYPTION_URL, headers, decryptionBody)
+                val decrypted = mediaClient.post(VIDEASY_DECRYPTION_URL, headers, decryptionBody)
                     .parseAs<VideasyDecryptionDto>().result
                 mappleLog("videasy: decrypt-success backend=$backend sources=${decrypted.sources?.size ?: 0} streams=${decrypted.streams?.size ?: 0} legacyUrl=${!decrypted.url.isNullOrBlank()} subtitles=${decrypted.subtitles.size} elapsedMs=${(System.nanoTime() - decryptStarted) / 1_000_000}")
                 val subtitles = decrypted.subtitles.mapNotNull { subtitle ->
