@@ -619,7 +619,12 @@ abstract class Mapple :
                 ).use { response ->
                     if (!response.isSuccessful) {
                         mappleLog("api: encrypt-http-failure serverKey=${activeData.hosterKey} status=${response.code} message=${diagnosticError(response.message)} elapsedMs=${(System.nanoTime() - encryptStartedAt) / 1_000_000}")
-                        if (response.code == 401 || response.code == 403) null else return null
+                        if (response.code == 401 || response.code == 403) {
+                            invalidateSessionToken(activeData.requestToken)
+                            null
+                        } else {
+                            return null
+                        }
                     } else {
                         response.parseAs<EncryptResponse>()
                     }
@@ -661,7 +666,12 @@ abstract class Mapple :
                 credentialClient.get(streamRequestUrl, streamHeaders, ensureSuccess = false).use { response ->
                     if (!response.isSuccessful) {
                         mappleLog("api: stream-http-failure serverKey=${activeData.hosterKey} status=${response.code} message=${diagnosticError(response.message)} elapsedMs=${(System.nanoTime() - streamStarted) / 1_000_000}")
-                        if (response.code == 401 || response.code == 403) null else return null
+                        if (response.code == 401 || response.code == 403) {
+                            invalidateSessionToken(activeData.requestToken)
+                            null
+                        } else {
+                            return null
+                        }
                     } else {
                         response.parseAs<StreamEncryptedResponse>()
                     }
