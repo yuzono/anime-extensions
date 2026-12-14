@@ -211,6 +211,9 @@ abstract class Mapple :
     )
 
     @Serializable
+    private data class VixSrcApiDto(val src: String = "")
+
+    @Serializable
     private data class VidSrcServerListDto(
         val data: List<VidSrcServerDto> = emptyList(),
         val success: Boolean = false,
@@ -1113,6 +1116,154 @@ abstract class Mapple :
     }
 
     /**
+     * Resolve VixSrc through its public API and embed page, then pass the tokenized
+     * master playlist directly to the native HLS extractor.
+     */
+    private suspend fun getVixSrcVideos(
+        hoster: Hoster,
+        embedUrl: String,
+        episodeData: EpisodeData,
+    ): List<Video> {
+        val originUrl = embedUrl.toHttpUrl()
+        val origin = "${originUrl.scheme}://${originUrl.host}"
+        val apiUrl = originUrl.newBuilder().apply {
+            addPathSegment("api")
+            addPathSegment(episodeData.type)
+            addPathSegment(episodeData.tmdbId)
+            if (episodeData.type == "tv") {
+                addPathSegment(episodeData.season ?: "1")
+                addPathSegment(episodeData.episode ?: "1")
+            }
+        }.build()
+        val apiHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Referer", embedUrl)
+            .set("Origin", origin)
+            .set("Accept", "application/json, text/plain, */*")
+            .set("Accept-Language", "en-US,en;q=0.9")
+            .build()
+
+        val src = mediaClient.newCall(
+            Request.Builder().url(apiUrl).headers(apiHeaders).get().build(),
+        ).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("VixSrc API returned HTTP ${response.code}")
+            }
+            customJson.decodeFromString<VixSrcApiDto>(response.body?.string().orEmpty())
+                .src.takeIf(String::isNotBlank)
+                ?: throw IOException("VixSrc API returned no embed page")
+        }
+        val embedPageUrl = originUrl.resolve(src)
+            ?: throw IOException("VixSrc returned an invalid embed page URL")
+        if (!isSafePublicHttpUrl(embedPageUrl.toString()) ||
+            embedPageUrl.host != originUrl.host
+        ) {
+            throw IOException("VixSrc returned an unsafe or off-origin embed page")
+        }
+
+        val pageHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Referer", embedUrl)
+            .set("Origin", origin)
+            .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .set("Accept-Language", "en-US,en;q=0.9")
+            .build()
+        val html = mediaClient.newCall(
+            Request.Builder().url(embedPageUrl).headers(pageHeaders).get().build(),
+        ).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("VixSrc embed page returned HTTP ${response.code}")
+            }
+            response.body?.string().orEmpty()
+        }
+
+        val playlistObject = Regex(
+            """(?:window\\.)?masterPlaylist\\s*=\\s*(\\{[\\s\\S]*?\\})""",
+        ).find(html)?.groupValues?.get(1)
+        fun property(name: String): String? {
+            val pattern = Regex("""["']?$name["']?\\s*:\\s*["']([^"']+)["']""")
+            return listOfNotNull(playlistObject, html).firstNotNullOfOrNull { scope ->
+                pattern.find(scope)?.groupValues?.get(1)?.replace("\\\\/", "/")
+            }
+        }
+
+        val rawPlaylist = property("url")
+            ?: throw IOException("VixSrc embed page did not expose its playlist URL")
+        val token = property("token")
+            ?: throw IOException("VixSrc embed page did not expose its playlist token")
+        val expires = Regex("""["']?expires["']?\\s*:\\s*["']?(\\d{9,13})""")
+            .find(playlistObject ?: html)?.groupValues?.get(1)
+            ?: throw IOException("VixSrc embed page did not expose token expiry")
+        val expiresValue = expires.toLongOrNull()
+            ?: throw IOException("VixSrc returned an invalid token expiry")
+        val expiresAtMs = if (expires.length > 10) expiresValue else expiresValue * 1000L
+        if (expiresAtMs <= System.currentTimeMillis() + 60_000L) {
+            throw IOException("VixSrc playlist token is expired or too close to expiry")
+        }
+
+        val playlistBase = originUrl.resolve(rawPlaylist)
+            ?: throw IOException("VixSrc returned an invalid playlist URL")
+        if (!isSafePublicHttpUrl(playlistBase.toString())) {
+            throw IOException("VixSrc returned a non-public playlist URL")
+        }
+        val playlistUrl = playlistBase.newBuilder()
+            .setQueryParameter("token", token)
+            .setQueryParameter("expires", expires)
+            .setQueryParameter("h", "1")
+            .build()
+            .toString()
+
+        // The embed-page URL, rather than only the site root, is required by some
+        // VixSrc HLS key and rendition requests.
+        val streamHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Referer", embedPageUrl.toString())
+            .set("Origin", origin)
+            .set("Accept", "*/*")
+            .set("Accept-Language", "en-US,en;q=0.9")
+            .build()
+        if (!isSafePublicHttpUrl(playlistUrl)) {
+            throw IOException("VixSrc generated an invalid playlist URL")
+        }
+
+        val referer = embedPageUrl.toString()
+        return when (readManifestType(playlistUrl, streamHeaders, hoster.hosterName)) {
+            ManifestType.HLS -> {
+                val variants = playlistUtils.extractFromHls(
+                    playlistUrl = playlistUrl,
+                    referer = referer,
+                    videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
+                    subtitleList = emptyList(),
+                    masterHeaders = streamHeaders,
+                    videoHeaders = streamHeaders,
+                )
+                val adaptive = Video(
+                    videoUrl = playlistUrl,
+                    videoTitle = "${hoster.hosterName} - Auto (adaptive)",
+                    headers = streamHeaders,
+                )
+                if (variants.any { it.videoUrl == playlistUrl }) variants else listOf(adaptive) + variants
+            }
+            ManifestType.DASH -> {
+                val variants = playlistUtils.extractFromDash(
+                    mpdUrl = playlistUrl,
+                    videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
+                    mpdHeaders = streamHeaders,
+                    videoHeaders = streamHeaders,
+                    referer = referer,
+                )
+                val adaptive = Video(
+                    videoUrl = playlistUrl,
+                    videoTitle = "${hoster.hosterName} - Auto (adaptive)",
+                    headers = streamHeaders,
+                )
+                if (variants.any { it.videoUrl == playlistUrl }) variants else listOf(adaptive) + variants
+            }
+            null -> throw IOException("VixSrc playlist did not return a valid HLS or DASH manifest")
+        }
+    }
+
+    /**
      * Resolve VidSrc CC through its V2 API instead of the unrelated legacy /mediainfo API.
      * The embed page supplies the per-title data ID and metadata value used by its servers API.
      */
@@ -1281,6 +1432,25 @@ abstract class Mapple :
     private suspend fun getEmbedVideos(hoster: Hoster): List<Video> {
         val embedData = customJson.decodeFromString<EmbedInternalData>(hoster.internalData.removePrefix(EMBED_PREFIX))
         val embedUrl = embedData.url
+
+        // Resolve VixSrc directly before falling back to its WebView player. This avoids
+        // relying on WebView request interception for HLS rendition, audio, and key requests.
+        if (hoster.hosterName.startsWith("Server 6")) {
+            try {
+                mappleLog("vixsrc: direct-api-start type=${embedData.episodeData.type} mediaId=${embedData.episodeData.tmdbId}")
+                val directVideos = getVixSrcVideos(hoster, embedUrl, embedData.episodeData)
+                if (directVideos.isNotEmpty()) {
+                    mappleLog("vixsrc: direct-api-success videos=${directVideos.size}")
+                    return directVideos
+                }
+                mappleLog("vixsrc: direct-api-empty; falling back to WebView")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mappleLog("vixsrc: direct-api-failed type=${e::class.simpleName} message=${diagnosticError(e.message)}; falling back to WebView")
+                mappleLogError("vixsrc: direct-api-stack", e)
+            }
+        }
 
         // Videasy exposes a documented-by-existing-Yuzono integration through its seed,
         // sources and enc-dec endpoints. Resolve its 4K-capable backends directly first;
