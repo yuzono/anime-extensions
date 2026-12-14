@@ -27,6 +27,8 @@ class MixDropExtractor(private val client: OkHttpClient) {
         val unpacked = doc.selectFirst("script:containsData(eval):containsData(MDCore)")
             ?.data()
             ?.let(::autoUnpacker)
+            // Values may be single-quoted, which stay escaped after unpacking
+            ?.replace("\\'", "\"")
             ?: return emptyList()
 
         val videoUrl = unpacked.substringAfter("Core.wurl=\"", "")

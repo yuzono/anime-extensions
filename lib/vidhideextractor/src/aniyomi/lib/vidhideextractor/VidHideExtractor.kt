@@ -13,6 +13,7 @@ import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toHex
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -104,14 +105,20 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
         }.mapNotNull { (kind, url) -> url?.takeIf(String::isNotBlank)?.let { kind to it } }
             .distinctBy { it.second }
 
-        val subtitleList = client.newCall(GET("$origin/api/stream?s=$slug", apiHeaders)).await()
-            .use { response ->
-                if (!response.isSuccessful) return@use emptyList()
-                response.parseAs<StreamInfoDto>().data?.subtitles.orEmpty()
-            }
-            .mapNotNull { sub ->
-                UrlUtils.fixUrl(sub.url, origin)?.let { Track(it, sub.label ?: sub.lang ?: "") }
-            }
+        val subtitleList = try {
+            client.newCall(GET("$origin/api/stream?s=$slug", apiHeaders)).await()
+                .use { response ->
+                    if (!response.isSuccessful) return@use emptyList()
+                    response.parseAs<StreamInfoDto>().data?.subtitles.orEmpty()
+                }
+                .mapNotNull { sub ->
+                    UrlUtils.fixUrl(sub.url, origin)?.let { Track(it, sub.label ?: sub.lang ?: "") }
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
 
         return sources.parallelCatchingFlatMap { (kind, videoUrl) ->
             playlistUtils.extractFromHls(
