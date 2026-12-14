@@ -219,6 +219,7 @@ abstract class VerAnimes :
         arrayOf("mixdrop").any(url) -> mixDropExtractor.videosFromUrl(url)
         arrayOf("mp4upload").any(url) -> mp4uploadExtractor.videosFromUrl(url, headers)
         arrayOf("ok.ru", "okru").any(url) -> okruExtractor.videosFromUrl(url)
+        arrayOf("filelions", "lion", "fviplions").any(url) -> streamWishExtractor.videosFromUrl(url, videoNameGen = { "FileLions:$it" })
         arrayOf("wishembed", "streamwish", "strwish", "wish").any(url) -> streamWishExtractor.videosFromUrl(url, videoNameGen = { "StreamWish:$it" })
         arrayOf("vidhide", "streamhide", "guccihide", "streamvid").any(url) -> vidHideExtractor.videosFromUrl(url)
         arrayOf("voe").any(url) -> voeExtractor.videosFromUrl(url)
