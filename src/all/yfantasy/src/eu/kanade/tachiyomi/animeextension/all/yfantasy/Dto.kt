@@ -60,6 +60,7 @@ class SegmentDto(
     val signedUrl: String? = null,
     val fallbackUrl: String? = null,
     val speechLanguage: String? = null,
+    val audioLanguages: List<String> = emptyList(),
 ) {
     /** The public segment carries no lock state, as it is never locked. */
     val isLocked: Boolean
@@ -111,7 +112,12 @@ private fun createSAnime(
     this.title = title
     thumbnail_url = segment?.imageUrl
     genre = tags.joinToString()
-    description = segment?.speechLanguage?.let { "Speech language: ${it.toLanguageName()}" }
+    description = buildString {
+        segment?.speechLanguage?.let { appendLine("Speech language: ${it.toLanguageName()}") }
+        segment?.audioLanguages?.takeIf { it.isNotEmpty() }?.let { languages ->
+            appendLine("Audio languages: ${languages.joinToString { it.toLanguageName() }}")
+        }
+    }.trim().ifEmpty { null }
     initialized = true
     update_strategy = AnimeUpdateStrategy.ONLY_FETCH_ONCE
 }

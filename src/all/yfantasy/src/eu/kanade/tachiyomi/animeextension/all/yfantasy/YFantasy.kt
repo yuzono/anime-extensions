@@ -465,7 +465,7 @@ abstract class YFantasy :
         private const val ENCODING_HEVC = "HEVC"
         private const val ENCODING_H264 = "H.264"
         private const val AUDIO_ORIGINAL = "original"
-        private val AUDIO_LANGUAGES = listOf("zh", "en", "ja", "ko")
+        private val AUDIO_LANGUAGES = listOf("en", "zh", "ja", "ko", "es", "ms", "pt", "th", "vi")
 
         private const val PREF_ENCODING_KEY = "pref_video_encoding"
         private const val PREF_QUALITY_KEY = "pref_video_quality"
