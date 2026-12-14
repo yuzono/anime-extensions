@@ -970,7 +970,9 @@ abstract class Mapple :
                         )
                         null -> emptyList()
                     }
-                    if (expanded.isNotEmpty()) {
+                    if (manifestType != null) {
+                        // Keep a validated master manifest available for MPD layouts that do not
+                        // expose standalone Representation URLs to the playlist helper.
                         results += Video(
                             videoUrl = streamUrl,
                             videoTitle = label("Auto (adaptive)"),
@@ -978,7 +980,7 @@ abstract class Mapple :
                             subtitleTracks = subtitles,
                         )
                         results += expanded
-                    } else if (manifestType == null) {
+                    } else {
                         // An unrecognized or failed manifest probe is not proof that this URL is
                         // a direct media file. Returning an HTML/JSON error page as a Video creates
                         // a selectable entry that can never play.
@@ -1044,10 +1046,16 @@ abstract class Mapple :
                 val directVideos = withContext(Dispatchers.IO) {
                     VidsrcExtractor(mediaClient, headers).videosFromUrl(embedUrl, hoster.hosterName)
                 }
-                if (directVideos.isNotEmpty()) {
-                    mappleLog("vidsrc: direct-extractor-success videos=${directVideos.size} elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000} qualities=${directVideos.map { it.videoTitle }}")
-                    return directVideos
+                val validatedVideos = directVideos.filter { video ->
+                    val candidatePath = video.videoUrl.substringBefore('?').lowercase()
+                    candidatePath.endsWith(".mp4") || candidatePath.endsWith(".m4v") ||
+                        readManifestType(video.videoUrl, headers, hoster.hosterName) != null
                 }
+                if (validatedVideos.isNotEmpty()) {
+                    mappleLog("vidsrc: direct-extractor-success videos=${validatedVideos.size} elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000} qualities=${validatedVideos.map { it.videoTitle }}")
+                    return validatedVideos
+                }
+                mappleLog("vidsrc: direct-extractor-rejected videos=${directVideos.size} reason=no-validated-media; trying WebView")
                 mappleLog("vidsrc: direct-extractor-empty elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000}; trying WebView")
             } catch (e: CancellationException) {
                 throw e
@@ -1060,17 +1068,21 @@ abstract class Mapple :
             }
         }
 
-        mappleLog("embed: sniff-start server=${hoster.hosterName} url=${diagnosticUrl(embedUrl)}")
-        val sniffStarted = System.nanoTime()
-        val sniffed = embedSniffer.sniff(embedUrl)
-        mappleLog("embed: sniff-finish server=${hoster.hosterName} candidates=${sniffed.streamUrls.size} subtitles=${sniffed.subtitleUrls.size} elapsedMs=${(System.nanoTime() - sniffStarted) / 1_000_000}")
-
         val origin = embedUrl.toHttpUrl().let { "${it.scheme}://${it.host}" }
         val streamHeaders = headers.newBuilder()
             .set("Referer", "$origin/")
             .set("Origin", origin)
             .set("Accept", "*/*")
             .build()
+
+        mappleLog("embed: sniff-start server=${hoster.hosterName} url=${diagnosticUrl(embedUrl)}")
+        val sniffStarted = System.nanoTime()
+        val sniffed = embedSniffer.sniff(embedUrl) { candidate ->
+            val candidatePath = candidate.substringBefore('?').lowercase()
+            candidatePath.endsWith(".mp4") || candidatePath.endsWith(".m4v") ||
+                readManifestType(candidate, streamHeaders, hoster.hosterName) != null
+        }
+        mappleLog("embed: sniff-finish server=${hoster.hosterName} candidates=${sniffed.streamUrls.size} subtitles=${sniffed.subtitleUrls.size} elapsedMs=${(System.nanoTime() - sniffStarted) / 1_000_000}")
         val subtitles = sniffed.subtitleUrls.mapIndexed { index, url -> Track(url, "Subtitle ${index + 1}") }
         val videoNameGen = { quality: String -> "${hoster.hosterName} - $quality" }
 
@@ -1132,11 +1144,6 @@ abstract class Mapple :
 
             currentCoroutineContext().ensureActive()
             mappleLog("embed: candidate-extraction-finish server=${hoster.hosterName} index=${index + 1} variants=${variants.size} qualities=${variants.map { it.videoTitle }} elapsedMs=${(System.nanoTime() - extractStarted) / 1_000_000}")
-            if (variants.isEmpty()) {
-                mappleLog("embed candidate ${index + 1} returned no videos server=${hoster.hosterName}")
-                continue
-            }
-
             val adaptive = Video(
                 videoUrl = streamUrl,
                 videoTitle = "${hoster.hosterName} - Auto (adaptive)",
