@@ -26,7 +26,7 @@ object FlixCloudDdl {
     private val JWT_REGEX = Regex("""eyJ[\w-]+\.[\w-]+\.[\w-]+""")
     private val FETCH_BASE_REGEX = Regex("""https://fetch\d*\.flixcloud\.cc""")
     private val RESOLUTION_REGEX = Regex("""(\d{3,4}p)(?![a-zA-Z])""", RegexOption.IGNORE_CASE)
-    private const val PROGRESS_TIMEOUT_SECONDS = 5L
+    private const val PROGRESS_TIMEOUT_SECONDS = 20L
 
     /**
      * Quickly fetches the download metadata so we can display the accurate
