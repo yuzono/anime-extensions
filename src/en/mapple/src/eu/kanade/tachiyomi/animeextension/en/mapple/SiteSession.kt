@@ -286,7 +286,8 @@ internal fun isSafePublicHttpUrl(rawUrl: String): Boolean = runCatching {
     ) {
         return@runCatching false
     }
-    val addresses = InetAddress.getAllByName(uri.host)
+    val host = uri.host.removePrefix("[").removeSuffix("]")
+    val addresses = InetAddress.getAllByName(host)
     addresses.isNotEmpty() && addresses.all(::isPublicNetworkAddress)
 }.getOrDefault(false)
 
