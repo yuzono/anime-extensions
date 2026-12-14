@@ -4,16 +4,25 @@ import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.lib.autoUnpacker
 import keiyoushi.utils.UrlUtils
+import keiyoushi.utils.decodeHex
 import keiyoushi.utils.parallelCatchingFlatMap
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toHex
 import keiyoushi.utils.useAsJsoup
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class VidHideExtractor(private val client: OkHttpClient, private val headers: Headers) {
 
@@ -24,7 +33,15 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
     }
 
     suspend fun videosFromUrl(url: String, videoNameGen: (String) -> String = { quality -> "VidHide - $quality" }): List<Video> {
-        val script = fetchAndExtractScript(url) ?: return emptyList()
+        val response = client.newCall(GET(url, headers)).awaitSuccess()
+        val playerUrl = response.request.url
+        val script = response.useAsJsoup()
+            .select("script")
+            .find { it.html().contains("eval(function(p,a,c,k,e,d)") }
+            ?.html()
+            ?.let(::autoUnpacker)
+            ?: return videosFromPlayerApi(playerUrl, videoNameGen)
+
         val playlists = extractVideoUrl(script, url)
         val subtitleList = extractSubtitles(script, url)
 
@@ -37,13 +54,6 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
             )
         }
     }
-
-    private suspend fun fetchAndExtractScript(url: String): String? = client.newCall(GET(url, headers)).awaitSuccess()
-        .useAsJsoup()
-        .select("script")
-        .find { it.html().contains("eval(function(p,a,c,k,e,d)") }
-        ?.html()
-        ?.let(::autoUnpacker)
 
     private fun extractVideoUrl(script: String, baseUrl: String): List<String> = sourceRegex
         .findAll(script).mapNotNull {
@@ -66,6 +76,62 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
         emptyList()
     }
 
+    // EarnVids embeds now redirect to a player page that loads its streams from an API: the file
+    // slug goes in AES-encrypted, and the stream urls come back AES-encrypted in `x-tracking`.
+    private suspend fun videosFromPlayerApi(playerUrl: HttpUrl, videoNameGen: (String) -> String): List<Video> {
+        val slug = playerUrl.pathSegments.lastOrNull(String::isNotEmpty) ?: return emptyList()
+        val host = playerUrl.host
+        val origin = "${playerUrl.scheme}://$host"
+        val apiHeaders = headers.newBuilder()
+            .set("Accept", "application/json, text/plain, */*")
+            .set("Referer", playerUrl.toString())
+            .build()
+
+        val token = aes(Cipher.ENCRYPT_MODE, host, slug.toByteArray()).toHex()
+        val tracking = client.newCall(GET("$origin/api/stream/tracking?c=$token&transport=body", apiHeaders))
+            .await()
+            .use { if (it.isSuccessful) it.header("x-tracking") else null }
+            ?: return emptyList()
+        val stream = aes(Cipher.DECRYPT_MODE, host, tracking.decodeHex())
+            .toString(Charsets.UTF_8)
+            .parseAs<TrackingDto>()
+            .stream
+
+        val sources = if (stream.prefer == "hls") {
+            listOf("hls" to stream.hls, "tiktok" to stream.tiktok, "tiktok_alt" to stream.tiktokAlt, "direct" to stream.direct)
+        } else {
+            listOf("tiktok" to stream.tiktok, "tiktok_alt" to stream.tiktokAlt, "hls" to stream.hls, "direct" to stream.direct)
+        }.mapNotNull { (kind, url) -> url?.takeIf(String::isNotBlank)?.let { kind to it } }
+            .distinctBy { it.second }
+
+        val subtitleList = client.newCall(GET("$origin/api/stream?s=$slug", apiHeaders)).await()
+            .use { response ->
+                if (!response.isSuccessful) return@use emptyList()
+                response.parseAs<StreamInfoDto>().data?.subtitles.orEmpty()
+            }
+            .mapNotNull { sub ->
+                UrlUtils.fixUrl(sub.url, origin)?.let { Track(it, sub.label ?: sub.lang ?: "") }
+            }
+
+        return sources.parallelCatchingFlatMap { (kind, videoUrl) ->
+            playlistUtils.extractFromHls(
+                videoUrl,
+                referer = "$origin/",
+                videoNameGen = { quality -> videoNameGen("$quality ($kind)") },
+                subtitleList = subtitleList,
+            )
+        }
+    }
+
+    // The player derives the key from fixed code points, which fill the whole key, and the IV
+    // from fixed code points followed by the hex of the player's host name.
+    private fun aes(mode: Int, host: String, input: ByteArray): ByteArray {
+        val iv = (IV_PREFIX + host.toHex()).take(32).padEnd(32, '0')
+        return Cipher.getInstance("AES/CBC/PKCS5Padding").apply {
+            init(mode, SecretKeySpec(KEY.decodeHex(), "AES"), IvParameterSpec(iv.decodeHex()))
+        }.doFinal(input)
+    }
+
     @Serializable
     private data class TrackDto(
         val file: String,
@@ -73,8 +139,36 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
         val label: String? = null,
     )
 
+    @Serializable
+    private class StreamInfoDto(val data: StreamDataDto? = null)
+
+    @Serializable
+    private class StreamDataDto(val subtitles: List<SubtitleDto> = emptyList())
+
+    @Serializable
+    private class SubtitleDto(
+        val url: String,
+        val label: String? = null,
+        val lang: String? = null,
+    )
+
+    @Serializable
+    private class TrackingDto(val stream: StreamDto)
+
+    @Serializable
+    private class StreamDto(
+        val prefer: String? = null,
+        val tiktok: String? = null,
+        @SerialName("tiktok_alt") val tiktokAlt: String? = null,
+        val hls: String? = null,
+        val direct: String? = null,
+    )
+
     companion object {
         // Capture both `https://domain/master.m3u8?query` and `/domain/master.m3u8?query`
         private val sourceRegex = Regex(""""((?:https?:/)?/[^"]*m3u8[^"]*)"""")
+
+        private const val KEY = "1d54a1d53c1d56e1d6811d53c1d6831d"
+        private const val IV_PREFIX = "1f5101f5dd1f5111f6aa1f6e126a1"
     }
 }
