@@ -63,6 +63,12 @@ abstract class VerAnimes :
             "FileLions",
             "StreamHideVid",
             "VidGuard",
+            "Filemoon",
+            "Doodstream",
+            "Lulu",
+            "Uqload",
+            "MixDrop",
+            "Mp4Upload"
         )
     }
 
@@ -208,7 +214,7 @@ abstract class VerAnimes :
     private suspend fun serverVideoResolver(url: String): List<Video> = when {
         arrayOf("bysesukior").any(url) -> filemoonExtractor.videosFromUrl(url)
         arrayOf("dooodster").any(url) -> doodExtractor.videosFromUrl(url)
-        arrayOf("luluvdo").any(url) -> luluExtractor.videosFromUrl(url, "Lulustream")
+        arrayOf("luluvdo").any(url) -> luluExtractor.videosFromUrl(url, "")
         arrayOf("uqload").any(url) -> uqloadExtractor.videosFromUrl(url)
         arrayOf("mixdrop").any(url) -> mixDropExtractor.videosFromUrl(url)
         arrayOf("mp4upload").any(url) -> mp4uploadExtractor.videosFromUrl(url, headers)
