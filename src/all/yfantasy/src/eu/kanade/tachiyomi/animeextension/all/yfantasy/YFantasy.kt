@@ -67,7 +67,10 @@ abstract class YFantasy :
         }
 
         return getFeed()
-            .filter { it.displayTitle.contains(query, ignoreCase = true) }
+            .filter { entry ->
+                entry.displayTitle.contains(query, ignoreCase = true) ||
+                    entry.collection?.name?.contains(query, ignoreCase = true) == true
+            }
             .toAnimesPage()
     }
 
@@ -76,7 +79,7 @@ abstract class YFantasy :
     class RandomFilter : AnimeFilter.CheckBox("Random", false)
 
     override fun getFilterList() = AnimeFilterList(
-        AnimeFilter.Header("Search by title, or leave it empty and tick Random"),
+        AnimeFilter.Header("Search by title or collection, or leave it empty and tick Random"),
         RandomFilter(),
     )
 
@@ -119,14 +122,20 @@ abstract class YFantasy :
 
     override val hasRelatedAnime = true
 
-    /** The videos that share the most tags. */
+    /** The other parts of the video's collection, then the videos that share the most tags. */
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val feed = getFeed()
-        val tags = feed.firstOrNull { it.id == anime.url }?.tags?.toSet().orEmpty()
-        if (tags.isEmpty()) return emptyList()
+        val entry = feed.firstOrNull { it.id == anime.url }
+        // The feed tells which videos belong to a collection, saving a request for the rest
+        val collectionDto = if (entry == null || entry.collection != null) getCollection(anime.url) else null
+        val collectionItems = collectionDto?.items.orEmpty()
+            .filterNot { it.videoId == anime.url }
+            .sortedBy { it.episodeNumber ?: Int.MAX_VALUE }
+        val collectionIds = collectionItems.mapTo(HashSet()) { it.videoId }
 
+        val tags = entry?.tags?.toSet().orEmpty()
         val similar = feed.asSequence()
-            .filterNot { it.id == anime.url }
+            .filterNot { it.id == anime.url || it.id in collectionIds }
             .map { other -> other to other.tags.count(tags::contains) }
             .filter { (_, shared) -> shared > 0 }
             .sortedByDescending { (_, shared) -> shared }
@@ -134,7 +143,27 @@ abstract class YFantasy :
             .map { (other, _) -> other.toSAnime() }
             .toList()
 
-        return listOfNotNull(similar.takeIf { it.isNotEmpty() }?.let { Related("Similar", it) })
+        return listOfNotNull(
+            collectionDto?.takeIf { collectionItems.isNotEmpty() }
+                ?.let { Related(it.name, collectionItems.map { item -> item.toSAnime() }) },
+            similar.takeIf { it.isNotEmpty() }?.let { Related("Similar", it) },
+        )
+    }
+
+    private suspend fun getCollection(videoId: String): CollectionDto? = try {
+        val response = client.get("$baseUrl/api/videos/$videoId/collection", ensureSuccess = false)
+        if (response.isSuccessful) {
+            response.parseAs<CollectionDto>()
+        } else {
+            // 404 VIDEO_COLLECTION_NOT_FOUND for a video outside any collection
+            response.close()
+            null
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(LOG_TAG, "Could not read the collection of $videoId", e)
+        null
     }
 
     // ============================== Episodes ==============================

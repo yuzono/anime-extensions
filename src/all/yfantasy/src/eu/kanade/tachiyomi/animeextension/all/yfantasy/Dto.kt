@@ -13,6 +13,7 @@ class FeedItemDto(
     private val title: String,
     val tags: List<String> = emptyList(),
     val publishedAt: String? = null,
+    val collection: CollectionRefDto? = null,
     private val hiddenSegmentCount: Int = 0,
     val publicSegment: SegmentDto? = null,
 ) {
@@ -25,12 +26,17 @@ class FeedItemDto(
         get() = listOfNotNull(publicSegment) +
             (1..hiddenSegmentCount).map { SegmentDto(id = segmentId(id, it), segmentIndex = it) }
 
-    fun toSAnime() = createSAnime(id, displayTitle, tags, publicSegment)
+    fun toSAnime() = createSAnime(id, displayTitle, tags, publicSegment, collection?.name)
 }
 
 @Serializable
 class FeedDto(
     val items: List<FeedItemDto>,
+)
+
+@Serializable
+class CollectionRefDto(
+    val name: String,
 )
 
 /**
@@ -48,7 +54,7 @@ class AnimeDto(
     val segments: List<SegmentDto>
         get() = listOfNotNull(currentSegment) + hiddenSegments
 
-    fun toSAnime() = createSAnime(videoId, title.ifEmpty { videoId }, tags, currentSegment)
+    fun toSAnime() = createSAnime(videoId, title.ifEmpty { videoId }, tags, currentSegment, collection = null)
 }
 
 @Serializable
@@ -70,6 +76,28 @@ class SegmentDto(
         url = id
         name = "Episode ${segmentIndex + 1}" + if (isLocked) " 🔒" else ""
         episode_number = (segmentIndex + 1).toFloat()
+    }
+}
+
+@Serializable
+class CollectionDto(
+    val name: String,
+    val items: List<CollectionItemDto> = emptyList(),
+)
+
+@Serializable
+class CollectionItemDto(
+    val videoId: String,
+    private val title: String,
+    private val tags: List<String> = emptyList(),
+    private val thumbnailUrl: String? = null,
+    val episodeNumber: Int? = null,
+) {
+    fun toSAnime() = SAnime.create().apply {
+        url = videoId
+        title = this@CollectionItemDto.title.ifEmpty { videoId }
+        thumbnail_url = thumbnailUrl
+        genre = tags.joinToString()
     }
 }
 
@@ -107,12 +135,14 @@ private fun createSAnime(
     title: String,
     tags: List<String>,
     segment: SegmentDto?,
+    collection: String?,
 ) = SAnime.create().apply {
     url = videoId
     this.title = title
     thumbnail_url = segment?.imageUrl
     genre = tags.joinToString()
     description = buildString {
+        collection?.let { appendLine("Collection: $it") }
         segment?.speechLanguage?.let { appendLine("Speech language: ${it.toLanguageName()}") }
         segment?.audioLanguages?.takeIf { it.isNotEmpty() }?.let { languages ->
             appendLine("Audio languages: ${languages.joinToString { it.toLanguageName() }}")
