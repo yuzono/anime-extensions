@@ -1794,11 +1794,10 @@ abstract class Mapple :
         }
 
         val rawPlaylist = property("url")
-            ?: throw IOException("VixSrc embed page did not expose its playlist URL")
         val token = property("token")
             ?: throw IOException("VixSrc embed page did not expose its playlist token")
         val expires = Regex("""["']?expires["']?\s*:\s*["']?(\d{9,13})""")
-            .find(playlistObject ?: html)?.groupValues?.get(1)
+            .find(listOfNotNull(playlistObject, html).joinToString("\n"))?.groupValues?.get(1)
             ?: throw IOException("VixSrc embed page did not expose token expiry")
         val expiresValue = expires.toLongOrNull()
             ?: throw IOException("VixSrc returned an invalid token expiry")
@@ -1807,11 +1806,11 @@ abstract class Mapple :
             throw IOException("VixSrc playlist token is expired or too close to expiry")
         }
 
-        val playlistBase = originUrl.resolve(rawPlaylist)
-            ?: throw IOException("VixSrc returned an invalid playlist URL")
-        if (playlistBase.scheme != "https" ||
-            playlistBase.host !in VIXSRC_PLAYLIST_HOSTS ||
-            !isSafePublicHttpUrl(playlistBase.toString())
+        val playlistBase = rawPlaylist?.let { originUrl.resolve(it) }
+        if (playlistBase != null &&
+            (playlistBase.scheme != "https" ||
+                playlistBase.host !in VIXSRC_PLAYLIST_HOSTS ||
+                !isSafePublicHttpUrl(playlistBase.toString()))
         ) {
             throw IOException("VixSrc returned an untrusted or non-public playlist URL")
         }
@@ -1848,8 +1847,12 @@ abstract class Mapple :
             val active = match.groupValues[2].trim().let { it == "true" || it == "1" }
             Triple(match.groupValues[1], active, buildPlaylistUrl(mirrorBase))
         }.sortedByDescending { it.second }.toList()
-        val playlistUrls = (mirrorPlaylists.map { it.third } + buildPlaylistUrl(playlistBase))
-            .distinct()
+        val playlistUrls = (
+            mirrorPlaylists.map { it.third } + listOfNotNull(playlistBase?.let(::buildPlaylistUrl))
+        ).distinct()
+        if (playlistUrls.isEmpty()) {
+            throw IOException("VixSrc embed page did not expose any trusted playlist URLs")
+        }
 
         // The embed-page URL, rather than only the site root, is required by some
         // VixSrc HLS key and rendition requests.
@@ -2947,7 +2950,7 @@ abstract class Mapple :
         private const val EMBED_PREFIX = "embed|"
         private val VIXSRC_PLAYLIST_HOSTS = setOf("vixsrc.to", "vixcloud.co")
         private val VIXSRC_CAN_PLAY_FHD_REGEX = Regex("""window\.canPlayFHD\s*=\s*(\w+)""")
-        private val VIXSRC_SERVERS_REGEX = Regex("""\{"name":"([^"]+)","active":([^,]+),"url":"([^"]+)"\}""")
+        private val VIXSRC_SERVERS_REGEX = Regex("""\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"active"\s*:\s*([^,]+)\s*,\s*"url"\s*:\s*"([^"]+)"\s*\}""")
         private const val VIDLINK_BASE_URL = "https://vidlink.pro"
         private const val VIDLINK_ENCRYPTION_URL = "https://enc-dec.app/api/enc-vidlink"
         private const val VIDLINK_DASH_HOST = "sacdn.hakunaymatata.com"
