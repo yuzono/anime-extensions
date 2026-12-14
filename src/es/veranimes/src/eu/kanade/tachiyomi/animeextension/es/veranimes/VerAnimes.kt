@@ -68,7 +68,7 @@ abstract class VerAnimes :
             "Lulu",
             "Uqload",
             "MixDrop",
-            "Mp4Upload"
+            "Mp4Upload",
         )
     }
 
