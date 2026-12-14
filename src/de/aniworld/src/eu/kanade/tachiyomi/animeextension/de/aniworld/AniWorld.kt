@@ -18,6 +18,7 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeSeasonUpdate
 import keiyoushi.source.model.SAnimeUpdate
@@ -28,7 +29,10 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import okhttp3.CacheControl
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -41,6 +45,8 @@ abstract class AniWorld :
 
     private val preferences by getPreferencesLazy()
 
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(DdosGuardInterceptor(network.client))
+
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val document = client.get("$baseUrl/beliebte-animes", headers).useAsJsoup()
@@ -51,7 +57,7 @@ abstract class AniWorld :
 
         val animes = (section ?: document)
             .select("a.show-card")
-            .map(::animeFromCard)
+            .mapNotNull(::animeFromCard)
             .distinctBy { it.url }
 
         return AnimesPage(animes, hasNextPage = false)
@@ -61,12 +67,15 @@ abstract class AniWorld :
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val document = client.get("$baseUrl/neue-episoden", headers).useAsJsoup()
 
-        val animes = document
-            .select("table.new-episodes-table tbody tr[data-kind] a[href^=/anime/]")
-            .map { link ->
+        val animes = document.select("table.new-episodes-table tbody tr[data-kind]")
+            .mapNotNull { row ->
+                val link = row.selectFirst("td:nth-child(3) a[href^=/anime/]") ?: return@mapNotNull null
+                val title = link.text().replace(INVISIBLE_CHARS_REGEX, "")
+                    .takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+
                 SAnime.create().apply {
+                    this.title = title
                     url = seriesPath(link.attr("href"))
-                    title = link.text().replace(INVISIBLE_CHARS_REGEX, "").trim()
                     fetch_type = FetchType.Seasons
                 }
             }
@@ -75,17 +84,19 @@ abstract class AniWorld :
         return AnimesPage(animes, hasNextPage = false)
     }
 
-    private fun animeFromCard(card: Element): SAnime = SAnime.create().apply {
-        setUrlWithoutDomain(card.attr("abs:href"))
-        url = seriesPath(url)
+    private fun animeFromCard(card: Element): SAnime? {
         val img = card.selectFirst("img")
-        title = img?.attr("alt").orEmpty()
-        thumbnail_url = img?.let { it.attr("abs:data-src").ifEmpty { it.attr("abs:src") } }
-        fetch_type = FetchType.Seasons
+        val title = img?.attr("alt")?.takeIf { it.isNotEmpty() } ?: return null
+
+        return SAnime.create().apply {
+            this.title = title
+            url = seriesPath(card.absUrl("href"))
+            thumbnail_url = img.attr("abs:data-src").ifEmpty { img.attr("abs:src") }
+            fetch_type = FetchType.Seasons
+        }
     }
-
-
-    private fun seriesPath(path: String): String = SERIES_PATH_REGEX.find(path)?.value ?: path
+    private fun seriesPath(url: String): String = SERIES_PATH_REGEX.find(url)?.value ?: pathOf(url)
+    private fun pathOf(url: String): String = url.toHttpUrlOrNull()?.encodedPath ?: url
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -108,56 +119,49 @@ abstract class AniWorld :
             }
         }
 
-
         return AnimesPage(animes, hasNextPage = false)
     }
 
     // ======================= Series (details + seasons) ===================
-    override suspend fun fetchAnimeSeasonUpdate(
-        anime: SAnime,
-        seasons: List<SAnime>,
-        fetchDetails: Boolean,
-        fetchSeasons: Boolean,
-    ): SAnimeSeasonUpdate {
+    override suspend fun fetchAnimeSeasonUpdate(anime: SAnime, seasons: List<SAnime>, fetchDetails: Boolean, fetchSeasons: Boolean): SAnimeSeasonUpdate {
+        if (!fetchDetails && !fetchSeasons) return SAnimeSeasonUpdate(anime, seasons)
+
         val document = client.get(getAnimeUrl(anime), headers).useAsJsoup()
+        val series = animeDetailsFromDocument(document)
 
         val updatedAnime = if (fetchDetails) {
-            animeDetailsFromDocument(document).apply {
+            series.apply {
                 url = anime.url
                 fetch_type = FetchType.Seasons
             }
         } else {
             anime
         }
-        val updatedSeasons = if (fetchSeasons) parseSeasons(document) else seasons
+        val updatedSeasons = if (fetchSeasons) parseSeasons(document, series) else seasons
 
         return SAnimeSeasonUpdate(updatedAnime, updatedSeasons)
     }
 
-    private fun parseSeasons(document: Document): List<SAnime> {
-        val series = animeDetailsFromDocument(document)
+    private fun parseSeasons(document: Document, series: SAnime): List<SAnime> = document.select("#season-nav a.alphabet-link").mapNotNull { pill ->
+        val href = pill.attr("abs:href").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val label = pill.text()
+        val number = pill.attr("data-season-pill").toIntOrNull() ?: label.toIntOrNull()
 
-        return document.select("#season-nav a.alphabet-link").mapNotNull { pill ->
-            val href = pill.attr("abs:href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val label = pill.text().trim()
-            val number = pill.attr("data-season-pill").toIntOrNull() ?: label.toIntOrNull()
-
-            SAnime.create().apply {
-                setUrlWithoutDomain(href)
-                title = when {
-                    number == 0 -> "Filme"
-                    number != null -> "Staffel $number"
-                    else -> label
-                }
-                thumbnail_url = series.thumbnail_url
-                description = series.description
-                genre = series.genre
-                author = series.author
-                status = series.status
-                season_number = (number ?: 0).toDouble()
-                fetch_type = FetchType.Episodes
-                initialized = true
+        SAnime.create().apply {
+            url = pathOf(href)
+            title = when {
+                number == 0 -> "Filme"
+                number != null -> "Staffel $number"
+                else -> label
             }
+            thumbnail_url = series.thumbnail_url
+            description = series.description
+            genre = series.genre
+            author = series.author
+            status = series.status
+            season_number = (number ?: 0).toDouble()
+            fetch_type = FetchType.Episodes
+            initialized = true
         }
     }
 
@@ -168,13 +172,15 @@ abstract class AniWorld :
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
         val document = client.get(getAnimeUrl(anime), headers).useAsJsoup()
 
         val updatedAnime = if (fetchDetails) {
             animeDetailsFromDocument(document).apply {
                 url = anime.url
                 fetch_type = FetchType.Episodes
-                if (anime.title.isNotBlank()) title = anime.title
+                season_number = anime.season_number
+                if (anime.title.isNotEmpty()) title = anime.title
             }
         } else {
             anime
@@ -210,26 +216,34 @@ abstract class AniWorld :
         .reversed()
 
     private fun episodeFromRow(row: Element): SEpisode? {
-        val url = ONCLICK_URL_REGEX.find(row.attr("onclick"))?.groupValues?.get(1) ?: return null
-        val num = row.selectFirst("th.episode-number-cell")?.text()?.trim().orEmpty()
-        val name = row.selectFirst("strong.episode-title-ger")?.text()?.takeIf { it.isNotBlank() }
+        val rawUrl = ONCLICK_URL_REGEX.find(row.attr("onclick"))?.groupValues?.get(1)
+            ?: row.selectFirst("a[href*=/episode-]")?.absUrl("href")?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val path = pathOf(rawUrl)
+
+        val num = row.selectFirst("th.episode-number-cell")?.text().orEmpty()
+        val title = row.selectFirst("strong.episode-title-ger")?.text()?.takeIf { it.isNotEmpty() }
             ?: row.selectFirst("span.episode-title-eng")?.text().orEmpty()
 
         return SEpisode.create().apply {
-            this.url = url
+            url = path
             episode_number = num.toFloatOrNull() ?: 0f
-            this.name = if (url.contains("/staffel-0/")) {
-                "Film $num : $name"
-            } else {
-                val season = url.substringAfter("staffel-").substringBefore("/episode")
-                "Staffel $season Folge $num : $name"
+            name = buildString {
+                if (path.contains("/staffel-0/")) {
+                    append("Film $num")
+                } else {
+                    append("Staffel ${path.substringAfter("staffel-").substringBefore("/episode")} Folge $num")
+                }
+                if (title.isNotEmpty()) append(" : $title")
             }
         }
     }
 
     // ============================== Hosters ===============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.get(getEpisodeUrl(episode), headers).useAsJsoup()
+        val episodeUrl = getEpisodeUrl(episode)
+        val document = client.get(episodeUrl, headers).useAsJsoup()
+        val csrfToken = document.selectFirst("meta[name=csrf-token]")?.attr("content").orEmpty()
         val allowedHosters = PREF_HOSTER_NAMES - excludedHosters
 
         return document.select("button.hb-host-item[data-play-url]").mapNotNull { button ->
@@ -242,7 +256,8 @@ abstract class AniWorld :
             Hoster(
                 hosterUrl = button.attr("abs:data-play-url"),
                 hosterName = "$matchedHoster ($language)",
-                internalData = "$matchedHoster$INTERNAL_DATA_SEPARATOR$language",
+                internalData = listOf(matchedHoster, language, episodeUrl, csrfToken)
+                    .joinToString(INTERNAL_DATA_SEPARATOR),
             )
         }
     }
@@ -261,11 +276,13 @@ abstract class AniWorld :
     private val vidmolyExtractor by lazy { VidMolyExtractor(client, headers) }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val parts = hoster.internalData.split(INTERNAL_DATA_SEPARATOR, limit = 2)
+        val parts = hoster.internalData.split(INTERNAL_DATA_SEPARATOR, limit = 4)
         val matchedHoster = parts[0]
         val language = parts.getOrElse(1) { "?" }
+        val episodeUrl = parts.getOrElse(2) { "$baseUrl/" }
+        val csrfToken = parts.getOrElse(3) { "" }
 
-        val url = getRedirectedUrl(hoster.hosterUrl)
+        val url = resolveHosterUrl(hoster.hosterUrl, episodeUrl, csrfToken)
 
         return when (matchedHoster) {
             NAME_VOE -> voeExtractor.videosFromUrl(url, "($language) ")
@@ -278,15 +295,27 @@ abstract class AniWorld :
         } ?: emptyList()
     }
 
-    // /r?t=<token> redirects to the real hoster; tokens look per-request, so skip the cache
-    private suspend fun getRedirectedUrl(url: String): String {
-        val finalUrl = client.get(url, headers, CacheControl.FORCE_NETWORK).use {
-            it.request.url
+    private suspend fun resolveHosterUrl(playUrl: String, episodeUrl: String, csrfToken: String): String {
+        val siteHost = baseUrl.toHttpUrl().host
+        val pageHeaders = headers.newBuilder().add("Referer", episodeUrl).build()
+
+        val viaGet = client.get(playUrl, pageHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false)
+            .use { it.request.url }
+        if (viaGet.host != siteHost) return viaGet.toString()
+
+        val token = playUrl.toHttpUrl().queryParameter("t")
+        if (!token.isNullOrEmpty() && csrfToken.isNotEmpty()) {
+            val form = FormBody.Builder()
+                .add("_token", csrfToken)
+                .add("t", token)
+                .build()
+            val postHeaders = pageHeaders.newBuilder().add("Origin", baseUrl).build()
+            val viaPost = client.post("$baseUrl/r", postHeaders, form, ensureSuccess = false)
+                .use { it.request.url }
+            if (viaPost.host != siteHost) return viaPost.toString()
         }
-        if (finalUrl.host == baseUrl.toHttpUrl().host) {
-            throw Exception("Redirect did not leave the site (captcha gate or link page?)")
-        }
-        return finalUrl.toString()
+
+        throw Exception("Could not resolve the hoster link (the site may require a captcha)")
     }
 
     private fun getLanguage(langId: String) = LANGS[langId] ?: "?"
@@ -331,10 +360,10 @@ abstract class AniWorld :
     }
 
     companion object {
+        private val SERIES_PATH_REGEX = Regex("""/anime/(?:stream/)?[^/?#]+""")
+        private val ONCLICK_URL_REGEX = Regex("""window\.location='([^']+)'""")
 
         private val INVISIBLE_CHARS_REGEX = Regex("[\\u200B-\\u200D\\uFEFF]")
-        private val SERIES_PATH_REGEX = Regex("""/anime/[^/?#]+""")
-        private val ONCLICK_URL_REGEX = Regex("""window\.location='([^']+)'""")
 
         private const val INTERNAL_DATA_SEPARATOR = "|"
 
