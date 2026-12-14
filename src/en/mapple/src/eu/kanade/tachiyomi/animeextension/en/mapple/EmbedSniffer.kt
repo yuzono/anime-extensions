@@ -43,6 +43,9 @@ class EmbedSniffer(private val siteReferer: String) {
     suspend fun sniff(embedUrl: String): SniffedEmbed {
         val startedAt = SystemClock.elapsedRealtime()
         val diagnostics = EmbedDiagnostics()
+        if (!isSafePublicHttpUrl(embedUrl)) {
+            throw IllegalArgumentException("Embed URL is not a safe public HTTP(S) destination")
+        }
         mappleLog("embed: start url=${diagnosticUrl(embedUrl)} timeout=${TIMEOUT_MS}ms thread=${Thread.currentThread().name}")
         val result = CompletableDeferred<SniffedEmbed>()
         val subtitles = CopyOnWriteArrayList<String>()
