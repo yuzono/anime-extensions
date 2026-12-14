@@ -359,6 +359,7 @@ class EmbedSniffer(
         val cookieManager = CookieManager.getInstance()
         var currentUrl = request.url.toString()
         val originalScheme = request.url.scheme.orEmpty()
+        val originalHost = request.url.host.orEmpty()
         val forwardedHeaders = request.requestHeaders.filterKeys { name ->
             name.lowercase() !in setOf("host", "connection", "content-length", "accept-encoding", "cookie", "proxy-authorization", "proxy-connection", "upgrade")
         }
@@ -369,7 +370,13 @@ class EmbedSniffer(
                 return blockedResourceResponse()
             }
             val builder = Request.Builder().url(currentUrl).get()
-            forwardedHeaders.forEach { (name, value) -> runCatching { builder.header(name, value) } }
+            forwardedHeaders.forEach { (name, value) ->
+                // Never carry origin credentials across a redirect to a different host.
+                if (name.equals("Authorization", ignoreCase = true) &&
+                    !currentUrl.toHttpUrl().host.equals(originalHost, ignoreCase = true)
+                ) return@forEach
+                runCatching { builder.header(name, value) }
+            }
             cookieManager.getCookie(currentUrl)?.takeIf { it.isNotBlank() }?.let { builder.header("Cookie", it) }
             val response = try {
                 redirectSafeClient.newCall(builder.build()).execute()
@@ -377,6 +384,13 @@ class EmbedSniffer(
                 mappleLog("embed: GET proxy failed type=${e::class.simpleName} message=${diagnosticError(e.message)} url=${diagnosticUrl(currentUrl)}")
                 return WebResourceResponse("text/plain", "UTF-8", 502, "Upstream request failed", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
             }
+            // Persist cookies on redirect responses before closing them, then let the next hop
+            // obtain only cookies that CookieManager considers valid for its destination.
+            response.headers.values("Set-Cookie").forEach { cookie ->
+                cookieManager.setCookie(currentUrl, cookie)
+            }
+            cookieManager.flush()
+
             val location = response.header("Location")
             if (response.code in 300..399 && !location.isNullOrBlank()) {
                 val nextUrl = response.request.url.resolve(location)?.toString()
