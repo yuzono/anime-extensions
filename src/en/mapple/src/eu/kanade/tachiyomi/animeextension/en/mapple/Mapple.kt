@@ -1547,22 +1547,24 @@ abstract class Mapple :
             mappleLog("session: after warm-up -> HTTP ${response.code}")
         }
         val responseCode = response.code
-        if (responseCode == 200) {
-            val parsed = try {
-                response.parseAs<RequestTokenResponse>()
+        val parsed = if (responseCode == 200) {
+            try {
+                response.use { it.parseAs<RequestTokenResponse>() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 mappleLog("session: API response could not be decoded; falling back to WebView type=${e::class.simpleName}")
                 null
             }
-            if (parsed != null && !parsed.token.isNullOrBlank()) {
-                mappleLog("session: api-token-parsed tokenPresent=true rawExpiresIn=${parsed.expiresIn ?: "default"} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
-                return parsed
-            }
-            mappleLog("session: API returned no usable token; falling back to WebView")
+        } else {
+            response.close()
+            null
         }
-        response.close()
+        if (parsed != null && !parsed.token.isNullOrBlank()) {
+            mappleLog("session: api-token-parsed tokenPresent=true rawExpiresIn=${parsed.expiresIn ?: "default"} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
+            return parsed
+        }
+        mappleLog("session: API returned no usable token; falling back to WebView")
         diagStep = "page session (WebView)"
 
         // The site wants its browser check first. Let the real page run it in a WebView.
