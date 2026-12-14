@@ -1854,17 +1854,20 @@ abstract class Mapple :
             throw IOException("VixSrc embed page did not expose any trusted playlist URLs")
         }
 
-        // The embed-page URL, rather than only the site root, is required by some
-        // VixSrc HLS key and rendition requests.
+        // VixSrc's AES-128 key endpoint (/storage/enc.key) is served from
+        // the site origin and rejects some third-party player requests when
+        // they carry the nested embed URL as Referer. Use the first-party site
+        // root for media/key requests; keep the full embed URL on page/API fetches.
+        val mediaReferer = "$origin/"
         val streamHeaders = headers.newBuilder()
             .set("User-Agent", DEFAULT_USER_AGENT)
-            .set("Referer", embedPageUrl.toString())
+            .set("Referer", mediaReferer)
             .set("Origin", origin)
             .set("Accept", "*/*")
             .set("Accept-Language", "en-US,en;q=0.9")
             .build()
 
-        val referer = embedPageUrl.toString()
+        val referer = mediaReferer
         for ((index, playlistUrl) in playlistUrls.withIndex()) {
             currentCoroutineContext().ensureActive()
             if (!isSafePublicHttpUrl(playlistUrl)) continue
