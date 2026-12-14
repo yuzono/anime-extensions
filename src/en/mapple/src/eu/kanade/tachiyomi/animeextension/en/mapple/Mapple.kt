@@ -1184,7 +1184,9 @@ abstract class Mapple :
             }
             customJson.decodeFromString<VidSrcSourceResponseDto>(response.body?.string().orEmpty())
         }
-        val source = sourceResponse.data?.source?.takeIf(String::isNotBlank)
+        val sourceData = sourceResponse.data
+            ?: throw IOException("VidSrc source API returned no data")
+        val source = sourceData.source?.takeIf(String::isNotBlank)
             ?: throw IOException("VidSrc source API returned no stream URL")
         if (!isSafePublicHttpUrl(source)) {
             throw IOException("VidSrc returned a non-public or invalid stream URL")
@@ -1196,7 +1198,7 @@ abstract class Mapple :
             .set("Referer", "$siteOrigin/")
             .set("Accept", "*/*")
             .build()
-        val subtitles = sourceResponse.data.subtitles.mapNotNull {
+        val subtitles = sourceData.subtitles.mapNotNull {
             val url = it.file.takeIf(String::isNotBlank) ?: return@mapNotNull null
             if (!isSafePublicHttpUrl(url)) return@mapNotNull null
             Track(url, it.label?.takeIf(String::isNotBlank) ?: "Unknown")
