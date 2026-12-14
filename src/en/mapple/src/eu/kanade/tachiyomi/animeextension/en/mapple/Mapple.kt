@@ -557,10 +557,9 @@ abstract class Mapple :
                     mappleLog("video: server1-token-state server=${hoster.hosterName} sharedTokens=${serverOneTokens != null} requestTokenPresent=${data.requestToken.isNotBlank()} playbackTokenPresent=${data.playbackToken.isNotBlank()}")
                     val tokens = serverOneTokens ?: run {
                         val tokenStarted = System.nanoTime()
-                        val requestToken = getRequestToken()
-                        val playbackToken = getPlaybackToken(data.episodeData, requestToken)
+                        val tokens = getPlaybackToken(data.episodeData, getRequestToken())
                         mappleLog("video: token-refresh-complete server=${hoster.hosterName} elapsedMs=${(System.nanoTime() - tokenStarted) / 1_000_000}")
-                        requestToken to playbackToken
+                        tokens
                     }
                     data = data.copy(requestToken = tokens.first, playbackToken = tokens.second)
                 }
@@ -703,8 +702,7 @@ abstract class Mapple :
 
     private suspend fun refreshSessionTokens(data: HosterInternalData): HosterInternalData {
         invalidateSessionToken(data.requestToken)
-        val requestToken = getRequestToken()
-        val playbackToken = getPlaybackToken(data.episodeData, requestToken)
+        val (requestToken, playbackToken) = getPlaybackToken(data.episodeData, getRequestToken())
         return data.copy(requestToken = requestToken, playbackToken = playbackToken)
     }
 
@@ -806,8 +804,7 @@ abstract class Mapple :
                     val preparationStarted = System.nanoTime()
                     mappleLog("preload: server1-preparation-start episode=${episodeData.tmdbId}")
                     val tokens = try {
-                        val requestToken = getRequestToken()
-                        requestToken to getPlaybackToken(episodeData, requestToken)
+                        getPlaybackToken(episodeData, getRequestToken())
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -1376,16 +1373,16 @@ abstract class Mapple :
     private suspend fun getPlaybackToken(
         episodeData: EpisodeData,
         requestToken: String,
-    ): String {
+    ): Pair<String, String> {
         return try {
-            getPlaybackTokenOnce(episodeData, requestToken)
+            requestToken to getPlaybackTokenOnce(episodeData, requestToken)
         } catch (e: PlaybackSessionRejectedException) {
             mappleLog("playback-session: rejected-request-token; invalidating and retrying once")
             invalidateSessionToken(requestToken)
             val refreshedToken = getRequestToken()
             if (refreshedToken == requestToken) throw e
             try {
-                getPlaybackTokenOnce(episodeData, refreshedToken)
+                refreshedToken to getPlaybackTokenOnce(episodeData, refreshedToken)
             } catch (retryError: PlaybackSessionRejectedException) {
                 invalidateSessionToken(refreshedToken)
                 throw retryError
