@@ -25,6 +25,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.URI
 import kotlin.coroutines.resume
 
 private val diagnosticSequence = java.util.concurrent.atomic.AtomicLong(0)
@@ -266,5 +269,57 @@ class SiteSessionLoader(
         const val READ_SESSION_JS =
             "(function(){var t=window.__REQUEST_TOKEN__,e=window.__REQUEST_TOKEN_EXPIRES_AT__;" +
                 "return (typeof t==='string'&&typeof e==='number')?(t+'|'+e):'';})()"
+    }
+}
+
+
+/**
+ * Rejects non-public destinations before a URL is handed to a WebView or media parser.
+ * The media OkHttp client also checks the connected socket address, which closes the
+ * DNS-rebinding gap for requests made through that client.
+ */
+internal fun isSafePublicHttpUrl(rawUrl: String): Boolean = runCatching {
+    val uri = URI(rawUrl)
+    if (uri.scheme !in listOf("http", "https") || uri.host.isNullOrBlank() ||
+        uri.userInfo != null || uri.port > 65535
+    ) {
+        return@runCatching false
+    }
+    InetAddress.getAllByName(uri.host).isNotEmpty() &&
+        InetAddress.getAllByName(uri.host).all(::isPublicNetworkAddress)
+}.getOrDefault(false)
+
+internal fun isPublicNetworkAddress(address: InetAddress): Boolean {
+    if (address.isAnyLocalAddress || address.isLoopbackAddress ||
+        address.isLinkLocalAddress || address.isSiteLocalAddress ||
+        address.isMulticastAddress
+    ) return false
+
+    val bytes = address.address.map { it.toInt() and 0xFF }
+    return if (address is Inet4Address) {
+        val a = bytes[0]
+        val b = bytes[1]
+        when {
+            a == 0 || a == 10 || a == 127 -> false
+            a == 100 && b in 64..127 -> false // Shared address space (100.64/10)
+            a == 169 && b == 254 -> false
+            a == 172 && b in 16..31 -> false
+            a == 192 && b == 0 -> false
+            a == 192 && b == 168 -> false
+            a == 198 && b in 18..19 -> false // Benchmarking
+            a >= 224 -> false
+            else -> true
+        }
+    } else {
+        // IPv6 unique-local fc00::/7 and IPv4-mapped/compatible forms.
+        val first = bytes.firstOrNull() ?: return false
+        if (first and 0xFE == 0xFC) return false
+        val mappedV4 = bytes.size == 16 && bytes.take(10).all { it == 0 } &&
+            bytes[10] == 0xFF && bytes[11] == 0xFF
+        if (mappedV4) {
+            val v4 = InetAddress.getByAddress(bytes.takeLast(4).map(Int::toByte).toByteArray())
+            return isPublicNetworkAddress(v4)
+        }
+        true
     }
 }
