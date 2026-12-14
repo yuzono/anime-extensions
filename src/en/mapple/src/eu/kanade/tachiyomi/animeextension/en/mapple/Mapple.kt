@@ -128,6 +128,16 @@ abstract class Mapple :
             .build()
     }
 
+
+    // External API calls carrying seeds or API keys must not forward credentials through redirects.
+    // Keep the same DNS/socket destination checks as mediaClient, but require the API to respond
+    // directly instead of following a cross-origin redirect.
+    private val protectedApiClient by lazy {
+        mediaClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
     override val supportsLatest = true
 
     private val customJson by lazy { Json { explicitNulls = false; ignoreUnknownKeys = true } }
@@ -943,7 +953,7 @@ abstract class Mapple :
         val seedStarted = System.nanoTime()
         mappleLog("videasy: seed-start mediaId=${episodeData.tmdbId} type=${episodeData.type} url=${diagnosticUrl("$VIDEASY_API_BASE/seed")}")
         val seed = try {
-            mediaClient.get("$VIDEASY_API_BASE/seed?mediaId=${episodeData.tmdbId}", apiHeaders).use { response ->
+            protectedApiClient.get("$VIDEASY_API_BASE/seed?mediaId=${episodeData.tmdbId}", apiHeaders).use { response ->
                 mappleLog("videasy: seed-response status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
                 response.parseAs<VideasySeedDto>().seed.also {
                     mappleLog("videasy: seed-success seedPresent=${it.isNotBlank()} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
@@ -983,7 +993,7 @@ abstract class Mapple :
                     addQueryParameter("seed", seed)
                 }.build()
                 mappleLog("videasy: sources-request backend=$backend url=${diagnosticUrl(url.toString())}")
-                val encrypted = mediaClient.get(url, apiHeaders).use { response ->
+                val encrypted = protectedApiClient.get(url, apiHeaders).use { response ->
                     mappleLog("videasy: sources-response backend=$backend status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
                     response.body?.string().orEmpty()
                 }
@@ -999,7 +1009,7 @@ abstract class Mapple :
                 ).toJsonRequestBody(customJson)
                 val decryptStarted = System.nanoTime()
                 mappleLog("videasy: decrypt-start backend=$backend endpoint=${diagnosticUrl(VIDEASY_DECRYPTION_URL)}")
-                val decrypted = mediaClient.post(VIDEASY_DECRYPTION_URL, headers, decryptionBody)
+                val decrypted = protectedApiClient.post(VIDEASY_DECRYPTION_URL, headers, decryptionBody)
                     .parseAs<VideasyDecryptionDto>().result
                 mappleLog("videasy: decrypt-success backend=$backend sources=${decrypted.sources?.size ?: 0} streams=${decrypted.streams?.size ?: 0} legacyUrl=${!decrypted.url.isNullOrBlank()} subtitles=${decrypted.subtitles.size} elapsedMs=${(System.nanoTime() - decryptStarted) / 1_000_000}")
                 val subtitles = decrypted.subtitles.mapNotNull { subtitle ->
@@ -1558,7 +1568,7 @@ abstract class Mapple :
                 .coerceIn(0, 100)
             val preferredSubLang = preferences.subLangPref.trim()
 
-            val subtitles = client.get(subUrl).use { response ->
+            val subtitles = protectedApiClient.get(subUrl).use { response ->
                 mappleLog("subtitles: http-response status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
                 response.parseAs<List<SubtitleDto>>()
             }.asSequence()
