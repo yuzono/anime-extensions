@@ -29,9 +29,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-data class SniffedEmbed(val streamUrls: List<String>, val subtitleUrls: List<String>)
+data class SniffedEmbed(
+    val streamUrls: List<String>,
+    val subtitleUrls: List<String>,
+    val validatedStreamUrl: String? = null,
+)
 
 /**
  * Opens a third-party embed player (the site's Servers 2-6) in a hidden WebView, nudges it to start
@@ -130,6 +135,7 @@ class EmbedSniffer(private val siteReferer: String) {
         val embedHost = embedUrl.toHttpUrl().host
         val validatedMainFrameHosts = ConcurrentHashMap.newKeySet<String>().apply { add(embedHost) }
         val validatingMainFrameHosts = ConcurrentHashMap.newKeySet<String>()
+        val mainFrameNavigationGeneration = AtomicLong(0)
         val tapsScheduled = AtomicBoolean(false)
 
         with(webView.settings) {
@@ -190,7 +196,7 @@ class EmbedSniffer(private val siteReferer: String) {
                                     try {
                                         if (validateCandidate(url)) {
                                             mappleLog("embed: candidate-validated attempt=$attempt url=${diagnosticUrl(url)}")
-                                            result.complete(SniffedEmbed(streams.toList(), subtitles.toList()))
+                                            result.complete(SniffedEmbed(streams.toList(), subtitles.toList(), validatedStreamUrl = url))
                                         } else {
                                             mappleLog("embed: candidate-rejected attempt=$attempt url=${diagnosticUrl(url)}")
                                         }
@@ -223,6 +229,7 @@ class EmbedSniffer(private val siteReferer: String) {
                 val validScheme = request.url.scheme in listOf("http", "https")
                 val allowed = validScheme && allowedHost && targetHost in validatedMainFrameHosts
                 if (allowed) {
+                    mainFrameNavigationGeneration.incrementAndGet()
                     diagnostics.lastMainFrame.set(targetUrl)
                     mappleLog("embed: main-frame navigation allowed source=$embedHost target=$targetHost url=${diagnosticUrl(targetUrl)}")
                 } else if (validScheme && allowedHost) {
@@ -230,13 +237,18 @@ class EmbedSniffer(private val siteReferer: String) {
                     // navigation, resolve on IO, then retry it once the host has been validated.
                     diagnostics.blockedNavigation.incrementAndGet()
                     if (validatingMainFrameHosts.add(targetHost)) {
+                        val deferredGeneration = mainFrameNavigationGeneration.get()
                         validationScope.launch {
                             val safe = isSafePublicHttpUrl(targetUrl)
                             validatingMainFrameHosts.remove(targetHost)
                             if (safe) {
                                 validatedMainFrameHosts.add(targetHost)
                                 withContext(Dispatchers.Main.immediate) {
-                                    webView.loadUrl(targetUrl)
+                                    if (mainFrameNavigationGeneration.get() == deferredGeneration) {
+                                        webView.loadUrl(targetUrl)
+                                    } else {
+                                        mappleLog("embed: deferred-navigation-skipped reason=newer-navigation-accepted target=$targetHost")
+                                    }
                                 }
                             } else {
                                 diagnostics.lastError.set("blocked non-public main-frame destination")
