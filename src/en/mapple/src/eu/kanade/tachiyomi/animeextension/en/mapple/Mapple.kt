@@ -212,6 +212,21 @@ abstract class Mapple :
     )
 
     @Serializable
+    private data class VidLinkEncodeDto(val result: String? = null)
+
+    @Serializable
+    private data class VidLinkResponseDto(val stream: VidLinkStreamDto? = null)
+
+    @Serializable
+    private data class VidLinkStreamDto(
+        val playlist: String? = null,
+        val qualities: Map<String, VidLinkQualityDto> = emptyMap(),
+    )
+
+    @Serializable
+    private data class VidLinkQualityDto(val url: String? = null)
+
+    @Serializable
     private data class VixSrcApiDto(val src: String = "")
 
     @Serializable
@@ -1391,6 +1406,163 @@ abstract class Mapple :
     }
 
     /**
+     * Resolve VidLink's current API using its token-generation endpoint. The API
+     * exposes either a master playlist or a set of quality-specific media URLs.
+     */
+    private suspend fun getVidLinkVideos(
+        hoster: Hoster,
+        episodeData: EpisodeData,
+    ): List<Video> {
+        val mediaType = if (episodeData.type == "tv") "tv" else "movie"
+        val encodedIdUrl = VIDLINK_ENCRYPTION_URL.toHttpUrl().newBuilder()
+            .addQueryParameter("text", episodeData.tmdbId)
+            .build()
+        val apiHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Accept", "application/json")
+            .build()
+        val encodedId = protectedApiClient.newCall(
+            Request.Builder().url(encodedIdUrl).headers(apiHeaders).get().build(),
+        ).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("VidLink token endpoint returned HTTP ${response.code}")
+            }
+            customJson.decodeFromString<VidLinkEncodeDto>(response.body?.string().orEmpty())
+                .result?.takeIf(String::isNotBlank)
+                ?: throw IOException("VidLink token endpoint returned no encoded ID")
+        }
+
+        val apiUrl = VIDLINK_BASE_URL.toHttpUrl().newBuilder().apply {
+            addPathSegment("api")
+            addPathSegment("b")
+            addPathSegment(mediaType)
+            addPathSegment(encodedId)
+            if (mediaType == "tv") {
+                addPathSegment(episodeData.season ?: "1")
+                addPathSegment(episodeData.episode ?: "1")
+            }
+            addQueryParameter("multiLang", "0")
+        }.build()
+        val playerHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Referer", "$VIDLINK_BASE_URL/")
+            .set("Origin", VIDLINK_BASE_URL)
+            .set("Accept", "application/json")
+            .build()
+        val payload = protectedApiClient.newCall(
+            Request.Builder().url(apiUrl).headers(playerHeaders).get().build(),
+        ).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("VidLink stream API returned HTTP ${response.code}")
+            }
+            customJson.decodeFromString<VidLinkResponseDto>(response.body?.string().orEmpty())
+        }
+        val stream = payload.stream ?: throw IOException("VidLink returned no stream data")
+        val streamHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Referer", "$VIDLINK_BASE_URL/")
+            .set("Origin", VIDLINK_BASE_URL)
+            .set("Accept", "*/*")
+            .build()
+        val videos = mutableListOf<Video>()
+
+        // Newer API responses expose direct MP4 URLs by quality. Probe each URL before
+        // presenting it because some provider CDN hosts can return dead or HTML responses.
+        for ((quality, entry) in stream.qualities.entries.sortedByDescending {
+            when (it.key.lowercase()) {
+                "4k", "2160", "2160p" -> 2160
+                "1440", "1440p" -> 1440
+                "1080", "1080p" -> 1080
+                "720", "720p" -> 720
+                "576", "576p" -> 576
+                "480", "480p" -> 480
+                "360", "360p" -> 360
+                "240", "240p" -> 240
+                else -> 0
+            }
+        }) {
+            currentCoroutineContext().ensureActive()
+            val url = entry.url?.takeIf(String::isNotBlank) ?: continue
+            if (!isSafePublicHttpUrl(url)) {
+                mappleLog("vidlink: quality-rejected quality=$quality reason=unsafe-url")
+                continue
+            }
+            if (!probeDirectMedia(url, streamHeaders, hoster.hosterName)) {
+                mappleLog("vidlink: quality-rejected quality=$quality reason=media-probe-failed")
+                continue
+            }
+            val label = when (quality.lowercase()) {
+                "4k", "2160", "2160p" -> "2160p"
+                "1440", "1440p" -> "1440p"
+                "1080", "1080p" -> "1080p"
+                "720", "720p" -> "720p"
+                "576", "576p" -> "576p"
+                "480", "480p" -> "480p"
+                "360", "360p" -> "360p"
+                "240", "240p" -> "240p"
+                else -> quality
+            }
+            videos += Video(
+                videoUrl = url,
+                videoTitle = "${hoster.hosterName} - $label",
+                headers = streamHeaders,
+            )
+        }
+
+        // Older VidLink responses expose one HLS playlist instead of quality URLs.
+        val playlist = stream.playlist?.takeIf(String::isNotBlank)
+        if (playlist != null && isSafePublicHttpUrl(playlist)) {
+            when (readManifestType(playlist, streamHeaders, hoster.hosterName)) {
+                ManifestType.HLS -> {
+                    val variants = playlistUtils.extractFromHls(
+                        playlistUrl = playlist,
+                        referer = "$VIDLINK_BASE_URL/",
+                        videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
+                        masterHeaders = streamHeaders,
+                        videoHeaders = streamHeaders,
+                    )
+                    if (variants.isNotEmpty()) videos += variants
+                    if (variants.none { it.videoUrl == playlist }) {
+                        videos.add(
+                            0,
+                            Video(
+                                videoUrl = playlist,
+                                videoTitle = "${hoster.hosterName} - Auto (adaptive)",
+                                headers = streamHeaders,
+                            ),
+                        )
+                    }
+                }
+                ManifestType.DASH -> {
+                    val variants = playlistUtils.extractFromDash(
+                        mpdUrl = playlist,
+                        videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
+                        mpdHeaders = streamHeaders,
+                        videoHeaders = streamHeaders,
+                        referer = "$VIDLINK_BASE_URL/",
+                    )
+                    if (variants.isNotEmpty()) videos += variants
+                    if (variants.none { it.videoUrl == playlist }) {
+                        videos.add(
+                            0,
+                            Video(
+                                videoUrl = playlist,
+                                videoTitle = "${hoster.hosterName} - Auto (adaptive)",
+                                headers = streamHeaders,
+                            ),
+                        )
+                    }
+                }
+                null -> mappleLog("vidlink: playlist-rejected reason=unrecognized-manifest")
+            }
+        } else if (playlist != null) {
+            mappleLog("vidlink: playlist-rejected reason=unsafe-url")
+        }
+
+        return videos.distinctBy { it.videoUrl }
+    }
+
+    /**
      * Resolve VixSrc through its public API and embed page, then pass the tokenized
      * master playlist directly to the native HLS extractor.
      */
@@ -1725,6 +1897,25 @@ abstract class Mapple :
             } catch (e: Exception) {
                 mappleLog("vidfast: direct-api-failed type=${e::class.simpleName} message=${diagnosticError(e.message)}; falling back to WebView")
                 mappleLogError("vidfast: direct-api-stack", e)
+            }
+        }
+
+        // VidLink's current API returns either a playlist or per-quality direct URLs.
+        // Resolve it natively to avoid relying on WebView interception for media requests.
+        if (hoster.hosterName.startsWith("Server 3")) {
+            try {
+                mappleLog("vidlink: direct-api-start type=${embedData.episodeData.type} mediaId=${embedData.episodeData.tmdbId}")
+                val directVideos = getVidLinkVideos(hoster, embedData.episodeData)
+                if (directVideos.isNotEmpty()) {
+                    mappleLog("vidlink: direct-api-success videos=${directVideos.size}")
+                    return directVideos
+                }
+                mappleLog("vidlink: direct-api-empty; falling back to WebView")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mappleLog("vidlink: direct-api-failed type=${e::class.simpleName} message=${diagnosticError(e.message)}; falling back to WebView")
+                mappleLogError("vidlink: direct-api-stack", e)
             }
         }
 
@@ -2565,6 +2756,8 @@ abstract class Mapple :
 
         private const val EMBED_PREFIX = "embed|"
         private val VIXSRC_PLAYLIST_HOSTS = setOf("vixsrc.to", "vixcloud.co")
+        private const val VIDLINK_BASE_URL = "https://vidlink.pro"
+        private const val VIDLINK_ENCRYPTION_URL = "https://enc-dec.app/api/enc-vidlink"
         private const val VIDFAST_BASE_URL = "https://vidfast.vc"
         private const val VIDFAST_DECRYPTION_BASE = "https://enc-dec.app/api"
         private const val VIDEASY_API_BASE = "https://api.wecollege.net"
