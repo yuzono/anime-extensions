@@ -192,6 +192,7 @@ class EpisodeDto(
 class RequestTokenResponse(
     val token: String,
     val expiresIn: Long = 21_600_000L,
+    @kotlinx.serialization.Transient val expiresInIsMilliseconds: Boolean = false,
 )
 
 @Serializable
