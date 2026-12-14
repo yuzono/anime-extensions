@@ -975,6 +975,10 @@ abstract class Mapple :
                     val label = { resolvedQuality: String -> "${hoster.hosterName} - $backend - $resolvedQuality" }
                     val streamPath = streamUrl.substringBefore('?').lowercase()
                     if (streamPath.endsWith(".mp4") || streamPath.endsWith(".m4v")) {
+                        if (!probeDirectMedia(streamUrl, streamHeaders, hoster.hosterName)) {
+                            mappleLog("videasy: source-skipped backend=$backend quality=$quality reason=failed-direct-media-probe url=${diagnosticUrl(streamUrl)}")
+                            continue
+                        }
                         results += Video(
                             videoUrl = streamUrl,
                             videoTitle = label(quality),
