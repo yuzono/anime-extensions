@@ -1797,13 +1797,40 @@ abstract class Mapple :
         ) {
             throw IOException("VixSrc returned an untrusted or non-public playlist URL")
         }
-        val playlistUrl = playlistBase.newBuilder()
-            .setQueryParameter("token", token)
-            .setQueryParameter("expires", expires)
-            .setQueryParameter("h", "1")
-            .setQueryParameter("lang", "en")
-            .build()
-            .toString()
+        // VixSrc only permits the FHD rendition set when the embed session
+        // explicitly advertises it. Sending h=1 unconditionally can make the
+        // playlist endpoint reject otherwise playable sessions.
+        val canPlayFhd = VIXSRC_CAN_PLAY_FHD_REGEX.find(html)
+            ?.groupValues?.get(1)
+            ?.equals("true", ignoreCase = true) == true
+
+        fun buildPlaylistUrl(baseUrl: HttpUrl): String {
+            val builder = baseUrl.newBuilder()
+                .setQueryParameter("token", token)
+                .setQueryParameter("expires", expires)
+                .setQueryParameter("lang", "en")
+            if (canPlayFhd) builder.setQueryParameter("h", "1")
+            return builder.build().toString()
+        }
+
+        // The embed can advertise several mirror playlists. Try its active
+        // mirror first, then the remaining mirrors, and finally masterPlaylist.
+        val mirrorPlaylists = VIXSRC_SERVERS_REGEX.findAll(html).mapNotNull { match ->
+            val rawUrl = match.groupValues[3]
+                .replace("\\/", "/")
+                .replace("\\u0026", "&")
+            val mirrorBase = originUrl.resolve(rawUrl) ?: return@mapNotNull null
+            if (mirrorBase.scheme != "https" ||
+                mirrorBase.host !in VIXSRC_PLAYLIST_HOSTS ||
+                !isSafePublicHttpUrl(mirrorBase.toString())
+            ) {
+                return@mapNotNull null
+            }
+            val active = match.groupValues[2].trim().let { it == "true" || it == "1" }
+            Triple(match.groupValues[1], active, buildPlaylistUrl(mirrorBase))
+        }.sortedByDescending { it.second }.toList()
+        val playlistUrls = (mirrorPlaylists.map { it.third } + buildPlaylistUrl(playlistBase))
+            .distinct()
 
         // The embed-page URL, rather than only the site root, is required by some
         // VixSrc HLS key and rendition requests.
@@ -1814,45 +1841,48 @@ abstract class Mapple :
             .set("Accept", "*/*")
             .set("Accept-Language", "en-US,en;q=0.9")
             .build()
-        if (!isSafePublicHttpUrl(playlistUrl)) {
-            throw IOException("VixSrc generated an invalid playlist URL")
-        }
 
         val referer = embedPageUrl.toString()
-        return when (readManifestType(playlistUrl, streamHeaders, hoster.hosterName)) {
-            ManifestType.HLS -> {
-                val variants = playlistUtils.extractFromHls(
-                    playlistUrl = playlistUrl,
-                    referer = referer,
-                    videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
-                    subtitleList = emptyList(),
-                    masterHeaders = streamHeaders,
-                    videoHeaders = streamHeaders,
-                )
-                val adaptive = Video(
-                    videoUrl = playlistUrl,
-                    videoTitle = "${hoster.hosterName} - Auto (adaptive)",
-                    headers = streamHeaders,
-                )
-                if (variants.any { it.videoUrl == playlistUrl }) variants else listOf(adaptive) + variants
+        for ((index, playlistUrl) in playlistUrls.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            if (!isSafePublicHttpUrl(playlistUrl)) continue
+            try {
+                val variants = when (readManifestType(playlistUrl, streamHeaders, hoster.hosterName)) {
+                    ManifestType.HLS -> playlistUtils.extractFromHls(
+                        playlistUrl = playlistUrl,
+                        referer = referer,
+                        videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
+                        subtitleList = emptyList(),
+                        masterHeaders = streamHeaders,
+                        videoHeaders = streamHeaders,
+                    )
+                    ManifestType.DASH -> playlistUtils.extractFromDash(
+                        mpdUrl = playlistUrl,
+                        videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
+                        mpdHeaders = streamHeaders,
+                        videoHeaders = streamHeaders,
+                        referer = referer,
+                    )
+                    null -> emptyList()
+                }.filter { isSafePublicHttpUrl(it.videoUrl) }
+
+                if (variants.isNotEmpty()) {
+                    mappleLog("vixsrc: playlist-selected candidate=${index + 1} mirrors=${playlistUrls.size} canPlayFhd=$canPlayFhd variants=${variants.size}")
+                    val adaptive = Video(
+                        videoUrl = playlistUrl,
+                        videoTitle = "${hoster.hosterName} - Auto (adaptive)",
+                        headers = streamHeaders,
+                    )
+                    return if (variants.any { it.videoUrl == playlistUrl }) variants else listOf(adaptive) + variants
+                }
+                mappleLog("vixsrc: playlist-empty candidate=${index + 1} canPlayFhd=$canPlayFhd")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mappleLog("vixsrc: playlist-failed candidate=${index + 1} type=${e::class.simpleName} message=${diagnosticError(e.message)}")
             }
-            ManifestType.DASH -> {
-                val variants = playlistUtils.extractFromDash(
-                    mpdUrl = playlistUrl,
-                    videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
-                    mpdHeaders = streamHeaders,
-                    videoHeaders = streamHeaders,
-                    referer = referer,
-                )
-                val adaptive = Video(
-                    videoUrl = playlistUrl,
-                    videoTitle = "${hoster.hosterName} - Auto (adaptive)",
-                    headers = streamHeaders,
-                )
-                if (variants.any { it.videoUrl == playlistUrl }) variants else listOf(adaptive) + variants
-            }
-            null -> throw IOException("VixSrc playlist did not return a valid HLS or DASH manifest")
         }
+        throw IOException("VixSrc did not return a usable HLS or DASH playlist from ${playlistUrls.size} candidate(s)")
     }
 
     /**
@@ -2897,6 +2927,8 @@ abstract class Mapple :
 
         private const val EMBED_PREFIX = "embed|"
         private val VIXSRC_PLAYLIST_HOSTS = setOf("vixsrc.to", "vixcloud.co")
+        private val VIXSRC_CAN_PLAY_FHD_REGEX = Regex("""window\\.canPlayFHD\\s*=\\s*(\\w+)""")
+        private val VIXSRC_SERVERS_REGEX = Regex("""\\{"name":"([^"]+)","active":([^,]+),"url":"([^"]+)"\\}""")
         private const val VIDLINK_BASE_URL = "https://vidlink.pro"
         private const val VIDLINK_ENCRYPTION_URL = "https://enc-dec.app/api/enc-vidlink"
         private const val VIDLINK_DASH_HOST = "sacdn.hakunaymatata.com"
