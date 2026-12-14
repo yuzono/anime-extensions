@@ -1330,7 +1330,7 @@ abstract class Mapple :
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            mappleLog("vidfast: staged-handshake-unavailable type=${e::class.simpleName} message=${diagnosticError(e.message)}; trying version=1 handshake")
+            mappleLog("vidfast: staged-handshake-unavailable type=${e::class.simpleName} message=${diagnosticError(e.message)}; trying legacy handshake")
             val legacyUrl = VIDFAST_DECRYPTION_BASE.toHttpUrl().newBuilder()
                 .addPathSegment("enc-vidfast")
                 .addQueryParameter("text", token)
@@ -2935,7 +2935,7 @@ abstract class Mapple :
             "Ares" to "s16",
         ).map { (god, key) -> HosterEntry("Server 1 - $god", key) }
 
-        // Servers 2-6 = the site's third-party embed players, with the site's own descriptions.
+        // Remaining numbered servers use third-party embed players, with the site's own descriptions.
         // Server 3 serves DASH (an MPD manifest plus fragmented media segments).
         // Embed manifests are validated by content before selecting the HLS or DASH extractor.
         private class EmbedServer(val number: Int, val description: String, val baseUrl: String) {
