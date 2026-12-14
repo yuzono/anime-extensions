@@ -133,6 +133,19 @@ class EmbedSniffer(private val siteReferer: String) {
                 val url = request.url.toString()
                 val lower = url.lowercase()
                 diagnostics.requestCount.incrementAndGet()
+                if (request.url.scheme in listOf("http", "https") && !isSafePublicHttpUrl(url)) {
+                    diagnostics.blockedNavigation.incrementAndGet()
+                    diagnostics.lastError.set("blocked non-public resource destination")
+                    mappleLog("embed: resource BLOCKED reason=non-public-destination url=${diagnosticUrl(url)}")
+                    return WebResourceResponse(
+                        "text/plain",
+                        "UTF-8",
+                        403,
+                        "Blocked",
+                        emptyMap(),
+                        java.io.ByteArrayInputStream(ByteArray(0)),
+                    )
+                }
                 when {
                     SUBTITLE_EXTENSIONS.any { lower.contains(it) } && SUBTITLE_SKIP.none { lower.contains(it) } -> {
                         if (subtitles.size < MAX_SUBTITLES && url !in subtitles) {
@@ -169,7 +182,10 @@ class EmbedSniffer(private val siteReferer: String) {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
                 val targetHost = request.url.host.orEmpty().lowercase()
-                val allowed = sameSite(targetHost, embedHost) || isTrustedHostAlias(embedHost, targetHost)
+                val targetUrl = request.url.toString()
+                val allowed = request.url.scheme in listOf("http", "https") &&
+                    isSafePublicHttpUrl(targetUrl) &&
+                    (sameSite(targetHost, embedHost) || isTrustedHostAlias(embedHost, targetHost))
                 if (allowed) {
                     diagnostics.lastMainFrame.set(request.url.toString())
                     mappleLog("embed: main-frame navigation allowed source=$embedHost target=$targetHost url=${diagnosticUrl(request.url.toString())}")
