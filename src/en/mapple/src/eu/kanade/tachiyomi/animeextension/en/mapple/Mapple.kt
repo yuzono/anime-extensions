@@ -59,6 +59,7 @@ import okhttp3.Response
 import okio.Buffer
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -482,7 +483,7 @@ abstract class Mapple :
                 mappleLog("video-list: preload-return server=${hoster.hosterName} videos=${videos.size} waitMs=${(System.nanoTime() - startedAt) / 1_000_000}")
                 if (videos.isEmpty()) {
                     synchronized(preloadLock) {
-                        if (hosterPreloads[hoster.internalData] === preload) {
+                        if (hosterPreloads[hoster.internalData] === preloadRef.get()) {
                             hosterPreloads.remove(hoster.internalData)
                         }
                     }
@@ -812,8 +813,8 @@ abstract class Mapple :
             selectedHosters.forEach { hoster ->
                 if (hosterPreloads[hoster.internalData] == null) {
                     mappleLog("preload: schedule preferred server=${hoster.hosterName}")
-                    lateinit var preload: Deferred<List<Video>>
-                    preload = preloadScope.async(start = CoroutineStart.LAZY) {
+                    val preloadRef = AtomicReference<Deferred<List<Video>>?>()
+                    val preload = preloadScope.async(start = CoroutineStart.LAZY) {
                         val jobStarted = System.nanoTime()
                         mappleLog("preload: job-start server=${hoster.hosterName}")
                         try {
@@ -850,6 +851,7 @@ abstract class Mapple :
                             throw e
                         }
                     }
+                    preloadRef.set(preload)
                     hosterPreloads[hoster.internalData] = preload
                     preload.start()
                 }
