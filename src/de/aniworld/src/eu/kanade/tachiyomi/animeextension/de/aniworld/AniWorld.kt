@@ -150,9 +150,9 @@ abstract class AniWorld :
         SAnime.create().apply {
             url = pathOf(href)
             title = when {
-                number == 0 -> "Filme"
-                number != null -> "Staffel $number"
-                else -> label
+                number == 0 -> "${series.title} Filme"
+                number != null -> "${series.title} Staffel $number"
+                else -> "${series.title} $label"
             }
             thumbnail_url = series.thumbnail_url
             description = series.description
@@ -227,7 +227,7 @@ abstract class AniWorld :
 
         return SEpisode.create().apply {
             url = path
-            episode_number = num.toFloatOrNull() ?: 0f
+            episode_number = num.toFloatOrNull() ?: 1f
             name = buildString {
                 if (path.contains("/staffel-0/")) {
                     append("Film $num")
