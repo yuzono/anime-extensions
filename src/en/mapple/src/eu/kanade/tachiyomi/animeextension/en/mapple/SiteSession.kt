@@ -318,9 +318,10 @@ internal fun isPublicNetworkAddress(address: InetAddress): Boolean {
         val mappedV4 = bytes.size == 16 && bytes.take(10).all { it == 0 } &&
             bytes[10] == 0xFF && bytes[11] == 0xFF
         if (mappedV4) {
-            val v4 = InetAddress.getByAddress(bytes.takeLast(4).map(Int::toByte).toByteArray())
+            val v4 = InetAddress.getByAddress(bytes.takeLast(4).map { it.toByte() }.toByteArray())
             return isPublicNetworkAddress(v4)
         }
+        if (bytes.take(12).all { it == 0 }) return false
         true
     }
 }
