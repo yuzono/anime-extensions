@@ -2,9 +2,9 @@ package eu.kanade.tachiyomi.animeextension.en.mapple
 
 import android.content.SharedPreferences
 import android.text.InputType
+import android.util.Base64
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.playlistutils.PlaylistUtils
-import aniyomi.lib.vidsrcextractor.VidsrcExtractor
 import eu.kanade.tachiyomi.animeextension.BuildConfig
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -31,6 +31,7 @@ import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelMap
 import keiyoushi.utils.parallelMapNotNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.rc4
 import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.tryParse
 import kotlinx.coroutines.CoroutineScope
@@ -196,6 +197,36 @@ abstract class Mapple :
     private data class VideasySubtitleDto(
         @JsonNames("file", "src") val url: String? = null,
         @JsonNames("label", "lang", "name") val language: String? = null,
+    )
+
+    @Serializable
+    private data class VidSrcServerListDto(
+        val data: List<VidSrcServerDto> = emptyList(),
+        val success: Boolean = false,
+    )
+
+    @Serializable
+    private data class VidSrcServerDto(
+        val name: String = "",
+        val hash: String = "",
+    )
+
+    @Serializable
+    private data class VidSrcSourceResponseDto(
+        val data: VidSrcSourceDataDto? = null,
+        val success: Boolean = false,
+    )
+
+    @Serializable
+    private data class VidSrcSourceDataDto(
+        val source: String? = null,
+        val subtitles: List<VidSrcSubtitleDto> = emptyList(),
+    )
+
+    @Serializable
+    private data class VidSrcSubtitleDto(
+        val file: String = "",
+        val label: String? = null,
     )
 
     // ============================== Popular ===============================
@@ -1061,6 +1092,152 @@ abstract class Mapple :
         return distinct
     }
 
+    /**
+     * Resolve VidSrc CC through its V2 API instead of the unrelated legacy /mediainfo API.
+     * The embed page supplies the per-title data ID and metadata value used by its servers API.
+     */
+    private suspend fun getVidSrcCcVideos(
+        hoster: Hoster,
+        episodeData: EpisodeData,
+    ): List<Video> {
+        val mediaId = episodeData.tmdbId
+        val season = episodeData.season ?: "1"
+        val episode = episodeData.episode ?: "1"
+        val mediaType = episodeData.type
+        val embedPath = if (mediaType == "movie") {
+            "movie/$mediaId"
+        } else {
+            "tv/$mediaId/$season/$episode"
+        }
+        val embedUrl = "https://vidsrc.cc/v2/embed/$embedPath"
+        val siteOrigin = "https://vidsrc.cc"
+        val pageHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Referer", "$siteOrigin/")
+            .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .build()
+
+        val html = mediaClient.newCall(
+            Request.Builder().url(embedUrl).headers(pageHeaders).get().build(),
+        ).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("VidSrc embed page returned HTTP ${response.code}")
+            }
+            response.body?.string().orEmpty()
+        }
+
+        val dataId = Regex("""data-id=["']([^"']+)["']\\s+data-number=""")
+            .find(html)?.groupValues?.get(1)
+            ?: throw IOException("VidSrc embed page did not contain its server data ID")
+        val metadataValue = Regex("""\\bvar\\s+v\\s*=\\s*["']([^"']+)["']""")
+            .find(html)?.groupValues?.get(1)
+            ?: throw IOException("VidSrc embed page did not contain its metadata value")
+
+        val encryptedId = rc4(
+            "78B22E5E862BC".toByteArray(Charsets.UTF_8),
+            mediaId.toByteArray(Charsets.UTF_8),
+        )
+        val nestedBase64 = Base64.encodeToString(
+            Base64.encodeToString(encryptedId, Base64.NO_WRAP).toByteArray(Charsets.UTF_8),
+            Base64.NO_WRAP,
+        )
+        // The provider URL-encodes the value once itself and once when assembling the query.
+        val encodedVrf = pctEncode(nestedBase64)
+
+        val serversUrl = "https://vidsrc.cc/api/episodes/$dataId/servers".toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("id", mediaId)
+            .addQueryParameter("season", season)
+            .addQueryParameter("episode", episode)
+            .addQueryParameter("type", mediaType)
+            .addQueryParameter("isMobile", "false")
+            .addQueryParameter("v", metadataValue)
+            .addQueryParameter("vrf", encodedVrf)
+            .build()
+
+        val apiHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Origin", siteOrigin)
+            .set("Referer", "$siteOrigin/")
+            .set("Accept", "application/json, text/plain, */*")
+            .build()
+
+        val serverList = mediaClient.newCall(
+            Request.Builder().url(serversUrl).headers(apiHeaders).get().build(),
+        ).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("VidSrc server list returned HTTP ${response.code}")
+            }
+            customJson.decodeFromString<VidSrcServerListDto>(response.body?.string().orEmpty())
+        }
+        val serverHash = serverList.data.firstOrNull {
+            it.name.equals("VidCloud", ignoreCase = true) && it.hash.isNotBlank()
+        }?.hash ?: serverList.data.firstOrNull { it.hash.isNotBlank() }?.hash
+            ?: throw IOException("VidSrc returned no usable server hashes")
+
+        val sourceUrl = "https://vidsrc.cc/api/source/$serverHash"
+        val sourceResponse = mediaClient.newCall(
+            Request.Builder().url(sourceUrl).headers(apiHeaders).get().build(),
+        ).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("VidSrc source API returned HTTP ${response.code}")
+            }
+            customJson.decodeFromString<VidSrcSourceResponseDto>(response.body?.string().orEmpty())
+        }
+        val source = sourceResponse.data?.source?.takeIf(String::isNotBlank)
+            ?: throw IOException("VidSrc source API returned no stream URL")
+        if (!isSafePublicHttpUrl(source)) {
+            throw IOException("VidSrc returned a non-public or invalid stream URL")
+        }
+
+        val streamHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Origin", siteOrigin)
+            .set("Referer", "$siteOrigin/")
+            .set("Accept", "*/*")
+            .build()
+        val subtitles = sourceResponse.data.subtitles.mapNotNull {
+            val url = it.file.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            if (!isSafePublicHttpUrl(url)) return@mapNotNull null
+            Track(url, it.label?.takeIf(String::isNotBlank) ?: "Unknown")
+        }
+
+        val sourcePath = source.substringBefore('?').lowercase()
+        if (sourcePath.endsWith(".mp4") || sourcePath.endsWith(".m4v")) {
+            if (!probeDirectMedia(source, streamHeaders, hoster.hosterName)) return emptyList()
+            return listOf(
+                Video(
+                    videoUrl = source,
+                    videoTitle = "${hoster.hosterName} - Direct",
+                    headers = streamHeaders,
+                    subtitleTracks = subtitles,
+                ),
+            )
+        }
+
+        return when (readManifestType(source, streamHeaders, hoster.hosterName)) {
+            ManifestType.HLS -> extractVideos(hoster, source, streamHeaders, subtitles)
+            ManifestType.DASH -> {
+                val variants = playlistUtils.extractFromDash(
+                    mpdUrl = source,
+                    videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
+                    mpdHeaders = streamHeaders,
+                    videoHeaders = streamHeaders,
+                    referer = "$siteOrigin/",
+                    subtitleList = subtitles,
+                )
+                val adaptive = Video(
+                    videoUrl = source,
+                    videoTitle = "${hoster.hosterName} - Auto (adaptive)",
+                    headers = streamHeaders,
+                    subtitleTracks = subtitles,
+                )
+                if (variants.any { it.videoUrl == source }) variants else listOf(adaptive) + variants
+            }
+            null -> emptyList()
+        }
+    }
+
     private fun pctEncode(value: String): String {
         val bytes = value.toByteArray(Charsets.UTF_8)
         val encoded = StringBuilder(bytes.size * 3)
@@ -1094,39 +1271,27 @@ abstract class Mapple :
             mappleLog("embed: direct-extractor-fallback server=${hoster.hosterName} target=WebView")
         }
 
-        // Yuzono already ships a dedicated Vidsrc extractor. Try its /mediainfo API first;
-        // some Vidsrc deployments expose it even when the embed page is slow or unavailable.
-        // Keep the WebView path as a fallback because the current /v3/embed route can vary.
-        if (hoster.hosterName.startsWith("Server 5") && "/movie/" in embedUrl) {
+        // Use VidSrc CC's own server-list/source API for both movies and TV episodes.
+        // The shared VidsrcExtractor targets a different legacy /mediainfo API and does not
+        // understand this provider's /v3/embed/tv/{id}/{season}/{episode} route.
+        if (hoster.hosterName.startsWith("Server 5")) {
             try {
                 val directStarted = System.nanoTime()
-                mappleLog("vidsrc: direct-extractor-start url=${diagnosticUrl(embedUrl)}")
-                val directVideos = withContext(Dispatchers.IO) {
-                    VidsrcExtractor(mediaClient, headers).videosFromUrl(embedUrl, hoster.hosterName)
+                mappleLog("vidsrc: cc-api-start type=${embedData.episodeData.type} mediaId=${embedData.episodeData.tmdbId} season=${embedData.episodeData.season ?: "-"} episode=${embedData.episodeData.episode ?: "-"}")
+                val directVideos = getVidSrcCcVideos(hoster, embedData.episodeData)
+                if (directVideos.isNotEmpty()) {
+                    mappleLog("vidsrc: cc-api-success videos=${directVideos.size} elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000}")
+                    return directVideos
                 }
-                val validatedVideos = directVideos.filter { video ->
-                    val candidatePath = video.videoUrl.substringBefore('?').lowercase()
-                    val playbackHeaders = video.headers ?: headers
-                    if (candidatePath.endsWith(".mp4") || candidatePath.endsWith(".m4v")) {
-                        probeDirectMedia(video.videoUrl, playbackHeaders, hoster.hosterName)
-                    } else {
-                        readManifestType(video.videoUrl, playbackHeaders, hoster.hosterName) != null
-                    }
-                }
-                if (validatedVideos.isNotEmpty()) {
-                    mappleLog("vidsrc: direct-extractor-success videos=${validatedVideos.size} elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000} qualities=${validatedVideos.map { it.videoTitle }}")
-                    return validatedVideos
-                }
-                mappleLog("vidsrc: direct-extractor-rejected videos=${directVideos.size} reason=no-validated-media; trying WebView")
-                mappleLog("vidsrc: direct-extractor-empty elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000}; trying WebView")
+                mappleLog("vidsrc: cc-api-no-validated-stream elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000}; trying WebView")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 mappleLog(
-                    "vidsrc: direct-extractor-failed type=${e::class.simpleName} " +
+                    "vidsrc: cc-api-failed type=${e::class.simpleName} " +
                         "message=${diagnosticError(e.message)}; trying WebView",
                 )
-                mappleLogError("vidsrc: direct-extractor-stack", e)
+                mappleLogError("vidsrc: cc-api-stack", e)
             }
         }
 
