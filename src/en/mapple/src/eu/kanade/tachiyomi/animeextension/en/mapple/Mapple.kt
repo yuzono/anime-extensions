@@ -220,11 +220,28 @@ abstract class Mapple :
     @Serializable
     private data class VidLinkStreamDto(
         val playlist: String? = null,
+        val playlistHeaders: Map<String, String> = emptyMap(),
         val qualities: Map<String, VidLinkQualityDto> = emptyMap(),
+        val captions: List<VidLinkCaptionDto> = emptyList(),
+        val requiresProxy: Boolean = false,
+        val deliveryType: String? = null,
     )
 
     @Serializable
-    private data class VidLinkQualityDto(val url: String? = null)
+    private data class VidLinkQualityDto(
+        val url: String? = null,
+        val type: String? = null,
+        val se: Int? = null,
+        val ep: Int? = null,
+        val headers: Map<String, String> = emptyMap(),
+        val requiresProxy: Boolean = false,
+    )
+
+    @Serializable
+    private data class VidLinkCaptionDto(
+        val url: String? = null,
+        val language: String? = null,
+    )
 
     @Serializable
     private data class VixSrcApiDto(val src: String = "")
@@ -1447,6 +1464,7 @@ abstract class Mapple :
             .set("User-Agent", DEFAULT_USER_AGENT)
             .set("Referer", "$VIDLINK_BASE_URL/")
             .set("Origin", VIDLINK_BASE_URL)
+            .set("X-Playback-Environment", "webkit")
             .set("Accept", "application/json")
             .build()
         val payload = protectedApiClient.newCall(
@@ -1458,107 +1476,149 @@ abstract class Mapple :
             customJson.decodeFromString<VidLinkResponseDto>(response.body?.string().orEmpty())
         }
         val stream = payload.stream ?: throw IOException("VidLink returned no stream data")
-        val streamHeaders = headers.newBuilder()
+        val baseStreamHeaders = headers.newBuilder()
             .set("User-Agent", DEFAULT_USER_AGENT)
             .set("Referer", "$VIDLINK_BASE_URL/")
             .set("Origin", VIDLINK_BASE_URL)
             .set("Accept", "*/*")
             .build()
+
+        // Only forward provider-supplied playback headers that are relevant to media
+        // delivery. In particular, the signed CloudFront cookie is needed for VidLink's
+        // WebKit/DASH lane; do not let arbitrary response fields become request headers.
+        fun withProviderHeaders(base: Headers, values: Map<String, String>): Headers =
+            base.newBuilder().apply {
+                values.forEach { (name, value) ->
+                    if (name.lowercase() in setOf("cookie", "referer", "origin", "user-agent", "accept") &&
+                        value.isNotBlank() && '\r' !in value && '\n' !in value
+                    ) {
+                        set(name, value)
+                    }
+                }
+            }.build()
+
+        val subtitles = stream.captions.mapNotNull { caption ->
+            val url = caption.url?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            if (!isSafePublicHttpUrl(url)) return@mapNotNull null
+            Track(url, caption.language?.takeIf(String::isNotBlank) ?: "Subtitles")
+        }.distinctBy { it.url }
         val videos = mutableListOf<Video>()
 
-        // Newer API responses expose direct MP4 URLs by quality. Probe each URL before
-        // presenting it because some provider CDN hosts can return dead or HTML responses.
-        for ((quality, entry) in stream.qualities.entries.sortedByDescending {
-            when (it.key.lowercase()) {
-                "4k", "2160", "2160p" -> 2160
-                "1440", "1440p" -> 1440
-                "1080", "1080p" -> 1080
-                "720", "720p" -> 720
-                "576", "576p" -> 576
-                "480", "480p" -> 480
-                "360", "360p" -> 360
-                "240", "240p" -> 240
-                else -> 0
+        // Current VidLink web playback selects a DASH lane with signed playlist headers.
+        // A cookie-bearing manifest is restricted to the known VidLink media CDN so it
+        // cannot be forwarded to an unrelated public host.
+        val playlist = stream.playlist?.takeIf(String::isNotBlank)
+        if (playlist != null && !stream.requiresProxy && isSafePublicHttpUrl(playlist)) {
+            val playlistUrl = playlist.toHttpUrl()
+            val playlistHeaders = withProviderHeaders(baseStreamHeaders, stream.playlistHeaders)
+            val hasCookie = playlistHeaders["Cookie"] != null
+            if (!hasCookie || playlistUrl.host == VIDLINK_DASH_HOST) {
+                when (readManifestType(playlist, playlistHeaders, hoster.hosterName)) {
+                    ManifestType.HLS -> {
+                        val variants = playlistUtils.extractFromHls(
+                            playlistUrl = playlist,
+                            referer = "$VIDLINK_BASE_URL/",
+                            videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
+                            subtitleList = subtitles,
+                            masterHeaders = playlistHeaders,
+                            videoHeaders = playlistHeaders,
+                        )
+                        if (variants.isNotEmpty()) videos += variants
+                        if (variants.none { it.videoUrl == playlist }) {
+                            videos.add(
+                                0,
+                                Video(
+                                    videoUrl = playlist,
+                                    videoTitle = "${hoster.hosterName} - Auto (adaptive)",
+                                    headers = playlistHeaders,
+                                    subtitleTracks = subtitles,
+                                ),
+                            )
+                        }
+                    }
+                    ManifestType.DASH -> {
+                        val variants = playlistUtils.extractFromDash(
+                            mpdUrl = playlist,
+                            videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
+                            mpdHeaders = playlistHeaders,
+                            videoHeaders = playlistHeaders,
+                            referer = "$VIDLINK_BASE_URL/",
+                            subtitleList = subtitles,
+                        )
+                        if (variants.isNotEmpty()) videos += variants
+                        if (variants.none { it.videoUrl == playlist }) {
+                            videos.add(
+                                0,
+                                Video(
+                                    videoUrl = playlist,
+                                    videoTitle = "${hoster.hosterName} - Auto (adaptive)",
+                                    headers = playlistHeaders,
+                                    subtitleTracks = subtitles,
+                                ),
+                            )
+                        }
+                    }
+                    null -> mappleLog("vidlink: playlist-rejected reason=unrecognized-manifest")
+                }
+            } else {
+                mappleLog("vidlink: playlist-rejected reason=unexpected-cookie-host host=${playlistUrl.host}")
             }
+        } else if (playlist != null) {
+            mappleLog("vidlink: playlist-rejected reason=${if (stream.requiresProxy) "upstream-proxy-required" else "unsafe-url"}")
+        }
+
+        // Retain direct quality URLs only when VidLink explicitly marks them as
+        // directly deliverable. Some current file-lane URLs require a relay and
+        // return 429 when opened directly, so those must not be offered as playable.
+        for ((quality, entry) in stream.qualities.entries.sortedByDescending {
+            Regex("\\d+").find(it.key)?.value?.toIntOrNull() ?: 0
         }) {
             currentCoroutineContext().ensureActive()
             val url = entry.url?.takeIf(String::isNotBlank) ?: continue
-            if (!isSafePublicHttpUrl(url)) {
-                mappleLog("vidlink: quality-rejected quality=$quality reason=unsafe-url")
+            if (entry.requiresProxy || stream.requiresProxy) {
+                mappleLog("vidlink: quality-skipped quality=$quality reason=upstream-proxy-required")
                 continue
             }
-            if (!probeDirectMedia(url, streamHeaders, hoster.hosterName)) {
-                mappleLog("vidlink: quality-rejected quality=$quality reason=media-probe-failed")
+            if (mediaType == "tv" &&
+                ((entry.se != null && entry.se != episodeData.season?.toIntOrNull()) ||
+                    (entry.ep != null && entry.ep != episodeData.episode?.toIntOrNull()))
+            ) {
+                mappleLog("vidlink: quality-skipped quality=$quality reason=episode-identity-mismatch")
                 continue
             }
-            val label = when (quality.lowercase()) {
-                "4k", "2160", "2160p" -> "2160p"
-                "1440", "1440p" -> "1440p"
-                "1080", "1080p" -> "1080p"
-                "720", "720p" -> "720p"
-                "576", "576p" -> "576p"
-                "480", "480p" -> "480p"
-                "360", "360p" -> "360p"
-                "240", "240p" -> "240p"
-                else -> quality
-            }
-            videos += Video(
-                videoUrl = url,
-                videoTitle = "${hoster.hosterName} - $label",
-                headers = streamHeaders,
-            )
-        }
-
-        // Older VidLink responses expose one HLS playlist instead of quality URLs.
-        val playlist = stream.playlist?.takeIf(String::isNotBlank)
-        if (playlist != null && isSafePublicHttpUrl(playlist)) {
-            when (readManifestType(playlist, streamHeaders, hoster.hosterName)) {
-                ManifestType.HLS -> {
-                    val variants = playlistUtils.extractFromHls(
-                        playlistUrl = playlist,
+            if (!isSafePublicHttpUrl(url)) continue
+            val qualityHeaders = withProviderHeaders(baseStreamHeaders, entry.headers)
+            val path = url.substringBefore('?').lowercase()
+            if (path.endsWith(".mp4") || path.endsWith(".m4v")) {
+                if (!probeDirectMedia(url, qualityHeaders, hoster.hosterName)) continue
+                val label = Regex("\\d+").find(quality)?.value?.let { "${it}p" } ?: quality
+                videos += Video(
+                    videoUrl = url,
+                    videoTitle = "${hoster.hosterName} - $label",
+                    headers = qualityHeaders,
+                    subtitleTracks = subtitles,
+                )
+            } else {
+                when (readManifestType(url, qualityHeaders, hoster.hosterName)) {
+                    ManifestType.HLS -> videos += playlistUtils.extractFromHls(
+                        playlistUrl = url,
                         referer = "$VIDLINK_BASE_URL/",
-                        videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
-                        masterHeaders = streamHeaders,
-                        videoHeaders = streamHeaders,
-                        subtitleList = emptyList(),
+                        videoNameGen = { label -> "${hoster.hosterName} - $label" },
+                        subtitleList = subtitles,
+                        masterHeaders = qualityHeaders,
+                        videoHeaders = qualityHeaders,
                     )
-                    if (variants.isNotEmpty()) videos += variants
-                    if (variants.none { it.videoUrl == playlist }) {
-                        videos.add(
-                            0,
-                            Video(
-                                videoUrl = playlist,
-                                videoTitle = "${hoster.hosterName} - Auto (adaptive)",
-                                headers = streamHeaders,
-                            ),
-                        )
-                    }
-                }
-                ManifestType.DASH -> {
-                    val variants = playlistUtils.extractFromDash(
-                        mpdUrl = playlist,
-                        videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
-                        mpdHeaders = streamHeaders,
-                        videoHeaders = streamHeaders,
+                    ManifestType.DASH -> videos += playlistUtils.extractFromDash(
+                        mpdUrl = url,
+                        videoNameGen = { label -> "${hoster.hosterName} - $label" },
+                        mpdHeaders = qualityHeaders,
+                        videoHeaders = qualityHeaders,
                         referer = "$VIDLINK_BASE_URL/",
-                        subtitleList = emptyList(),
+                        subtitleList = subtitles,
                     )
-                    if (variants.isNotEmpty()) videos += variants
-                    if (variants.none { it.videoUrl == playlist }) {
-                        videos.add(
-                            0,
-                            Video(
-                                videoUrl = playlist,
-                                videoTitle = "${hoster.hosterName} - Auto (adaptive)",
-                                headers = streamHeaders,
-                            ),
-                        )
-                    }
+                    null -> mappleLog("vidlink: quality-skipped quality=$quality reason=unrecognized-media")
                 }
-                null -> mappleLog("vidlink: playlist-rejected reason=unrecognized-manifest")
             }
-        } else if (playlist != null) {
-            mappleLog("vidlink: playlist-rejected reason=unsafe-url")
         }
 
         return videos.distinctBy { it.videoUrl }
@@ -2760,6 +2820,7 @@ abstract class Mapple :
         private val VIXSRC_PLAYLIST_HOSTS = setOf("vixsrc.to", "vixcloud.co")
         private const val VIDLINK_BASE_URL = "https://vidlink.pro"
         private const val VIDLINK_ENCRYPTION_URL = "https://enc-dec.app/api/enc-vidlink"
+        private const val VIDLINK_DASH_HOST = "sacdn.hakunaymatata.com"
         private const val VIDFAST_BASE_URL = "https://vidfast.vc"
         private const val VIDFAST_DECRYPTION_BASE = "https://enc-dec.app/api"
         private const val VIDEASY_API_BASE = "https://api.wecollege.net"
