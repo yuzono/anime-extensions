@@ -91,6 +91,15 @@ abstract class Mapple :
 
     // Apply the public-address check to every OkHttp exchange, including redirects and manifest
     // references. Checking the connected socket address avoids DNS-rebinding gaps in URL parsing.
+    // Requests carrying session/playback credentials must never follow redirects: query
+    // parameters or POST bodies could otherwise be forwarded to a different origin.
+    private val credentialClient by lazy {
+        client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
     private val mediaClient by lazy {
         client.newBuilder()
             .addNetworkInterceptor { chain ->
@@ -584,7 +593,7 @@ abstract class Mapple :
             val encryptStartedAt = System.nanoTime()
             mappleLog("api: encrypt-start serverKey=\${activeData.hosterKey} endpoint=\${diagnosticUrl("$baseUrl/api/encrypt")} mediaType=\${activeData.episodeData.type} mediaId=\${activeData.episodeData.tmdbId}")
             val encryptResult = try {
-                client.post(
+                credentialClient.post(
                     "$baseUrl/api/encrypt",
                     apiHeaders,
                     EncryptRequest(
@@ -639,7 +648,7 @@ abstract class Mapple :
                 .build()
             val streamStarted = System.nanoTime()
             val streamResponse = try {
-                client.get(streamRequestUrl, streamHeaders).use { response ->
+                credentialClient.get(streamRequestUrl, streamHeaders).use { response ->
                     if (!response.isSuccessful) {
                         mappleLog("api: stream-http-failure serverKey=\${activeData.hosterKey} status=\${response.code} message=\${diagnosticError(response.message)} elapsedMs=\${(System.nanoTime() - streamStarted) / 1_000_000}")
                         if (response.code == 401 || response.code == 403) null else return null
@@ -1332,7 +1341,7 @@ abstract class Mapple :
         diagStep = "POST /api/media-session (challenge)"
         val challengeStarted = System.nanoTime()
         mappleLog("playback-session: challenge-start mediaId=${episodeData.tmdbId} type=${episodeData.type} tvSlug=${episodeData.tvSlug.ifBlank { "-" }}")
-        val challengeResponse = client.post(
+        val challengeResponse = credentialClient.post(
             "$baseUrl/api/media-session",
             apiHeaders,
             initPayload.toJsonRequestBody(customJson),
@@ -1369,7 +1378,7 @@ abstract class Mapple :
         )
 
         val submitStarted = System.nanoTime()
-        val tokenResponse = client.post(
+        val tokenResponse = credentialClient.post(
             "$baseUrl/api/media-session",
             apiHeaders,
             powPayload.toJsonRequestBody(customJson),
@@ -1424,7 +1433,7 @@ abstract class Mapple :
         val startedAt = System.nanoTime()
         val sessionHeaders = buildApiHeaders().newBuilder().set("Accept", "application/json").build()
         mappleLog("session: api-request-start endpoint=${diagnosticUrl("$baseUrl/api/ui/session")}")
-        return client.post("$baseUrl/api/ui/session", sessionHeaders, EmptySessionRequest().toJsonRequestBody(customJson), ensureSuccess = false).also {
+        return credentialClient.post("$baseUrl/api/ui/session", sessionHeaders, EmptySessionRequest().toJsonRequestBody(customJson), ensureSuccess = false).also {
             mappleLog("session: api-response status=${it.code} contentType=${it.header("Content-Type")} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
         }
     }
