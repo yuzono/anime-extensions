@@ -1415,6 +1415,7 @@ abstract class Mapple :
                         }
                     }
                     .build()
+                val streamReferer = if (stream.noReferrer) "" else "$VIDFAST_BASE_URL/"
                 val subtitles = stream.tracks.mapNotNull { track ->
                     val subtitleUrl = track.file?.takeIf(String::isNotBlank) ?: return@mapNotNull null
                     if (!isSafePublicHttpUrl(subtitleUrl)) return@mapNotNull null
@@ -1438,7 +1439,7 @@ abstract class Mapple :
                         ManifestType.HLS -> {
                             val variants = playlistUtils.extractFromHls(
                                 playlistUrl = url,
-                                referer = "$VIDFAST_BASE_URL/",
+                                referer = streamReferer,
                                 videoNameGen = { quality -> "${hoster.hosterName} - $label - $quality" },
                                 subtitleList = subtitles,
                                 masterHeaders = streamHeaders,
@@ -1462,7 +1463,7 @@ abstract class Mapple :
                                 videoNameGen = { quality -> "${hoster.hosterName} - $label - $quality" },
                                 mpdHeaders = streamHeaders,
                                 videoHeaders = streamHeaders,
-                                referer = "$VIDFAST_BASE_URL/",
+                                referer = streamReferer,
                                 subtitleList = subtitles,
                             )
                             videos += variants
