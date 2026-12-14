@@ -136,7 +136,7 @@ abstract class Mapple :
 
     private val playlistUtils by lazy { PlaylistUtils(mediaClient, headers) }
 
-    private val embedSniffer by lazy { EmbedSniffer("$baseUrl/") }
+    private val embedSniffer by lazy { EmbedSniffer("$baseUrl/", mediaClient) }
 
     private val apiKey: String
         get() = preferences.tmdbKeyPref.trim().ifBlank { TMDB_API_KEY }
