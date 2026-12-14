@@ -1913,39 +1913,65 @@ abstract class Mapple :
      */
     private suspend fun getVidSrcCcVideos(
         hoster: Hoster,
+        embedUrl: String,
         episodeData: EpisodeData,
     ): List<Video> {
         val mediaId = episodeData.tmdbId
         val season = episodeData.season ?: "1"
         val episode = episodeData.episode ?: "1"
         val mediaType = episodeData.type
-        val embedPath = if (mediaType == "movie") {
-            "movie/$mediaId"
-        } else {
-            "tv/$mediaId/$season/$episode"
-        }
-        val embedUrl = "https://vidsrc.cc/v2/embed/$embedPath"
-        val siteOrigin = "https://vidsrc.cc"
+        val requestedEmbedUrl = embedUrl.toHttpUrl()
+        val siteOrigin = "${requestedEmbedUrl.scheme}://${requestedEmbedUrl.host}"
         val pageHeaders = headers.newBuilder()
             .set("User-Agent", DEFAULT_USER_AGENT)
             .set("Referer", "$siteOrigin/")
             .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .build()
 
-        val html = mediaClient.newCall(
-            Request.Builder().url(embedUrl).headers(pageHeaders).get().build(),
-        ).await().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("VidSrc embed page returned HTTP ${response.code}")
+        // Server 5 is configured with /v3/embed/. Keep that exact URL as the
+        // primary request; older /v2/embed/ is only a fallback for retired v3 routes.
+        val embedCandidates = buildList {
+            add(requestedEmbedUrl)
+            if (requestedEmbedUrl.encodedPath.startsWith("/v3/embed/")) {
+                add(
+                    requestedEmbedUrl.newBuilder()
+                        .encodedPath(requestedEmbedUrl.encodedPath.replaceFirst("/v3/embed/", "/v2/embed/"))
+                        .build(),
+                )
             }
-            response.body?.string().orEmpty()
+        }.distinct()
+        var html: String? = null
+        var lastEmbedError: Exception? = null
+        for ((index, candidateUrl) in embedCandidates.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            try {
+                html = mediaClient.newCall(
+                    Request.Builder().url(candidateUrl).headers(pageHeaders).get().build(),
+                ).await().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IOException("VidSrc embed page returned HTTP ${response.code}")
+                    }
+                    response.body?.string().orEmpty()
+                }
+                if (!html.isNullOrBlank()) {
+                    mappleLog("vidsrc: embed-page-success candidate=${index + 1} path=${candidateUrl.encodedPath}")
+                    break
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastEmbedError = e
+                mappleLog("vidsrc: embed-page-failed candidate=${index + 1} path=${candidateUrl.encodedPath} type=${e::class.simpleName} message=${diagnosticError(e.message)}")
+            }
         }
+        val pageHtml = html?.takeIf(String::isNotBlank)
+            ?: throw lastEmbedError ?: IOException("VidSrc embed page returned an empty response")
 
         val dataId = Regex("""data-id=["']([^"']+)["']\s+data-number=""")
-            .find(html)?.groupValues?.get(1)
+            .find(pageHtml)?.groupValues?.get(1)
             ?: throw IOException("VidSrc embed page did not contain its server data ID")
         val metadataValue = Regex("""\bvar\s+v\s*=\s*["']([^"']+)["']""")
-            .find(html)?.groupValues?.get(1)
+            .find(pageHtml)?.groupValues?.get(1)
             ?: throw IOException("VidSrc embed page did not contain its metadata value")
 
         val encryptedId = rc4(
@@ -2149,7 +2175,7 @@ abstract class Mapple :
             try {
                 val directStarted = System.nanoTime()
                 mappleLog("vidsrc: cc-api-start type=${embedData.episodeData.type} mediaId=${embedData.episodeData.tmdbId} season=${embedData.episodeData.season ?: "-"} episode=${embedData.episodeData.episode ?: "-"}")
-                val directVideos = getVidSrcCcVideos(hoster, embedData.episodeData)
+                val directVideos = getVidSrcCcVideos(hoster, embedUrl, embedData.episodeData)
                 if (directVideos.isNotEmpty()) {
                     mappleLog("vidsrc: cc-api-success videos=${directVideos.size} elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000}")
                     return directVideos
