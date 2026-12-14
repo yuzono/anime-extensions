@@ -19,7 +19,6 @@ yuzono {
 dependencies {
     implementation(project(":lib:okruextractor"))
     implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:voeextractor"))
     implementation(project(":lib:youruploadextractor"))
     implementation(project(":lib:vidguardextractor"))
