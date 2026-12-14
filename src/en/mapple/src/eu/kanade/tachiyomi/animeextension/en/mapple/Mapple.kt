@@ -1334,7 +1334,7 @@ abstract class Mapple :
             val legacyUrl = VIDFAST_DECRYPTION_BASE.toHttpUrl().newBuilder()
                 .addPathSegment("enc-vidfast")
                 .addQueryParameter("text", token)
-                .addQueryParameter("version", "1")
+                
                 .build()
             val legacy = protectedApiClient.newCall(
                 Request.Builder().url(legacyUrl).headers(initHeaders).get().build(),
@@ -2165,47 +2165,9 @@ abstract class Mapple :
             }
         }
 
-        // Videasy exposes a documented-by-existing-Yuzono integration through its seed,
-        // sources and enc-dec endpoints. Resolve its 4K-capable backends directly first;
-        // keep the player WebView as a fallback if the API changes or is unavailable.
-        if (hoster.hosterName.startsWith("Server 4")) {
-            try {
-                mappleLog("videasy: direct-api-start server=${hoster.hosterName} url=${diagnosticUrl(embedUrl)}")
-                val directVideos = getVideasyVideos(hoster, embedUrl, embedData.episodeData)
-                mappleLog("videasy: direct-api-finish server=${hoster.hosterName} videos=${directVideos.size}")
-                if (directVideos.isNotEmpty()) return directVideos
-                mappleLog("videasy: direct-api-empty; falling back to WebView")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                mappleLog("videasy: direct-api-failed type=${e::class.simpleName} message=${diagnosticError(e.message)}; falling back to WebView")
-                mappleLogError("videasy: direct-api-stack", e)
-            }
-        }
-
-        // Use VidSrc CC's own server-list/source API for both movies and TV episodes.
-        // The shared VidsrcExtractor targets a different legacy /mediainfo API and does not
-        // understand this provider's /v3/embed/tv/{id}/{season}/{episode} route.
-        if (hoster.hosterName.startsWith("Server 5")) {
-            try {
-                val directStarted = System.nanoTime()
-                mappleLog("vidsrc: cc-api-start type=${embedData.episodeData.type} mediaId=${embedData.episodeData.tmdbId} season=${embedData.episodeData.season ?: "-"} episode=${embedData.episodeData.episode ?: "-"}")
-                val directVideos = getVidSrcCcVideos(hoster, embedUrl, embedData.episodeData)
-                if (directVideos.isNotEmpty()) {
-                    mappleLog("vidsrc: cc-api-success videos=${directVideos.size} elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000}")
-                    return directVideos
-                }
-                mappleLog("vidsrc: cc-api-no-validated-stream elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000}; trying WebView")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                mappleLog(
-                    "vidsrc: cc-api-failed type=${e::class.simpleName} " +
-                        "message=${diagnosticError(e.message)}; trying WebView",
-                )
-                mappleLogError("vidsrc: cc-api-stack", e)
-            }
-        }
+        // Server 5 now uses the current official VidSrc embed domain. Let the
+        // shared WebView sniffer resolve its manifest instead of calling the retired
+        // vidsrc.cc v2/v3 metadata endpoints.
 
         val origin = embedUrl.toHttpUrl().let { "${it.scheme}://${it.host}" }
         // Preserve the actual embed-page URL as Referer. Some HLS providers validate
@@ -2983,13 +2945,13 @@ abstract class Mapple :
         private val EMBED_SERVERS = listOf(
             EmbedServer(2, "Most reliable", "https://vidfast.vc/"),
             EmbedServer(3, "Fast", "https://vidlink.pro/"),
-            EmbedServer(4, "May have 4k", "https://player.videasy.net/"),
-            EmbedServer(5, "Backup", "https://vidsrc.cc/v3/embed/"),
+            
+            EmbedServer(5, "Backup", "https://vidsrc.sh/embed/"),
             EmbedServer(6, "Multi-audio", "https://vixsrc.to/"),
         )
 
         private const val EMBED_PREFIX = "embed|"
-        private val VIXSRC_PLAYLIST_HOSTS = setOf("vixsrc.to", "vixcloud.co")
+        private val VIXSRC_PLAYLIST_HOSTS = setOf("vixsrc.to", "vixcloud.co", "vixcloud.cc")
         private val VIXSRC_CAN_PLAY_FHD_REGEX = Regex("""window\.canPlayFHD\s*=\s*(\w+)""")
         private val VIXSRC_SERVERS_REGEX = Regex("""\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"active"\s*:\s*([^,]+)\s*,\s*"url"\s*:\s*"([^"]+)"\s*\}""")
         private const val VIDLINK_BASE_URL = "https://vidlink.pro"
