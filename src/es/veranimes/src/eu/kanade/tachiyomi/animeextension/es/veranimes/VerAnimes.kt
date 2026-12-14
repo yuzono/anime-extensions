@@ -2,9 +2,15 @@ package eu.kanade.tachiyomi.animeextension.es.veranimes
 
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.doodextractor.DoodExtractor
+import aniyomi.lib.filemoonextractor.FilemoonExtractor
+import aniyomi.lib.luluextractor.LuluExtractor
+import aniyomi.lib.mixdropextractor.MixDropExtractor
+import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
+import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.vidguardextractor.VidGuardExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
@@ -138,10 +144,12 @@ abstract class VerAnimes :
 
         val serversDocument = client.newCall(request).execute().asJsoup()
 
-        return serversDocument.select("li").catchingFlatMapBlocking {
-            val link = it.attr("encrypt").decodeHexToString()
-            serverVideoResolver(link)
-        }
+        return serversDocument.select("li")
+            .distinctBy { it.attr("encrypt") }
+            .catchingFlatMapBlocking {
+                val link = it.attr("encrypt").decodeHexToString()
+                serverVideoResolver(link)
+            }
     }
 
     /*--------------------------------Video extractors------------------------------------*/
@@ -152,10 +160,21 @@ abstract class VerAnimes :
     private val yourUploadExtractor by lazy { YourUploadExtractor(client) }
     private val vidGuardExtractor by lazy { VidGuardExtractor(client) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
+    private val filemoonExtractor by lazy { FilemoonExtractor(client) }
+    private val doodExtractor by lazy { DoodExtractor(client) }
+    private val luluExtractor by lazy { LuluExtractor(client, headers) }
+    private val uqloadExtractor by lazy { UqloadExtractor(client) }
+    private val mixDropExtractor by lazy { MixDropExtractor(client) }
+    private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
 
     private suspend fun serverVideoResolver(url: String): List<Video> = when {
+        arrayOf("bysesukior").any(url) -> filemoonExtractor.videosFromUrl(url)
+        arrayOf("dooodster").any(url) -> doodExtractor.videosFromUrl(url)
+        arrayOf("luluvdo").any(url) -> luluExtractor.videosFromUrl(url, "Lulustream")
+        arrayOf("uqload").any(url) -> uqloadExtractor.videosFromUrl(url)
+        arrayOf("mixdrop").any(url) -> mixDropExtractor.videosFromUrl(url)
+        arrayOf("mp4upload").any(url) -> mp4uploadExtractor.videosFromUrl(url, headers)
         arrayOf("ok.ru", "okru").any(url) -> okruExtractor.videosFromUrl(url)
-        arrayOf("filelions", "lion", "fviplions").any(url) -> streamWishExtractor.videosFromUrl(url, videoNameGen = { "FileLions:$it" })
         arrayOf("wishembed", "streamwish", "strwish", "wish").any(url) -> streamWishExtractor.videosFromUrl(url, videoNameGen = { "StreamWish:$it" })
         arrayOf("vidhide", "streamhide", "guccihide", "streamvid").any(url) -> vidHideExtractor.videosFromUrl(url)
         arrayOf("voe").any(url) -> voeExtractor.videosFromUrl(url)
