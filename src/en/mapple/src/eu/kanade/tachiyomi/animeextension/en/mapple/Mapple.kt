@@ -909,7 +909,8 @@ abstract class Mapple :
                     .parseAs<VideasyDecryptionDto>().result
                 mappleLog("videasy: decrypt-success backend=$backend sources=${decrypted.sources?.size ?: 0} streams=${decrypted.streams?.size ?: 0} legacyUrl=${!decrypted.url.isNullOrBlank()} subtitles=${decrypted.subtitles.size} elapsedMs=${(System.nanoTime() - decryptStarted) / 1_000_000}")
                 val subtitles = decrypted.subtitles.mapNotNull { subtitle ->
-                    val subtitleUrl = subtitle.url?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                    val subtitleUrl = subtitle.url?.takeIf { it.isNotBlank() && isSafePublicHttpUrl(it) }
+                        ?: return@mapNotNull null
                     Track(subtitleUrl, subtitle.language?.takeIf(String::isNotBlank) ?: "Unknown")
                 }
                 val streamHeaders = headers.newBuilder()
@@ -924,6 +925,10 @@ abstract class Mapple :
                 }.distinctBy { it.first }
                 for ((streamUrl, quality) in sources) {
                     currentCoroutineContext().ensureActive()
+                    if (!isSafePublicHttpUrl(streamUrl)) {
+                        mappleLog("videasy: source-skipped backend=$backend reason=non-public-or-invalid-url url=${diagnosticUrl(streamUrl)}")
+                        continue
+                    }
                     val label = { resolvedQuality: String -> "${hoster.hosterName} - $backend - $resolvedQuality" }
                     val streamPath = streamUrl.substringBefore('?').lowercase()
                     if (streamPath.endsWith(".mp4") || streamPath.endsWith(".m4v")) {
@@ -1063,6 +1068,10 @@ abstract class Mapple :
 
         for ((index, streamUrl) in sniffed.streamUrls.withIndex()) {
             currentCoroutineContext().ensureActive()
+            if (!isSafePublicHttpUrl(streamUrl)) {
+                mappleLog("embed: candidate-rejected server=${hoster.hosterName} index=${index + 1} reason=non-public-or-invalid-url url=${diagnosticUrl(streamUrl)}")
+                continue
+            }
             val streamPath = streamUrl.substringBefore('?').lowercase()
             if (streamPath.endsWith(".mp4") || streamPath.endsWith(".m4v")) {
                 mappleLog("embed: direct-file-selected server=${hoster.hosterName} candidate=${index + 1} url=${diagnosticUrl(streamUrl)} subtitles=${subtitles.size}")
@@ -1253,7 +1262,7 @@ abstract class Mapple :
             val subtitles = client.get(subUrl).use { response ->
                 mappleLog("subtitles: http-response status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
                 response.parseAs<List<SubtitleDto>>()
-            }
+            }.filter { isSafePublicHttpUrl(it.url) }
             mappleLog("subtitles: response received=${subtitles.size} configuredLimit=$subLimit preferredLanguage=$preferredSubLang elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
             subtitles
                 .take(subLimit)
