@@ -481,7 +481,12 @@ abstract class Mapple :
             mappleLog("video-list: await-cancelled server=${hoster.hosterName} waitMs=${(System.nanoTime() - startedAt) / 1_000_000}")
             throw e
         } catch (e: Exception) {
-            mappleLogError("video-list: preload-await-failed server=${hoster.hosterName}", e)
+            synchronized(preloadLock) {
+                if (hosterPreloads[hoster.internalData] === preload) {
+                    hosterPreloads.remove(hoster.internalData)
+                }
+            }
+            mappleLogError("video-list: preload-await-failed server=${hoster.hosterName}; removed failed preload for on-demand retry", e)
             throw e
         }
     }
@@ -570,45 +575,12 @@ abstract class Mapple :
         apiHeaders: Headers,
         streamHeaders: Headers,
     ): String? {
-        val encryptPayload = EncryptRequest(
-            data = EncryptPayload(
-                mediaId = data.episodeData.tmdbId.toInt(),
-                mediaType = data.episodeData.type,
-                tvSlug = data.episodeData.tvSlug,
-                source = data.hosterKey,
-            ),
-            endpoint = "stream-encrypted",
-            requestToken = data.requestToken,
-        )
-
-        val encryptStarted = System.nanoTime()
-        mappleLog("api: encrypt-start serverKey=${data.hosterKey} endpoint=${diagnosticUrl("$baseUrl/api/encrypt")} mediaType=${data.episodeData.type} mediaId=${data.episodeData.tmdbId}")
-        val encryptResponse = try {
-            val response = client.post(
-                "$baseUrl/api/encrypt",
-                apiHeaders,
-                encryptPayload.toJsonRequestBody(),
-            )
-            if (!response.isSuccessful) {
-                val code = response.code
-                val message = response.message
-                response.close()
-                mappleLog("api: encrypt-http-failure serverKey=${data.hosterKey} status=$code message=${diagnosticError(message)} elapsedMs=${(System.nanoTime() - encryptStarted) / 1_000_000}")
-                return null
-            }
-            mappleLog("api: encrypt-http-success serverKey=${data.hosterKey} status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()} elapsedMs=${(System.nanoTime() - encryptStarted) / 1_000_000}")
-            response.parseAs<EncryptResponse>().also { mappleLog("api: encrypt-parsed serverKey=${data.hosterKey} responseUrlPresent=${it.url.isNotBlank()}") }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mappleLog("api: encrypt-exception serverKey=${data.hosterKey} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - encryptStarted) / 1_000_000}")
-            mappleLogError("api: encrypt-stack serverKey=${data.hosterKey}", e)
-            return null
-        }
-
         var activeData = data
+        val siteOrigin = baseUrl.toHttpUrl()
+
         repeat(2) { attempt ->
             val encryptStartedAt = System.nanoTime()
+            mappleLog("api: encrypt-start serverKey=\${activeData.hosterKey} endpoint=\${diagnosticUrl("$baseUrl/api/encrypt")} mediaType=\${activeData.episodeData.type} mediaId=\${activeData.episodeData.tmdbId}")
             val encryptResult = try {
                 client.post(
                     "$baseUrl/api/encrypt",
@@ -625,7 +597,7 @@ abstract class Mapple :
                     ).toJsonRequestBody(customJson),
                 ).use { response ->
                     if (!response.isSuccessful) {
-                        mappleLog("api: encrypt-http-failure serverKey=${activeData.hosterKey} status=${response.code} message=${diagnosticError(response.message)} elapsedMs=${(System.nanoTime() - encryptStartedAt) / 1_000_000}")
+                        mappleLog("api: encrypt-http-failure serverKey=\${activeData.hosterKey} status=\${response.code} message=\${diagnosticError(response.message)} elapsedMs=\${(System.nanoTime() - encryptStartedAt) / 1_000_000}")
                         if (response.code == 401 || response.code == 403) null else return null
                     } else {
                         response.parseAs<EncryptResponse>()
@@ -634,8 +606,8 @@ abstract class Mapple :
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                mappleLog("api: encrypt-exception serverKey=${activeData.hosterKey} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - encryptStartedAt) / 1_000_000}")
-                mappleLogError("api: encrypt-stack serverKey=${activeData.hosterKey}", e)
+                mappleLog("api: encrypt-exception serverKey=\${activeData.hosterKey} type=\${e::class.simpleName} message=\${diagnosticError(e.message)} elapsedMs=\${(System.nanoTime() - encryptStartedAt) / 1_000_000}")
+                mappleLogError("api: encrypt-stack serverKey=\${activeData.hosterKey}", e)
                 return null
             }
 
@@ -650,13 +622,12 @@ abstract class Mapple :
 
             // The encrypted URL receives session credentials, so it must remain on Mapple's
             // exact origin. Never append tokens to an absolute URL supplied by another host.
-            val resolvedEncryptUrl = baseUrl.toHttpUrl().resolve(encryptResult.url) ?: return null
-            val siteOrigin = baseUrl.toHttpUrl()
+            val resolvedEncryptUrl = siteOrigin.resolve(encryptResult.url) ?: return null
             if (resolvedEncryptUrl.scheme != siteOrigin.scheme ||
                 resolvedEncryptUrl.host != siteOrigin.host ||
                 resolvedEncryptUrl.port != siteOrigin.port
             ) {
-                mappleLog("api: encrypt-url-rejected reason=off-origin url=${diagnosticUrl(resolvedEncryptUrl.toString())}")
+                mappleLog("api: encrypt-url-rejected reason=off-origin url=\${diagnosticUrl(resolvedEncryptUrl.toString())}")
                 return null
             }
 
@@ -668,7 +639,7 @@ abstract class Mapple :
             val streamResponse = try {
                 client.get(streamRequestUrl, streamHeaders).use { response ->
                     if (!response.isSuccessful) {
-                        mappleLog("api: stream-http-failure serverKey=${activeData.hosterKey} status=${response.code} message=${diagnosticError(response.message)} elapsedMs=${(System.nanoTime() - streamStarted) / 1_000_000}")
+                        mappleLog("api: stream-http-failure serverKey=\${activeData.hosterKey} status=\${response.code} message=\${diagnosticError(response.message)} elapsedMs=\${(System.nanoTime() - streamStarted) / 1_000_000}")
                         if (response.code == 401 || response.code == 403) null else return null
                     } else {
                         response.parseAs<StreamEncryptedResponse>()
@@ -677,8 +648,8 @@ abstract class Mapple :
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                mappleLog("api: stream-exception serverKey=${activeData.hosterKey} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - streamStarted) / 1_000_000}")
-                mappleLogError("api: stream-stack serverKey=${activeData.hosterKey}", e)
+                mappleLog("api: stream-exception serverKey=\${activeData.hosterKey} type=\${e::class.simpleName} message=\${diagnosticError(e.message)} elapsedMs=\${(System.nanoTime() - streamStarted) / 1_000_000}")
+                mappleLogError("api: stream-stack serverKey=\${activeData.hosterKey}", e)
                 return null
             }
 
@@ -691,19 +662,20 @@ abstract class Mapple :
                 return null
             }
             if (!streamResponse.success || streamResponse.data == null) {
-                mappleLog("stream rejected serverKey=${activeData.hosterKey} success=${streamResponse.success} hasData=${streamResponse.data != null}")
+                mappleLog("stream rejected serverKey=\${activeData.hosterKey} success=\${streamResponse.success} hasData=\${streamResponse.data != null}")
                 return null
             }
-            val rawStreamUrl = streamResponse.data.streamUrl
-            val resolvedStreamUrl = siteOrigin.resolve(rawStreamUrl) ?: return null
+
+            val resolvedStreamUrl = siteOrigin.resolve(streamResponse.data.streamUrl) ?: return null
             if (!isSafePublicHttpUrl(resolvedStreamUrl.toString())) {
-                mappleLog("api: stream-url-rejected reason=non-public-or-invalid url=${diagnosticUrl(resolvedStreamUrl.toString())}")
+                mappleLog("api: stream-url-rejected reason=non-public-or-invalid url=\${diagnosticUrl(resolvedStreamUrl.toString())}")
                 return null
             }
             return resolvedStreamUrl.toString()
         }
         return null
     }
+
     private suspend fun refreshSessionTokens(data: HosterInternalData): HosterInternalData {
         invalidateSessionToken(data.requestToken)
         val requestToken = getRequestToken()
