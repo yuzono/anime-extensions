@@ -1318,9 +1318,11 @@ abstract class Mapple :
         }
 
         val origin = embedUrl.toHttpUrl().let { "${it.scheme}://${it.host}" }
+        // Preserve the actual embed-page URL as Referer. Some HLS providers validate
+        // key/segment requests against the player page path, not merely the site origin.
         val streamHeaders = headers.newBuilder()
             .set("User-Agent", DEFAULT_USER_AGENT)
-            .set("Referer", "$origin/")
+            .set("Referer", embedUrl)
             .set("Origin", origin)
             .set("Accept", "*/*")
             .set("Accept-Language", "en-US,en;q=0.9")
