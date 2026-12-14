@@ -12,7 +12,6 @@ import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.vidguardextractor.VidGuardExtractor
-import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.youruploadextractor.YourUploadExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -24,7 +23,6 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.decodeHexToString
@@ -58,12 +56,11 @@ abstract class VerAnimes :
             "Voe",
             "Okru",
             "YourUpload",
-            "FileLions",
             "StreamHideVid",
             "VidGuard",
             "Filemoon",
             "Doodstream",
-            "Lulu",
+            "Lulustream",
             "Uqload",
             "MixDrop",
             "Mp4Upload",
@@ -114,8 +111,8 @@ abstract class VerAnimes :
     ): SAnimeUpdate {
         val document = client.get(baseUrl + anime.url, headers).useAsJsoup()
         return SAnimeUpdate(
-            anime = animeDetailsParse(document),
-            episodes = episodeListParse(document),
+            anime = if (fetchDetails) animeDetailsParse(document) else anime,
+            episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
         )
     }
 
@@ -174,9 +171,13 @@ abstract class VerAnimes :
             }.distinctBy { it.hosterUrl }
     }
 
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        return this.sortedWith(compareBy { it.hosterName.contains(server, true) }).reversed()
+    }
+
     private val okruExtractor by lazy { OkruExtractor(client) }
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
-    private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
     private val yourUploadExtractor by lazy { YourUploadExtractor(client) }
     private val vidGuardExtractor by lazy { VidGuardExtractor(client) }
@@ -198,9 +199,7 @@ abstract class VerAnimes :
             arrayOf("mixdrop").any(url) -> mixDropExtractor.videosFromUrl(url)
             arrayOf("mp4upload").any(url) -> mp4uploadExtractor.videosFromUrl(url, headers)
             arrayOf("ok.ru", "okru").any(url) -> okruExtractor.videosFromUrl(url)
-            arrayOf("filelions", "lion", "fviplions").any(url) -> streamWishExtractor.videosFromUrl(url, videoNameGen = { "FileLions:$it" })
             arrayOf("wishembed", "streamwish", "strwish", "wish").any(url) -> streamWishExtractor.videosFromUrl(url, videoNameGen = { "StreamWish:$it" })
-            arrayOf("vidhide", "streamhide", "guccihide", "streamvid").any(url) -> vidHideExtractor.videosFromUrl(url)
             arrayOf("voe").any(url) -> voeExtractor.videosFromUrl(url)
             arrayOf("yourupload", "upload").any(url) -> yourUploadExtractor.videoFromUrl(url, headers = headers)
             arrayOf("vembed", "guard", "listeamed", "bembed", "vgfplay").any(url) -> vidGuardExtractor.videosFromUrl(url)
@@ -210,10 +209,8 @@ abstract class VerAnimes :
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
-        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
         return this.sortedWith(
             compareBy(
-                { it.videoTitle.contains(server, true) },
                 { it.videoTitle.contains(quality) },
                 { Regex("""(\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
             ),
