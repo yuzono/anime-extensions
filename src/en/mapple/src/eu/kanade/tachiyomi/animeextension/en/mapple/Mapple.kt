@@ -803,7 +803,8 @@ abstract class Mapple :
             selectedHosters.forEach { hoster ->
                 if (hosterPreloads[hoster.internalData] == null) {
                     mappleLog("preload: schedule preferred server=${hoster.hosterName}")
-                    val preload = preloadScope.async(start = CoroutineStart.LAZY) {
+                    lateinit var preload: Deferred<List<Video>>
+                    preload = preloadScope.async(start = CoroutineStart.LAZY) {
                         val jobStarted = System.nanoTime()
                         mappleLog("preload: job-start server=${hoster.hosterName}")
                         try {
@@ -815,6 +816,14 @@ abstract class Mapple :
                                 resolveHosterVideos(hoster, shared?.subtitles, shared?.tokens)
                             }
                             mappleLog("preload: job-finish server=${hoster.hosterName} videos=${videos.size} elapsedMs=${(System.nanoTime() - jobStarted) / 1_000_000}")
+                            if (videos.isEmpty()) {
+                                synchronized(preloadLock) {
+                                    if (hosterPreloads[hoster.internalData] === preload) {
+                                        hosterPreloads.remove(hoster.internalData)
+                                    }
+                                }
+                                mappleLog("preload: empty-result-evicted server=${hoster.hosterName}")
+                            }
                             videos
                         } catch (e: CancellationException) {
                             throw e
@@ -824,6 +833,11 @@ abstract class Mapple :
                                     "type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - jobStarted) / 1_000_000}",
                             )
                             mappleLogError("preload: job-stack server=${hoster.hosterName}", e)
+                            synchronized(preloadLock) {
+                                if (hosterPreloads[hoster.internalData] === preload) {
+                                    hosterPreloads.remove(hoster.internalData)
+                                }
+                            }
                             throw e
                         }
                     }
