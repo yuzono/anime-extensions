@@ -2986,18 +2986,14 @@ abstract class Mapple :
         private const val VIDLINK_DASH_HOST = "sacdn.hakunaymatata.com"
         private const val VIDFAST_BASE_URL = "https://vidfast.vc"
         private const val VIDFAST_DECRYPTION_BASE = "https://enc-dec.app/api"
-        private const val VIDEASY_API_BASE = "https://api.wecollege.net"
-        private const val VIDEASY_SPEEDRACELIGHT_BASE = "https://api.speedracelight.com"
+        private const val VIDEASY_API_BASE = "https://api.speedracelight.com"
         private const val VIDEASY_DECRYPTION_URL = "https://enc-dec.app/api/dec-videasy"
         private val VIDEASY_BACKEND_PROFILES = listOf(
-            VideasyBackendProfile(VIDEASY_API_BASE, "miami", "sources"),
-            VideasyBackendProfile(VIDEASY_API_BASE, "boise", "sources"),
-            VideasyBackendProfile(
-                VIDEASY_SPEEDRACELIGHT_BASE,
-                "cdn",
-                "sources-with-title",
-                "https://player.videasy.to",
-            ),
+            // Current Videasy routes. CDN is the Yoru/4K-capable lane; the other
+            // providers are independent fallbacks on the same seed/API host.
+            VideasyBackendProfile(VIDEASY_API_BASE, "cdn", "sources-with-title", "https://player.videasy.to"),
+            VideasyBackendProfile(VIDEASY_API_BASE, "m4uhd", "sources-with-title", "https://player.videasy.to"),
+            VideasyBackendProfile(VIDEASY_API_BASE, "vsrc", "sources-with-title", "https://player.videasy.to"),
         )
 
         private val ALL_HOSTER_NAMES = HOSTERS.map { it.name } + EMBED_SERVERS.map { it.name }
