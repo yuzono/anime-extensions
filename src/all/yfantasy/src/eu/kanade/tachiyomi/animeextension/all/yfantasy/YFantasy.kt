@@ -103,7 +103,7 @@ abstract class YFantasy :
         return SAnimeUpdate(details, newEpisodes)
     }
 
-    private suspend fun getDetails(anime: SAnime): SAnime = getFeed().firstOrNull { it.id == anime.url }?.toSAnime()
+    private suspend fun getDetails(anime: SAnime): SAnime = getFeedOrNull()?.firstOrNull { it.id == anime.url }?.toSAnime()
         ?: getCatalogEntry(anime.url)?.toSAnime()
             // Thumbnails are signed urls the catalog cannot keep
             ?.apply { thumbnail_url = anime.thumbnail_url }
