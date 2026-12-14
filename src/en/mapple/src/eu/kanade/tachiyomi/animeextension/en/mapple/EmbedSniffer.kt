@@ -17,11 +17,16 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import keiyoushi.utils.applicationContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -40,7 +45,10 @@ class EmbedSniffer(private val siteReferer: String) {
 
     // Each call owns its WebView and teardown token. Mapple already bounds concurrent hoster
     // resolution, so serializing here would unnecessarily make all eager embed loads sequential.
-    suspend fun sniff(embedUrl: String): SniffedEmbed {
+    suspend fun sniff(
+        embedUrl: String,
+        validateCandidate: suspend (String) -> Boolean,
+    ): SniffedEmbed {
         val startedAt = SystemClock.elapsedRealtime()
         val diagnostics = EmbedDiagnostics()
         if (!isSafePublicHttpUrl(embedUrl)) {
@@ -50,13 +58,15 @@ class EmbedSniffer(private val siteReferer: String) {
         val result = CompletableDeferred<SniffedEmbed>()
         val subtitles = CopyOnWriteArrayList<String>()
         val streams = CopyOnWriteArrayList<String>()
+        val validating = ConcurrentHashMap.newKeySet<String>()
+        val validationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val webViewRef = AtomicReference<WebView?>()
         val token = Any()
 
         handler.postAtTime(
             {
                 try {
-                    webViewRef.set(createWebView(embedUrl, result, streams, subtitles, token, diagnostics))
+                    webViewRef.set(createWebView(embedUrl, result, streams, subtitles, validating, validationScope, validateCandidate, token, diagnostics))
                 } catch (e: Throwable) {
                     result.completeExceptionally(e)
                 }
@@ -86,6 +96,7 @@ class EmbedSniffer(private val siteReferer: String) {
                     )
                 }
         } finally {
+            validationScope.cancel()
             handler.removeCallbacksAndMessages(token)
             // Finish teardown on the UI thread before releasing the resolver slot, otherwise
             // the next server can start while the previous hidden WebView is still alive.
@@ -106,12 +117,14 @@ class EmbedSniffer(private val siteReferer: String) {
         result: CompletableDeferred<SniffedEmbed>,
         streams: CopyOnWriteArrayList<String>,
         subtitles: CopyOnWriteArrayList<String>,
+        validating: MutableSet<String>,
+        validationScope: CoroutineScope,
+        validateCandidate: suspend (String) -> Boolean,
         token: Any,
         diagnostics: EmbedDiagnostics,
     ): WebView {
         val webView = WebView(applicationContext)
         val embedHost = embedUrl.toHttpUrl().host
-        val completionScheduled = AtomicBoolean(false)
         val tapsScheduled = AtomicBoolean(false)
 
         with(webView.settings) {
@@ -161,16 +174,24 @@ class EmbedSniffer(private val siteReferer: String) {
                     isStreamUrl(lower) && addStreamCandidate(streams, url) -> {
                         diagnostics.manifestCount.incrementAndGet()
                         mappleLog("embed: manifest-candidate index=${streams.size} type=${if (lower.contains(".mpd")) "DASH" else "HLS-or-extensionless"} url=${diagnosticUrl(url)}")
-                        // Keep a short window open so a bad first candidate does not hide a valid one.
-                        if (completionScheduled.compareAndSet(false, true)) {
-                            handler.postAtTime(
-                                {
-                                    mappleLog("embed: candidate-grace-complete streams=${streams.size} subtitles=${subtitles.size}")
-                                    result.complete(SniffedEmbed(streams.toList(), subtitles.toList()))
-                                },
-                                token,
-                                SystemClock.uptimeMillis() + CANDIDATE_GRACE_MS,
-                            )
+                        // Do not stop the player for a URL match alone: many embeds request
+                        // placeholder/error pages before the real playlist. Validate candidates
+                        // asynchronously and keep the WebView's later play nudges alive meanwhile.
+                        if (validating.add(url)) {
+                            validationScope.launch {
+                                try {
+                                    if (validateCandidate(url)) {
+                                        mappleLog("embed: candidate-validated url=${diagnosticUrl(url)}")
+                                        result.complete(SniffedEmbed(streams.toList(), subtitles.toList()))
+                                    } else {
+                                        mappleLog("embed: candidate-rejected url=${diagnosticUrl(url)}")
+                                    }
+                                } catch (e: Exception) {
+                                    mappleLog("embed: candidate-validation-failed type=${e::class.simpleName} message=${diagnosticError(e.message)} url=${diagnosticUrl(url)}")
+                                } finally {
+                                    validating.remove(url)
+                                }
+                            }
                         }
                     }
                 }
@@ -335,7 +356,6 @@ class EmbedSniffer(private val siteReferer: String) {
                 (lower.contains("/playlist/") && !lower.contains("type="))
 
         const val TIMEOUT_MS = 35_000L
-        const val CANDIDATE_GRACE_MS = 1_500L
         const val MAX_SUBTITLES = 20
         const val MAX_STREAM_CANDIDATES = 8
         val NUDGE_DELAYS_MS = listOf(1_500L, 3_500L, 6_000L, 9_000L, 13_000L, 18_000L)
