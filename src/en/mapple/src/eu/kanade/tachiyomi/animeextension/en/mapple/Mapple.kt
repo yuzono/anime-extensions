@@ -1121,8 +1121,11 @@ abstract class Mapple :
         val sniffStarted = System.nanoTime()
         val sniffed = embedSniffer.sniff(embedUrl) { candidate ->
             val candidatePath = candidate.substringBefore('?').lowercase()
-            candidatePath.endsWith(".mp4") || candidatePath.endsWith(".m4v") ||
+            if (candidatePath.endsWith(".mp4") || candidatePath.endsWith(".m4v")) {
+                probeDirectMedia(candidate, streamHeaders, hoster.hosterName)
+            } else {
                 readManifestType(candidate, streamHeaders, hoster.hosterName) != null
+            }
         }
         mappleLog("embed: sniff-finish server=${hoster.hosterName} candidates=${sniffed.streamUrls.size} subtitles=${sniffed.subtitleUrls.size} elapsedMs=${(System.nanoTime() - sniffStarted) / 1_000_000}")
         val subtitles = sniffed.subtitleUrls.mapIndexed { index, url -> Track(url, "Subtitle ${index + 1}") }
@@ -1136,6 +1139,10 @@ abstract class Mapple :
             }
             val streamPath = streamUrl.substringBefore('?').lowercase()
             if (streamPath.endsWith(".mp4") || streamPath.endsWith(".m4v")) {
+                if (!probeDirectMedia(streamUrl, streamHeaders, hoster.hosterName)) {
+                    mappleLog("embed: direct-file-rejected server=${hoster.hosterName} candidate=${index + 1} reason=failed-media-probe url=${diagnosticUrl(streamUrl)}")
+                    continue
+                }
                 mappleLog("embed: direct-file-selected server=${hoster.hosterName} candidate=${index + 1} url=${diagnosticUrl(streamUrl)} subtitles=${subtitles.size}")
                 return listOf(
                     Video(
@@ -1210,7 +1217,7 @@ abstract class Mapple :
     private suspend fun readManifestType(url: String, requestHeaders: Headers, hosterName: String): ManifestType? {
         val startedAt = System.nanoTime()
         return try {
-            if (!isSafePublicHttpUrl(url)) {
+            if (!withContext(Dispatchers.IO) { isSafePublicHttpUrl(url) }) {
                 mappleLog("manifest: blocked non-public destination url=${diagnosticUrl(url)}")
                 return null
             }
