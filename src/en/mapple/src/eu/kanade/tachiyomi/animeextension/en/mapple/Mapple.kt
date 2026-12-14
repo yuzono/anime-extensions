@@ -828,7 +828,7 @@ abstract class Mapple :
                             mappleLog("preload: job-finish server=${hoster.hosterName} videos=${videos.size} elapsedMs=${(System.nanoTime() - jobStarted) / 1_000_000}")
                             if (videos.isEmpty()) {
                                 synchronized(preloadLock) {
-                                    if (hosterPreloads[hoster.internalData] === preload) {
+                                    if (hosterPreloads[hoster.internalData] === preloadRef.get()) {
                                         hosterPreloads.remove(hoster.internalData)
                                     }
                                 }
@@ -844,7 +844,7 @@ abstract class Mapple :
                             )
                             mappleLogError("preload: job-stack server=${hoster.hosterName}", e)
                             synchronized(preloadLock) {
-                                if (hosterPreloads[hoster.internalData] === preload) {
+                                if (hosterPreloads[hoster.internalData] === preloadRef.get()) {
                                     hosterPreloads.remove(hoster.internalData)
                                 }
                             }
