@@ -214,6 +214,57 @@ abstract class Mapple :
     private data class VixSrcApiDto(val src: String = "")
 
     @Serializable
+    private data class VidFastInitResponseDto(
+        val status: Int = 0,
+        val result: VidFastInitDto? = null,
+    )
+
+    @Serializable
+    private data class VidFastInitDto(
+        val servers: String? = null,
+        val stream: String? = null,
+        val token: String? = null,
+    )
+
+    @Serializable
+    private data class VidFastDecryptRequestDto(
+        val text: String,
+        val version: String = "1",
+    )
+
+    @Serializable
+    private data class VidFastServersResponseDto(
+        val status: Int = 0,
+        val result: List<VidFastServerDto>? = null,
+    )
+
+    @Serializable
+    private data class VidFastServerDto(
+        val name: String = "",
+        val data: String = "",
+        val description: String = "",
+    )
+
+    @Serializable
+    private data class VidFastStreamResponseDto(
+        val status: Int = 0,
+        val result: VidFastStreamDto? = null,
+    )
+
+    @Serializable
+    private data class VidFastStreamDto(
+        val url: String? = null,
+        val tracks: List<VidFastTrackDto> = emptyList(),
+        val noReferrer: Boolean = false,
+    )
+
+    @Serializable
+    private data class VidFastTrackDto(
+        val file: String? = null,
+        val label: String? = null,
+    )
+
+    @Serializable
     private data class VidSrcServerListDto(
         val data: List<VidSrcServerDto> = emptyList(),
         val success: Boolean = false,
@@ -1116,6 +1167,225 @@ abstract class Mapple :
     }
 
     /**
+     * Resolve VidFast's encrypted player handshake without loading its ad-heavy WebView.
+     * All endpoints returned by the handshake are pinned to vidfast.vc before use.
+     */
+    private suspend fun getVidFastVideos(
+        hoster: Hoster,
+        episodeData: EpisodeData,
+    ): List<Video> {
+        val base = VIDFAST_BASE_URL.toHttpUrl()
+        val pageUrl = base.newBuilder().apply {
+            addPathSegment(if (episodeData.type == "movie") "movie" else "tv")
+            addPathSegment(episodeData.tmdbId)
+            if (episodeData.type == "tv") {
+                addPathSegment(episodeData.season ?: "1")
+                addPathSegment(episodeData.episode ?: "1")
+            }
+        }.build()
+        val pageHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Referer", "$VIDFAST_BASE_URL/")
+            .set("Origin", VIDFAST_BASE_URL)
+            .set("Accept", "*/*")
+            .build()
+        val html = protectedApiClient.newCall(
+            Request.Builder().url(pageUrl).headers(pageHeaders).get().build(),
+        ).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("VidFast player page returned HTTP ${response.code}")
+            }
+            response.body?.string().orEmpty()
+        }
+
+        val token = Regex("""\\\"(?:en|token)\\\":\\\"([^"\\]+)\\\"""")
+            .find(html)?.groupValues?.get(1)
+            ?: Regex("""["'](?:en|token)["']\s*:\s*["']([^"']+)["']""")
+                .find(html)?.groupValues?.get(1)
+            ?: throw IOException("VidFast page did not expose its player token")
+
+        val initUrl = VIDFAST_DECRYPTION_BASE.toHttpUrl().newBuilder()
+            .addPathSegment("enc-vidfast")
+            .addQueryParameter("text", token)
+            .addQueryParameter("version", "1")
+            .build()
+        val initHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Accept", "application/json")
+            .build()
+        val init = protectedApiClient.newCall(
+            Request.Builder().url(initUrl).headers(initHeaders).get().build(),
+        ).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("VidFast handshake returned HTTP ${response.code}")
+            }
+            customJson.decodeFromString<VidFastInitResponseDto>(response.body?.string().orEmpty())
+        }
+        if (init.status != 200) throw IOException("VidFast handshake decryption failed")
+        val handshake = init.result ?: throw IOException("VidFast handshake returned no endpoints")
+        val serversUrl = handshake.servers?.let(::validatedVidFastEndpoint)
+            ?: throw IOException("VidFast returned an invalid servers endpoint")
+        val streamBase = handshake.stream?.let(::validatedVidFastEndpoint)
+            ?: throw IOException("VidFast returned an invalid stream endpoint")
+        val csrfToken = handshake.token?.takeIf { it.isNotBlank() && '\r' !in it && '\n' !in it }
+            ?: throw IOException("VidFast returned no valid CSRF token")
+
+        val playerHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Referer", "$VIDFAST_BASE_URL/")
+            .set("Origin", VIDFAST_BASE_URL)
+            .set("X-Requested-With", "XMLHttpRequest")
+            .set("X-CSRF-Token", csrfToken)
+            .set("Accept", "*/*")
+            .build()
+
+        suspend fun decrypt(encrypted: String): String {
+            if (encrypted.isBlank()) throw IOException("VidFast returned an empty encrypted payload")
+            val body = VidFastDecryptRequestDto(encrypted).toJsonRequestBody(customJson)
+            return protectedApiClient.post(
+                "$VIDFAST_DECRYPTION_BASE/dec-vidfast",
+                initHeaders,
+                body,
+            ).use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("VidFast payload decryption returned HTTP ${response.code}")
+                }
+                response.body?.string().orEmpty()
+            }
+        }
+
+        val encryptedServers = protectedApiClient.newCall(
+            Request.Builder()
+                .url(serversUrl)
+                .headers(playerHeaders)
+                .post(ByteArray(0).toRequestBody())
+                .build(),
+        ).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("VidFast servers request returned HTTP ${response.code}")
+            }
+            response.body?.string().orEmpty()
+        }
+        val serverResponse = customJson.decodeFromString<VidFastServersResponseDto>(decrypt(encryptedServers))
+        if (serverResponse.status != 200) throw IOException("VidFast server-list decryption failed")
+        val servers = serverResponse.result.orEmpty().filter { it.data.isNotBlank() }.take(8)
+        if (servers.isEmpty()) throw IOException("VidFast returned no playable servers")
+
+        val streamHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
+            .set("Referer", "$VIDFAST_BASE_URL/")
+            .set("Origin", VIDFAST_BASE_URL)
+            .set("Accept", "*/*")
+            .build()
+        val videos = mutableListOf<Video>()
+        for (server in servers) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val streamUrl = streamBase.newBuilder()
+                    .addPathSegment(server.data)
+                    .build()
+                val encryptedStream = protectedApiClient.newCall(
+                    Request.Builder()
+                        .url(streamUrl)
+                        .headers(playerHeaders)
+                        .post(ByteArray(0).toRequestBody())
+                        .build(),
+                ).await().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IOException("VidFast stream request returned HTTP ${response.code}")
+                    }
+                    response.body?.string().orEmpty()
+                }
+                val decoded = customJson.decodeFromString<VidFastStreamResponseDto>(decrypt(encryptedStream))
+                if (decoded.status != 200) throw IOException("VidFast stream decryption failed")
+                val stream = decoded.result ?: throw IOException("VidFast stream response was empty")
+                val url = stream.url?.takeIf(String::isNotBlank)
+                    ?: throw IOException("VidFast server returned no stream URL")
+                if (!isSafePublicHttpUrl(url)) {
+                    throw IOException("VidFast returned a non-public or invalid stream URL")
+                }
+                val subtitles = stream.tracks.mapNotNull { track ->
+                    val subtitleUrl = track.file?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                    if (!isSafePublicHttpUrl(subtitleUrl)) return@mapNotNull null
+                    Track(subtitleUrl, track.label?.takeIf(String::isNotBlank) ?: "Unknown")
+                }.distinctBy { it.trackUrl }
+
+                val label = server.name.ifBlank { server.description.ifBlank { "Server" } }
+                val path = url.substringBefore('?').lowercase()
+                when {
+                    path.endsWith(".mp4") || path.endsWith(".m4v") -> {
+                        if (probeDirectMedia(url, streamHeaders, hoster.hosterName)) {
+                            videos += Video(
+                                videoUrl = url,
+                                videoTitle = "${hoster.hosterName} - $label",
+                                headers = streamHeaders,
+                                subtitleTracks = subtitles,
+                            )
+                        }
+                    }
+                    else -> when (readManifestType(url, streamHeaders, hoster.hosterName)) {
+                        ManifestType.HLS -> {
+                            val variants = playlistUtils.extractFromHls(
+                                playlistUrl = url,
+                                referer = "$VIDFAST_BASE_URL/",
+                                videoNameGen = { quality -> "${hoster.hosterName} - $label - $quality" },
+                                subtitleList = subtitles,
+                                masterHeaders = streamHeaders,
+                                videoHeaders = streamHeaders,
+                            )
+                            videos += variants
+                            if (variants.none { it.videoUrl == url }) {
+                                videos.add(
+                                    Video(
+                                        videoUrl = url,
+                                        videoTitle = "${hoster.hosterName} - $label - Auto",
+                                        headers = streamHeaders,
+                                        subtitleTracks = subtitles,
+                                    ),
+                                )
+                            }
+                        }
+                        ManifestType.DASH -> {
+                            val variants = playlistUtils.extractFromDash(
+                                mpdUrl = url,
+                                videoNameGen = { quality -> "${hoster.hosterName} - $label - $quality" },
+                                mpdHeaders = streamHeaders,
+                                videoHeaders = streamHeaders,
+                                referer = "$VIDFAST_BASE_URL/",
+                                subtitleList = subtitles,
+                            )
+                            videos += variants
+                            if (variants.none { it.videoUrl == url }) {
+                                videos.add(
+                                    Video(
+                                        videoUrl = url,
+                                        videoTitle = "${hoster.hosterName} - $label - Auto",
+                                        headers = streamHeaders,
+                                        subtitleTracks = subtitles,
+                                    ),
+                                )
+                            }
+                        }
+                        null -> mappleLog("vidfast: server-skipped name=$label reason=unrecognized-manifest")
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mappleLog("vidfast: server-failed name=${server.name.ifBlank { "unknown" }} type=${e::class.simpleName} message=${diagnosticError(e.message)}")
+            }
+        }
+        val distinct = videos.distinctBy { it.videoUrl }
+        mappleLog("vidfast: direct-api-finish servers=${servers.size} videos=${distinct.size}")
+        return distinct
+    }
+
+    private fun validatedVidFastEndpoint(value: String): HttpUrl? {
+        val url = runCatching { value.toHttpUrl() }.getOrNull() ?: return null
+        return url.takeIf { it.scheme == "https" && it.host == "vidfast.vc" }
+    }
+
+    /**
      * Resolve VixSrc through its public API and embed page, then pass the tokenized
      * master playlist directly to the native HLS extractor.
      */
@@ -1433,6 +1703,22 @@ abstract class Mapple :
     private suspend fun getEmbedVideos(hoster: Hoster): List<Video> {
         val embedData = customJson.decodeFromString<EmbedInternalData>(hoster.internalData.removePrefix(EMBED_PREFIX))
         val embedUrl = embedData.url
+
+        // VidFast's player now exposes a server-side encrypted handshake. Resolve its
+        // stream endpoints natively to avoid ad redirects and WebView POST interception gaps.
+        if (hoster.hosterName.startsWith("Server 2")) {
+            try {
+                mappleLog("vidfast: direct-api-start type=${embedData.episodeData.type} mediaId=${embedData.episodeData.tmdbId}")
+                val directVideos = getVidFastVideos(hoster, embedData.episodeData)
+                if (directVideos.isNotEmpty()) return directVideos
+                mappleLog("vidfast: direct-api-empty; falling back to WebView")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mappleLog("vidfast: direct-api-failed type=${e::class.simpleName} message=${diagnosticError(e.message)}; falling back to WebView")
+                mappleLogError("vidfast: direct-api-stack", e)
+            }
+        }
 
         // Resolve VixSrc directly before falling back to its WebView player. This avoids
         // relying on WebView request interception for HLS rendition, audio, and key requests.
@@ -2262,7 +2548,7 @@ abstract class Mapple :
         }
 
         private val EMBED_SERVERS = listOf(
-            EmbedServer(2, "Most reliable", "https://www.vidfast.pro/"),
+            EmbedServer(2, "Most reliable", "https://vidfast.vc/"),
             EmbedServer(3, "Fast", "https://vidlink.pro/"),
             EmbedServer(4, "May have 4k", "https://player.videasy.net/"),
             EmbedServer(5, "Backup", "https://vidsrc.cc/v3/embed/"),
@@ -2270,6 +2556,8 @@ abstract class Mapple :
         )
 
         private const val EMBED_PREFIX = "embed|"
+        private const val VIDFAST_BASE_URL = "https://vidfast.vc"
+        private const val VIDFAST_DECRYPTION_BASE = "https://enc-dec.app/api"
         private const val VIDEASY_API_BASE = "https://api.wecollege.net"
         private const val VIDEASY_DECRYPTION_URL = "https://enc-dec.app/api/dec-videasy"
         private val VIDEASY_4K_BACKENDS = listOf("miami", "boise")
