@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Mapple"
-    versionCode = 30
+    versionCode = 11
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
