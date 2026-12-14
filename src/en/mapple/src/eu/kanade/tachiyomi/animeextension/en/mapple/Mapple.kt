@@ -1261,9 +1261,9 @@ abstract class Mapple :
             .set("Accept", "application/json")
             .build()
 
-        // Newer enc-dec deployments use a two-stage handshake. Keep the
-        // version=1 route as a fallback because older VidFast integrations still
-        // expose the server/stream endpoints directly from the first response.
+        // The current EncDec VidFast contract is a two-stage handshake. The
+        // CSRF token returned by stage 1 must accompany both the stage-1 POST
+        // and the stage-2 GET.
         suspend fun stagedHandshake(): VidFastInitDto? {
             val stage1Url = VIDFAST_DECRYPTION_BASE.toHttpUrl().newBuilder()
                 .addPathSegment("enc-vidfast")
@@ -1313,7 +1313,7 @@ abstract class Mapple :
                 .addQueryParameter("stage", "2")
                 .build()
             val stage2 = protectedApiClient.newCall(
-                Request.Builder().url(stage2Url).headers(initHeaders).get().build(),
+                Request.Builder().url(stage2Url).headers(stage1Headers).get().build(),
             ).await().use { response ->
                 if (!response.isSuccessful) {
                     throw IOException("VidFast stage-2 handshake returned HTTP ${response.code}")
@@ -1324,30 +1324,9 @@ abstract class Mapple :
             return stage2.result
         }
 
-        val handshake = try {
-            stagedHandshake()?.takeIf { !it.servers.isNullOrBlank() && !it.stream.isNullOrBlank() }
-                ?: throw IOException("VidFast staged handshake returned no endpoints")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mappleLog("vidfast: staged-handshake-unavailable type=${e::class.simpleName} message=${diagnosticError(e.message)}; trying legacy handshake")
-            val legacyUrl = VIDFAST_DECRYPTION_BASE.toHttpUrl().newBuilder()
-                .addPathSegment("enc-vidfast")
-                .addQueryParameter("text", token)
-                
-                .build()
-            val legacy = protectedApiClient.newCall(
-                Request.Builder().url(legacyUrl).headers(initHeaders).get().build(),
-            ).await().use { response ->
-                if (!response.isSuccessful) {
-                    throw IOException("VidFast legacy handshake returned HTTP ${response.code}")
-                }
-                customJson.decodeFromString<VidFastInitResponseDto>(response.body?.string().orEmpty())
-            }
-            if (legacy.status != 200) throw IOException("VidFast legacy handshake failed")
-            legacy.result?.takeIf { !it.servers.isNullOrBlank() && !it.stream.isNullOrBlank() }
-                ?: throw IOException("VidFast legacy handshake returned no endpoints")
-        }
+        val handshake = stagedHandshake()?.takeIf {
+            !it.servers.isNullOrBlank() && !it.stream.isNullOrBlank()
+        } ?: throw IOException("VidFast staged handshake returned no endpoints")
         val serversUrl = handshake.servers?.let(::validatedVidFastEndpoint)
             ?: throw IOException("VidFast returned an invalid servers endpoint")
         val streamBase = handshake.stream?.let(::validatedVidFastEndpoint)
