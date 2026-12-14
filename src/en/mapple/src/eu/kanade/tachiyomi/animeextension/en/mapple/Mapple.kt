@@ -1940,12 +1940,13 @@ abstract class Mapple :
                 )
             }
         }.distinct()
-        var html: String? = null
+        var dataId: String? = null
+        var metadataValue: String? = null
         var lastEmbedError: Exception? = null
         for ((index, candidateUrl) in embedCandidates.withIndex()) {
             currentCoroutineContext().ensureActive()
             try {
-                html = mediaClient.newCall(
+                val pageHtml = mediaClient.newCall(
                     Request.Builder().url(candidateUrl).headers(pageHeaders).get().build(),
                 ).await().use { response ->
                     if (!response.isSuccessful) {
@@ -1953,10 +1954,18 @@ abstract class Mapple :
                     }
                     response.body?.string().orEmpty()
                 }
-                if (!html.isNullOrBlank()) {
-                    mappleLog("vidsrc: embed-page-success candidate=${index + 1} path=${candidateUrl.encodedPath}")
-                    break
+                if (pageHtml.isBlank()) throw IOException("VidSrc embed page returned an empty response")
+                val candidateDataId = Regex("""data-id=["']([^"']+)["']\s+data-number=""")
+                    .find(pageHtml)?.groupValues?.get(1)
+                val candidateMetadata = Regex("""\bvar\s+v\s*=\s*["']([^"']+)["']""")
+                    .find(pageHtml)?.groupValues?.get(1)
+                if (candidateDataId.isNullOrBlank() || candidateMetadata.isNullOrBlank()) {
+                    throw IOException("VidSrc embed page did not contain required server metadata")
                 }
+                dataId = candidateDataId
+                metadataValue = candidateMetadata
+                mappleLog("vidsrc: embed-page-success candidate=${index + 1} path=${candidateUrl.encodedPath}")
+                break
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1964,15 +1973,10 @@ abstract class Mapple :
                 mappleLog("vidsrc: embed-page-failed candidate=${index + 1} path=${candidateUrl.encodedPath} type=${e::class.simpleName} message=${diagnosticError(e.message)}")
             }
         }
-        val pageHtml = html?.takeIf(String::isNotBlank)
-            ?: throw lastEmbedError ?: IOException("VidSrc embed page returned an empty response")
-
-        val dataId = Regex("""data-id=["']([^"']+)["']\s+data-number=""")
-            .find(pageHtml)?.groupValues?.get(1)
-            ?: throw IOException("VidSrc embed page did not contain its server data ID")
-        val metadataValue = Regex("""\bvar\s+v\s*=\s*["']([^"']+)["']""")
-            .find(pageHtml)?.groupValues?.get(1)
-            ?: throw IOException("VidSrc embed page did not contain its metadata value")
+        val resolvedDataId = dataId
+            ?: throw lastEmbedError ?: IOException("VidSrc embed page returned no usable server metadata")
+        val resolvedMetadataValue = metadataValue
+            ?: throw lastEmbedError ?: IOException("VidSrc embed page returned no usable metadata value")
 
         val encryptedId = rc4(
             "78B22E5E862BC".toByteArray(Charsets.UTF_8),
@@ -1985,7 +1989,7 @@ abstract class Mapple :
         // The provider URL-encodes the value once itself and once when assembling the query.
         val encodedVrf = pctEncode(nestedBase64)
 
-        val serversUrl = "https://vidsrc.cc/api/episodes/$dataId/servers".toHttpUrl()
+        val serversUrl = "https://vidsrc.cc/api/episodes/$resolvedDataId/servers".toHttpUrl()
             .newBuilder()
             .addQueryParameter("id", mediaId)
             .addQueryParameter("season", season)
