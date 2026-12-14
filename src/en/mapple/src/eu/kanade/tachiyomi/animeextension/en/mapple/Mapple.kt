@@ -426,6 +426,7 @@ abstract class Mapple :
         val title: String,
         val year: String,
         val tmdbId: String,
+        val imdbId: String? = null,
         val season: String? = null,
         val episode: String? = null,
         val type: String,
@@ -449,6 +450,7 @@ abstract class Mapple :
                             title = tv.name,
                             year = tv.firstAirDate?.take(4) ?: "",
                             tmdbId = tv.id.toString(),
+                            imdbId = tv.externalIds?.imdbId,
                             season = season.seasonNumber.toString(),
                             episode = episode.episodeNumber.toString(),
                             type = "tv",
@@ -473,6 +475,7 @@ abstract class Mapple :
                 title = movie.title,
                 year = movie.releaseDate?.take(4) ?: "",
                 tmdbId = movie.id.toString(),
+                imdbId = movie.externalIds?.imdbId,
                 type = "movie",
             )
             val extraDataEncoded = jsonInstance.encodeToString(extraData)
@@ -931,8 +934,11 @@ abstract class Mapple :
         val apiHeaders = headers.newBuilder()
             .set("Referer", "$origin/")
             .set("Origin", origin)
-            .set("Accept", "*/*")
-            .set("Content-Type", "application/json")
+            .set("Accept", "application/json, text/plain, */*")
+            .set("Accept-Language", "en-US,en;q=0.9")
+            .set("Sec-Fetch-Dest", "empty")
+            .set("Sec-Fetch-Mode", "cors")
+            .set("Sec-Fetch-Site", "cross-site")
             .build()
         val seedStarted = System.nanoTime()
         mappleLog("videasy: seed-start mediaId=${episodeData.tmdbId} type=${episodeData.type} url=${diagnosticUrl("$VIDEASY_API_BASE/seed")}")
@@ -970,6 +976,9 @@ abstract class Mapple :
                         addQueryParameter("seasonId", episodeData.season.orEmpty())
                     }
                     addQueryParameter("tmdbId", episodeData.tmdbId)
+                    episodeData.imdbId?.takeIf(String::isNotBlank)?.let {
+                        addQueryParameter("imdbId", it)
+                    }
                     addQueryParameter("enc", "2")
                     addQueryParameter("seed", seed)
                 }.build()
