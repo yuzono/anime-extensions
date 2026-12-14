@@ -1996,7 +1996,7 @@ abstract class Mapple :
             .addQueryParameter("episode", episode)
             .addQueryParameter("type", mediaType)
             .addQueryParameter("isMobile", "false")
-            .addQueryParameter("v", metadataValue)
+            .addQueryParameter("v", resolvedMetadataValue)
             .addQueryParameter("vrf", encodedVrf)
             .build()
 
