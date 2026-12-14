@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.en.mapple
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import java.util.Locale
 
 private const val TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p"
@@ -190,6 +191,7 @@ class EpisodeDto(
 @Serializable
 class RequestTokenResponse(
     val token: String? = null,
+    // The API's unit has varied between seconds and milliseconds; normalize before caching.
     val expiresIn: Long? = null,
     @kotlinx.serialization.Transient val expiresInIsMilliseconds: Boolean = false,
 )
@@ -250,6 +252,8 @@ class EncryptResponse(
 class StreamEncryptedResponse(
     val success: Boolean,
     val data: StreamInfo? = null,
+    val message: String? = null,
+    val error: JsonElement? = null,
 )
 
 @Serializable
