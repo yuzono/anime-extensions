@@ -405,8 +405,6 @@ class EmbedSniffer(
                 redirectCount++
                 continue
             }
-            response.headers.values("Set-Cookie").forEach { cookie -> cookieManager.setCookie(currentUrl, cookie) }
-            cookieManager.flush()
             val responseHeaders = linkedMapOf<String, String>()
             response.headers.names().forEach { name ->
                 if (name.lowercase() !in setOf("set-cookie", "connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-authenticate", "proxy-authorization")) {
