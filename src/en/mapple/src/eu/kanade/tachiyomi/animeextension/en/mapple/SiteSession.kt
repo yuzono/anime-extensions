@@ -69,6 +69,7 @@ internal fun diagnosticUrl(rawUrl: String?): String {
 
 internal fun diagnosticError(message: String?): String = message.orEmpty()
     .replace(Regex("https?://[^\\s]+")) { diagnosticUrl(it.value) }
+    .replace(Regex("(?im)(authorization\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*')"), "$1<redacted>")
     .replace(Regex("(?im)(authorization\\s*[:=]\\s*)(?:basic|bearer)?\\s*[^\\r\\n,;]+"), "$1<redacted>")
     .replace(Regex("(?i)(authorization|cookie|set-cookie|token|api[_-]?key|secret|signature|seed)=([^\\s,;&]+)"), "$1=<redacted>")
     .replace(Regex("(?i)([\"']?(?:authorization|cookie|set-cookie|token|api[_-]?key|secret|signature|seed)[\"']?\\s*[:=]\\s*[\"']?)[^\"',}\\s]+"), "$1<redacted>")
@@ -140,18 +141,22 @@ class SiteSessionLoader(
 
     private fun syncWebViewCookies() {
         val url = baseUrl.toHttpUrl()
-        runCatching {
+        try {
             CookieManager.getInstance().flush()
             val cookieHeader = CookieManager.getInstance().getCookie(url.toString()).orEmpty()
             val cookies = cookieHeader.split(';').mapNotNull { Cookie.parse(url, it.trim()) }
-            if (cookies.isEmpty()) {
-                mappleLog("session: WebView returned no cookies for ${url.host}")
-            } else {
-                client.cookieJar.saveFromResponse(url, cookies)
-                mappleLog("session: synced ${cookies.size} WebView cookies to OkHttp")
+            check(cookies.isNotEmpty()) { "WebView returned no site cookies" }
+
+            client.cookieJar.saveFromResponse(url, cookies)
+            val storedCookies = client.cookieJar.loadForRequest(url)
+            val transferred = cookies.any { cookie ->
+                storedCookies.any { stored -> stored.name == cookie.name && stored.value == cookie.value }
             }
-        }.onFailure { error ->
+            check(transferred) { "WebView cookies were not transferred to the OkHttp cookie jar" }
+            mappleLog("session: synced ${cookies.size} WebView cookies to OkHttp")
+        } catch (error: Exception) {
             mappleLog("session: WebView cookie sync failed type=${error::class.simpleName}")
+            throw IllegalStateException("Mapple session cookie synchronization failed", error)
         }
     }
 
