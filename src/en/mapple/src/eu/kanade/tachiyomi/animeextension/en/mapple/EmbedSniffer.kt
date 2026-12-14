@@ -26,6 +26,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,7 +46,16 @@ data class SniffedEmbed(
  * Best effort: players that need a real interaction or add extra protection may need a dedicated
  * extractor instead.
  */
-class EmbedSniffer(private val siteReferer: String) {
+class EmbedSniffer(
+    private val siteReferer: String,
+    mediaClient: OkHttpClient,
+) {
+
+    // Proxy GET resources through OkHttp so each redirect hop receives DNS and socket checks.
+    private val redirectSafeClient = mediaClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -160,6 +171,12 @@ class EmbedSniffer(private val siteReferer: String) {
                 val url = request.url.toString()
                 val lower = url.lowercase()
                 diagnostics.requestCount.incrementAndGet()
+                // POST bodies are not exposed by WebResourceRequest and cannot be replayed safely.
+                if (request.method.equals("GET", ignoreCase = true) &&
+                    request.url.scheme in listOf("http", "https")
+                ) {
+                    return interceptRedirectSafeGet(request)
+                }
                 if (request.url.scheme in listOf("http", "https") && !isSafePublicHttpUrl(url)) {
                     diagnostics.blockedNavigation.incrementAndGet()
                     diagnostics.lastError.set("blocked non-public resource destination")
@@ -331,6 +348,67 @@ class EmbedSniffer(private val siteReferer: String) {
         return webView
     }
 
+    /**
+     * Fetch a WebView GET with redirects disabled, validating every Location before following it.
+     * The media client's DNS and connected-socket guards are applied to every hop.
+     * POST is not replayed because WebResourceRequest does not expose its body; Android also
+     * omits POST requests from shouldInterceptRequest.
+     */
+    private fun interceptRedirectSafeGet(request: WebResourceRequest): WebResourceResponse {
+        val cookieManager = CookieManager.getInstance()
+        var currentUrl = request.url.toString()
+        val originalScheme = request.url.scheme.orEmpty()
+        val forwardedHeaders = request.requestHeaders.filterKeys { name ->
+            name.lowercase() !in setOf("host", "connection", "content-length", "accept-encoding", "cookie", "proxy-authorization", "proxy-connection", "upgrade")
+        }
+        var redirectCount = 0
+        while (true) {
+            if (!isSafePublicHttpUrl(currentUrl)) {
+                mappleLog("embed: GET proxy BLOCKED unsafe destination url=${diagnosticUrl(currentUrl)}")
+                return blockedResourceResponse()
+            }
+            val builder = Request.Builder().url(currentUrl).get()
+            forwardedHeaders.forEach { (name, value) -> runCatching { builder.header(name, value) } }
+            cookieManager.getCookie(currentUrl)?.takeIf { it.isNotBlank() }?.let { builder.header("Cookie", it) }
+            val response = try {
+                redirectSafeClient.newCall(builder.build()).execute()
+            } catch (e: Exception) {
+                mappleLog("embed: GET proxy failed type=${e::class.simpleName} message=${diagnosticError(e.message)} url=${diagnosticUrl(currentUrl)}")
+                return WebResourceResponse("text/plain", "UTF-8", 502, "Upstream request failed", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+            }
+            val location = response.header("Location")
+            if (response.code in 300..399 && !location.isNullOrBlank()) {
+                val nextUrl = response.request.url.resolve(location)?.toString()
+                response.close()
+                if (nextUrl == null || redirectCount >= MAX_SAFE_REDIRECTS ||
+                    (originalScheme == "https" && nextUrl.startsWith("http://", ignoreCase = true))
+                ) {
+                    mappleLog("embed: GET proxy BLOCKED redirect-limit-or-downgrade from=${diagnosticUrl(currentUrl)} to=${diagnosticUrl(nextUrl)}")
+                    return blockedResourceResponse()
+                }
+                currentUrl = nextUrl
+                redirectCount++
+                continue
+            }
+            response.headers.values("Set-Cookie").forEach { cookie -> cookieManager.setCookie(currentUrl, cookie) }
+            cookieManager.flush()
+            val responseHeaders = linkedMapOf<String, String>()
+            response.headers.names().forEach { name ->
+                if (name.lowercase() !in setOf("set-cookie", "connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-authenticate", "proxy-authorization")) {
+                    responseHeaders[name] = response.headers.values(name).joinToString(", ")
+                }
+            }
+            val contentType = response.body?.contentType()
+            val mimeType = contentType?.let { "${it.type}/${it.subtype}" } ?: "application/octet-stream"
+            val encoding = contentType?.charset()?.name() ?: if (mimeType.startsWith("text/") || mimeType.contains("json") || mimeType.contains("javascript")) "UTF-8" else null
+            val body = response.body?.byteStream() ?: java.io.ByteArrayInputStream(ByteArray(0))
+            return WebResourceResponse(mimeType, encoding, response.code, response.message.ifBlank { "OK" }, responseHeaders, body)
+        }
+    }
+
+    private fun blockedResourceResponse() = WebResourceResponse(
+        "text/plain", "UTF-8", 403, "Blocked", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)),
+    )
     private fun scheduleNudges(webView: WebView, token: Any) {
         NUDGE_DELAYS_MS.forEach { delay ->
             handler.postAtTime(
@@ -403,6 +481,7 @@ class EmbedSniffer(private val siteReferer: String) {
         const val MAX_SUBTITLES = 20
         const val MAX_STREAM_CANDIDATES = 8
         const val MAX_VALIDATION_ATTEMPTS = 2
+        const val MAX_SAFE_REDIRECTS = 10
         val NUDGE_DELAYS_MS = listOf(1_500L, 3_500L, 6_000L, 9_000L, 13_000L, 18_000L)
         val SUBTITLE_EXTENSIONS = listOf(".vtt", ".srt")
         val SUBTITLE_SKIP = listOf("thumb", "sprite", "storyboard", "preview")
