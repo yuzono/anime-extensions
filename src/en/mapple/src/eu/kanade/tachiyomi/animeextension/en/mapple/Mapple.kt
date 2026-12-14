@@ -615,6 +615,7 @@ abstract class Mapple :
                         endpoint = "stream-encrypted",
                         requestToken = activeData.requestToken,
                     ).toJsonRequestBody(customJson),
+                    ensureSuccess = false,
                 ).use { response ->
                     if (!response.isSuccessful) {
                         mappleLog("api: encrypt-http-failure serverKey=${activeData.hosterKey} status=${response.code} message=${diagnosticError(response.message)} elapsedMs=${(System.nanoTime() - encryptStartedAt) / 1_000_000}")
@@ -657,7 +658,7 @@ abstract class Mapple :
                 .build()
             val streamStarted = System.nanoTime()
             val streamResponse = try {
-                credentialClient.get(streamRequestUrl, streamHeaders).use { response ->
+                credentialClient.get(streamRequestUrl, streamHeaders, ensureSuccess = false).use { response ->
                     if (!response.isSuccessful) {
                         mappleLog("api: stream-http-failure serverKey=${activeData.hosterKey} status=${response.code} message=${diagnosticError(response.message)} elapsedMs=${(System.nanoTime() - streamStarted) / 1_000_000}")
                         if (response.code == 401 || response.code == 403) null else return null
@@ -1018,7 +1019,15 @@ abstract class Mapple :
                             headers = streamHeaders,
                             subtitleTracks = subtitles,
                         )
-                        results += expanded
+                        val usableExpanded = if (manifestType == ManifestType.DASH) {
+                            expanded.filter { variant -> isSafePublicHttpUrl(variant.videoUrl) }
+                        } else {
+                            expanded
+                        }
+                        if (usableExpanded.size != expanded.size) {
+                            mappleLog("videasy: dash-variants-filtered backend=$backend rejected=${expanded.size - usableExpanded.size}")
+                        }
+                        results += usableExpanded
                     } else {
                         // An unrecognized or failed manifest probe is not proof that this URL is
                         // a direct media file. Returning an HTML/JSON error page as a Video creates
@@ -1201,7 +1210,19 @@ abstract class Mapple :
                 headers = streamHeaders,
                 subtitleTracks = subtitles,
             )
-            val videos = if (variants.any { it.videoUrl == streamUrl }) variants else listOf(adaptive) + variants
+            val usableVariants = if (manifestType == ManifestType.DASH) {
+                variants.filter { variant -> isSafePublicHttpUrl(variant.videoUrl) }
+            } else {
+                variants
+            }
+            if (usableVariants.size != variants.size) {
+                mappleLog("embed: dash-variants-filtered server=${hoster.hosterName} rejected=${variants.size - usableVariants.size}")
+            }
+            val videos = if (usableVariants.any { it.videoUrl == streamUrl }) {
+                usableVariants
+            } else {
+                listOf(adaptive) + usableVariants
+            }
             mappleLog(
                 "embed ${hoster.hosterName}: selected candidate ${index + 1} " +
                     "type=$manifestType videos=${videos.size} url=${diagnosticUrl(streamUrl)}",
