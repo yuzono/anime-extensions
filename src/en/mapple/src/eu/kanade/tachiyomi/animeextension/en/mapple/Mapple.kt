@@ -1272,12 +1272,6 @@ abstract class Mapple :
         val servers = serverResponse.result.orEmpty().filter { it.data.isNotBlank() }.take(8)
         if (servers.isEmpty()) throw IOException("VidFast returned no playable servers")
 
-        val streamHeaders = headers.newBuilder()
-            .set("User-Agent", DEFAULT_USER_AGENT)
-            .set("Referer", "$VIDFAST_BASE_URL/")
-            .set("Origin", VIDFAST_BASE_URL)
-            .set("Accept", "*/*")
-            .build()
         val videos = mutableListOf<Video>()
         for (server in servers) {
             currentCoroutineContext().ensureActive()
@@ -1305,6 +1299,16 @@ abstract class Mapple :
                 if (!isSafePublicHttpUrl(url)) {
                     throw IOException("VidFast returned a non-public or invalid stream URL")
                 }
+                val streamHeaders = headers.newBuilder()
+                    .set("User-Agent", DEFAULT_USER_AGENT)
+                    .set("Accept", "*/*")
+                    .apply {
+                        if (!stream.noReferrer) {
+                            set("Referer", "$VIDFAST_BASE_URL/")
+                            set("Origin", VIDFAST_BASE_URL)
+                        }
+                    }
+                    .build()
                 val subtitles = stream.tracks.mapNotNull { track ->
                     val subtitleUrl = track.file?.takeIf(String::isNotBlank) ?: return@mapNotNull null
                     if (!isSafePublicHttpUrl(subtitleUrl)) return@mapNotNull null
