@@ -483,7 +483,7 @@ abstract class Mapple :
                 mappleLog("video-list: preload-return server=${hoster.hosterName} videos=${videos.size} waitMs=${(System.nanoTime() - startedAt) / 1_000_000}")
                 if (videos.isEmpty()) {
                     synchronized(preloadLock) {
-                        if (hosterPreloads[hoster.internalData] === preloadRef.get()) {
+                        if (hosterPreloads[hoster.internalData] === preload) {
                             hosterPreloads.remove(hoster.internalData)
                         }
                     }
