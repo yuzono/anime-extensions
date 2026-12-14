@@ -57,6 +57,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.RequestBody.Companion.toRequestBody
 import okio.Buffer
 import java.io.IOException
 import java.security.MessageDigest
@@ -1308,7 +1309,7 @@ abstract class Mapple :
                     val subtitleUrl = track.file?.takeIf(String::isNotBlank) ?: return@mapNotNull null
                     if (!isSafePublicHttpUrl(subtitleUrl)) return@mapNotNull null
                     Track(subtitleUrl, track.label?.takeIf(String::isNotBlank) ?: "Unknown")
-                }.distinctBy { it.trackUrl }
+                }.distinctBy { it.url }
 
                 val label = server.name.ifBlank { server.description.ifBlank { "Server" } }
                 val path = url.substringBefore('?').lowercase()
