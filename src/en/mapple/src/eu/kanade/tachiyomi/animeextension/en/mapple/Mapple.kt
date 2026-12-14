@@ -2393,19 +2393,31 @@ abstract class Mapple :
             "$subtitleApi/search?id=${data.tmdbId}&season=${data.season}&episode=${data.episode}"
         }
 
+        val subLimit = (preferences.subLimitPref.toIntOrNull() ?: PREF_SUB_LIMIT_DEFAULT.toInt())
+            .coerceIn(0, 100)
+        val preferredSubLang = preferences.subLangPref.trim()
         val subUrl = url.toHttpUrl().newBuilder().apply {
             addQueryParameter("key", wyzieApiKey)
+            addQueryParameter("format", "srt,vtt")
+            preferredSubLang.takeIf(String::isNotBlank)?.let {
+                addQueryParameter("language", it)
+            }
         }.build()
 
         val startedAt = System.nanoTime()
-        mappleLog("subtitles: request-start mediaId=${data.tmdbId} type=${data.type} season=${data.season ?: "-"} episode=${data.episode ?: "-"} endpoint=${diagnosticUrl(subUrl.toString())}")
+        mappleLog("subtitles: request-start mediaId=${data.tmdbId} type=${data.type} season=${data.season ?: "-"} episode=${data.episode ?: "-"} language=${preferredSubLang.ifBlank { "default" }} endpoint=${diagnosticUrl(subUrl.toString())}")
         return try {
-            val subLimit = (preferences.subLimitPref.toIntOrNull() ?: PREF_SUB_LIMIT_DEFAULT.toInt())
-                .coerceIn(0, 100)
-            val preferredSubLang = preferences.subLangPref.trim()
-
-            val subtitles = protectedApiClient.get(subUrl).use { response ->
+            val subtitles = protectedApiClient.newCall(
+                Request.Builder().url(subUrl).get().build(),
+            ).await().use { response ->
                 mappleLog("subtitles: http-response status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
+                if (response.code == 404) {
+                    mappleLog("subtitles: no-results mediaId=${data.tmdbId} type=${data.type}; provider returned 404")
+                    return emptyList()
+                }
+                if (!response.isSuccessful) {
+                    throw IOException("Wyzie subtitle search returned HTTP ${response.code}")
+                }
                 response.parseAs<List<SubtitleDto>>()
             }.asSequence()
                 .filter { it.url.isNotBlank() && isSafePublicHttpUrl(it.url) }
