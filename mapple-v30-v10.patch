@@ -1,0 +1,1923 @@
+diff --git a/src/en/mapple/build.gradle.kts b/src/en/mapple/build.gradle.kts
+index 4148532..782e4be 100644
+--- a/src/en/mapple/build.gradle.kts
++++ b/src/en/mapple/build.gradle.kts
+@@ -6,7 +6,7 @@ plugins {
+ 
+ yuzono {
+     name = "Mapple"
+-    versionCode = 10
++    versionCode = 30
+     contentWarning = ContentWarning.MIXED
+     libVersion = "16"
+ 
+@@ -18,4 +18,5 @@ yuzono {
+ 
+ dependencies {
+     implementation(project(":lib:playlistutils"))
++    implementation(project(":lib:vidsrcextractor"))
+ }
+diff --git a/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/Dto.kt b/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/Dto.kt
+index 2a27d36..4dbec0c 100644
+--- a/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/Dto.kt
++++ b/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/Dto.kt
+@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.en.mapple
+ import eu.kanade.tachiyomi.animesource.model.SAnime
+ import kotlinx.serialization.SerialName
+ import kotlinx.serialization.Serializable
++import kotlinx.serialization.json.JsonElement
+ import java.util.Locale
+ 
+ private const val TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p"
+@@ -190,6 +191,7 @@ class EpisodeDto(
+ @Serializable
+ class RequestTokenResponse(
+     val token: String,
++    val expiresIn: Long = 21_600_000L,
+ )
+ 
+ @Serializable
+@@ -248,6 +250,8 @@ class EncryptResponse(
+ class StreamEncryptedResponse(
+     val success: Boolean,
+     val data: StreamInfo? = null,
++    val message: String? = null,
++    val error: JsonElement? = null,
+ )
+ 
+ @Serializable
+diff --git a/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/EmbedSniffer.kt b/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/EmbedSniffer.kt
+new file mode 100644
+index 0000000..a284f02
+--- /dev/null
++++ b/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/EmbedSniffer.kt
+@@ -0,0 +1,347 @@
++package eu.kanade.tachiyomi.animeextension.en.mapple
++
++import android.annotation.SuppressLint
++import android.net.http.SslError
++import android.os.Handler
++import android.os.Looper
++import android.os.SystemClock
++import android.view.MotionEvent
++import android.view.View
++import android.webkit.CookieManager
++import android.webkit.RenderProcessGoneDetail
++import android.webkit.SslErrorHandler
++import android.webkit.WebResourceError
++import android.webkit.WebResourceRequest
++import android.webkit.WebResourceResponse
++import android.webkit.WebView
++import android.webkit.WebViewClient
++import keiyoushi.utils.applicationContext
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.NonCancellable
++import kotlinx.coroutines.withContext
++import kotlinx.coroutines.withTimeoutOrNull
++import okhttp3.HttpUrl.Companion.toHttpUrl
++import java.util.concurrent.CopyOnWriteArrayList
++import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicReference
++
++data class SniffedEmbed(val streamUrls: List<String>, val subtitleUrls: List<String>)
++
++/**
++ * Opens a third-party embed player (the site's Servers 2-6) in a hidden WebView, nudges it to start
++ * playing, and records HLS or DASH manifest candidates and subtitle files requested by the player.
++ * Best effort: players that need a real interaction or add extra protection may need a dedicated
++ * extractor instead.
++ */
++class EmbedSniffer(private val siteReferer: String) {
++
++    private val handler = Handler(Looper.getMainLooper())
++
++    // Each call owns its WebView and teardown token. Mapple already bounds concurrent hoster
++    // resolution, so serializing here would unnecessarily make all eager embed loads sequential.
++    suspend fun sniff(embedUrl: String): SniffedEmbed {
++        val startedAt = SystemClock.elapsedRealtime()
++        val diagnostics = EmbedDiagnostics()
++        mappleLog("embed: start url=${diagnosticUrl(embedUrl)} timeout=${TIMEOUT_MS}ms thread=${Thread.currentThread().name}")
++        val result = CompletableDeferred<SniffedEmbed>()
++        val subtitles = CopyOnWriteArrayList<String>()
++        val streams = CopyOnWriteArrayList<String>()
++        val webViewRef = AtomicReference<WebView?>()
++        val token = Any()
++
++        handler.postAtTime(
++            {
++                try {
++                    webViewRef.set(createWebView(embedUrl, result, streams, subtitles, token, diagnostics))
++                } catch (e: Throwable) {
++                    result.completeExceptionally(e)
++                }
++            },
++            token,
++            SystemClock.uptimeMillis(),
++        )
++
++        try {
++            return withTimeoutOrNull(TIMEOUT_MS) { result.await() }
++                ?.also { mappleLog("embed: result-ready elapsed=${SystemClock.elapsedRealtime() - startedAt}ms streams=${it.streamUrls.size} subtitles=${it.subtitleUrls.size} streamUrls=${it.streamUrls.map(::diagnosticUrl)}") }
++                ?: run {
++                    mappleLog(
++                        "embed: TIMEOUT elapsed=${SystemClock.elapsedRealtime() - startedAt}ms " +
++                            "page=${diagnosticUrl(diagnostics.lastMainFrame.get())} " +
++                            "requests=${diagnostics.requestCount.get()} loaded=${diagnostics.loadedResourceCount.get()} " +
++                            "manifests=${diagnostics.manifestCount.get()} subtitles=${subtitles.size} " +
++                            "blocked=${diagnostics.blockedNavigation.get()} webErrors=${diagnostics.webErrorCount.get()} " +
++                            "sslErrors=${diagnostics.sslErrorCount.get()} lastError=${diagnostics.lastError.get()}",
++                    )
++                    throw Exception(
++                        "No video stream found after ${TIMEOUT_MS}ms. " +
++                            "Page=${diagnosticUrl(diagnostics.lastMainFrame.get())}; " +
++                            "requests=${diagnostics.requestCount.get()}; " +
++                            "blocked redirects=${diagnostics.blockedNavigation.get()}; " +
++                            "last error=${diagnostics.lastError.get()}",
++                    )
++                }
++        } finally {
++            handler.removeCallbacksAndMessages(token)
++            // Finish teardown on the UI thread before releasing the resolver slot, otherwise
++            // the next server can start while the previous hidden WebView is still alive.
++            withContext(NonCancellable + Dispatchers.Main.immediate) {
++                webViewRef.getAndSet(null)?.apply {
++                    mappleLog("embed: webview-cleanup begin url=${diagnosticUrl(url)}")
++                    stopLoading()
++                    destroy()
++                    mappleLog("embed: webview-cleanup complete url=${diagnosticUrl(url)}")
++                } ?: mappleLog("embed: webview-cleanup skipped reason=webview-not-created")
++            }
++        }
++    }
++
++    @SuppressLint("SetJavaScriptEnabled")
++    private fun createWebView(
++        embedUrl: String,
++        result: CompletableDeferred<SniffedEmbed>,
++        streams: CopyOnWriteArrayList<String>,
++        subtitles: CopyOnWriteArrayList<String>,
++        token: Any,
++        diagnostics: EmbedDiagnostics,
++    ): WebView {
++        val webView = WebView(applicationContext)
++        val embedHost = embedUrl.toHttpUrl().host
++        val completionScheduled = AtomicBoolean(false)
++        val tapsScheduled = AtomicBoolean(false)
++
++        with(webView.settings) {
++            javaScriptEnabled = true
++            domStorageEnabled = true
++            mediaPlaybackRequiresUserGesture = false
++            javaScriptCanOpenWindowsAutomatically = false
++            setSupportMultipleWindows(false)
++        }
++        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
++
++        val metrics = applicationContext.resources.displayMetrics
++        webView.measure(
++            View.MeasureSpec.makeMeasureSpec(metrics.widthPixels, View.MeasureSpec.EXACTLY),
++            View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, View.MeasureSpec.EXACTLY),
++        )
++        webView.layout(0, 0, metrics.widthPixels, metrics.heightPixels)
++        mappleLog("embed: webview-created host=$embedHost js=true domStorage=true thirdPartyCookies=true viewport=${metricsSafeSize(webView)} density=${metrics.density}")
++
++        webView.webViewClient = object : WebViewClient() {
++            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
++                val url = request.url.toString()
++                val lower = url.lowercase()
++                diagnostics.requestCount.incrementAndGet()
++                when {
++                    SUBTITLE_EXTENSIONS.any { lower.contains(it) } && SUBTITLE_SKIP.none { lower.contains(it) } -> {
++                        if (subtitles.size < MAX_SUBTITLES && url !in subtitles) {
++                            subtitles.add(url)
++                            mappleLog("embed: subtitle-candidate count=${subtitles.size} url=${diagnosticUrl(url)}")
++                        } else {
++                            mappleLog("embed: subtitle-ignored reason=${if (url in subtitles) "duplicate" else "limit"} url=${diagnosticUrl(url)}")
++                        }
++                    }
++                    isStreamUrl(lower) && addStreamCandidate(streams, url) -> {
++                        diagnostics.manifestCount.incrementAndGet()
++                        mappleLog("embed: manifest-candidate index=${streams.size} type=${if (lower.contains(".mpd")) "DASH" else "HLS-or-extensionless"} url=${diagnosticUrl(url)}")
++                        // Keep a short window open so a bad first candidate does not hide a valid one.
++                        if (completionScheduled.compareAndSet(false, true)) {
++                            handler.postAtTime(
++                                {
++                                    mappleLog("embed: candidate-grace-complete streams=${streams.size} subtitles=${subtitles.size}")
++                                    result.complete(SniffedEmbed(streams.toList(), subtitles.toList()))
++                                },
++                                token,
++                                SystemClock.uptimeMillis() + CANDIDATE_GRACE_MS,
++                            )
++                        }
++                    }
++                }
++                return null
++            }
++
++            override fun onLoadResource(view: WebView?, url: String?) {
++                diagnostics.loadedResourceCount.incrementAndGet()
++            }
++
++            // Ad redirects away from the player are not wanted.
++            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
++                if (!request.isForMainFrame) return false
++                val targetHost = request.url.host.orEmpty().lowercase()
++                val allowed = sameSite(targetHost, embedHost) || isTrustedHostAlias(embedHost, targetHost)
++                if (allowed) {
++                    diagnostics.lastMainFrame.set(request.url.toString())
++                    mappleLog("embed: main-frame navigation allowed source=$embedHost target=$targetHost url=${diagnosticUrl(request.url.toString())}")
++                } else {
++                    diagnostics.blockedNavigation.incrementAndGet()
++                    diagnostics.lastError.set("blocked main-frame navigation to $targetHost")
++                    mappleLog("embed: main-frame navigation BLOCKED source=$embedHost target=$targetHost url=${diagnosticUrl(request.url.toString())}")
++                }
++                return !allowed
++            }
++
++            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
++                val status = errorResponse?.statusCode
++                if (request?.isForMainFrame == true || (status != null && status in 400..599)) {
++                    val message = "HTTP $status at ${diagnosticUrl(request?.url?.toString())}"
++                    diagnostics.lastError.set(message)
++                    mappleLog("embed: HTTP-error status=$status reason=${errorResponse?.reasonPhrase} main=${request?.isForMainFrame} mime=${errorResponse?.mimeType} encoding=${errorResponse?.encoding} url=${diagnosticUrl(request?.url?.toString())}")
++                    // A failed main document (notably Vidsrc's observed HTTP 522) cannot produce
++                    // player requests. Fail immediately instead of occupying a preload slot for 35s.
++                    if (request?.isForMainFrame == true && status != null && status >= 400) {
++                        result.completeExceptionally(Exception(message))
++                    }
++                }
++            }
++
++            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
++                diagnostics.lastMainFrame.set(url)
++                mappleLog("embed: page-start url=${diagnosticUrl(url)} elapsed=${SystemClock.elapsedRealtime() - diagnostics.startedAt}ms")
++            }
++
++            override fun onPageFinished(view: WebView, url: String?) {
++                diagnostics.lastMainFrame.set(url)
++                mappleLog("embed: page-finished url=${diagnosticUrl(url)} elapsed=${SystemClock.elapsedRealtime() - diagnostics.startedAt}ms requests=${diagnostics.requestCount.get()} loaded=${diagnostics.loadedResourceCount.get()} manifests=${diagnostics.manifestCount.get()} subtitles=${subtitles.size} blocked=${diagnostics.blockedNavigation.get()}")
++                if (tapsScheduled.compareAndSet(false, true)) {
++                    mappleLog("embed: schedule-play-nudges count=${NUDGE_DELAYS_MS.size} delays=${NUDGE_DELAYS_MS}")
++                    scheduleNudges(view, token)
++                }
++            }
++
++            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
++                diagnostics.webErrorCount.incrementAndGet()
++                diagnostics.lastError.set("WebView ${error?.errorCode}: ${error?.description}")
++                mappleLog(
++                    "embed: web-error main=${request?.isForMainFrame} code=${error?.errorCode} " +
++                        "description=${diagnosticError(error?.description?.toString())} " +
++                        "url=${diagnosticUrl(request?.url?.toString())}",
++                )
++                if (request?.isForMainFrame == true) {
++                    result.completeExceptionally(
++                        Exception(
++                            "Embed page failed to load (WebView ${error?.errorCode}): " +
++                                diagnosticError(error?.description?.toString()),
++                        ),
++                    )
++                }
++            }
++
++            override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
++                diagnostics.lastError.set("TLS error ${error?.primaryError} at ${diagnosticUrl(error?.url)}")
++                diagnostics.sslErrorCount.incrementAndGet()
++                mappleLog("embed: TLS-error count=${diagnostics.sslErrorCount.get()} primary=${error?.primaryError} url=${diagnosticUrl(error?.url)}")
++                handler?.cancel()
++            }
++
++            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
++                diagnostics.lastError.set("WebView renderer crashed")
++                mappleLog("embed: renderer-gone crashed=${detail?.didCrash()} priority=${detail?.rendererPriorityAtExit()}")
++                result.completeExceptionally(Exception("Embed WebView process crashed"))
++                return true
++            }
++        }
++
++        diagnostics.lastMainFrame.set(embedUrl)
++        webView.loadUrl(embedUrl, mapOf("Referer" to siteReferer))
++        return webView
++    }
++
++    private fun scheduleNudges(webView: WebView, token: Any) {
++        NUDGE_DELAYS_MS.forEach { delay ->
++            handler.postAtTime(
++                {
++                    webView.evaluateJavascript(PLAY_JS, null)
++                    tapCenter(webView)
++                },
++                token,
++                SystemClock.uptimeMillis() + delay,
++            )
++        }
++    }
++
++    private fun tapCenter(webView: WebView) {
++        val x = webView.width / 2f
++        val y = webView.height / 2f
++        val now = SystemClock.uptimeMillis()
++        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
++        val up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, x, y, 0)
++        webView.dispatchTouchEvent(down)
++        webView.dispatchTouchEvent(up)
++        down.recycle()
++        up.recycle()
++    }
++
++    private fun addStreamCandidate(streams: CopyOnWriteArrayList<String>, url: String): Boolean =
++        synchronized(streams) {
++            if (streams.size >= MAX_STREAM_CANDIDATES || url in streams) {
++                false
++            } else {
++                streams.add(url)
++            }
++        }
++
++    private fun sameSite(host: String?, embedHost: String): Boolean {
++        val target = host?.lowercase()?.removePrefix("www.") ?: return false
++        val source = embedHost.lowercase().removePrefix("www.")
++        return target == source || target.endsWith(".$source")
++    }
++
++    private fun isTrustedHostAlias(sourceHost: String, targetHost: String): Boolean {
++        val source = sourceHost.lowercase().removePrefix("www.")
++        val target = targetHost.lowercase().removePrefix("www.")
++        return (source in VIDFAST_HOST_ALIASES && target in VIDFAST_HOST_ALIASES) ||
++            (source in VIDEASY_HOST_ALIASES && target in VIDEASY_HOST_ALIASES)
++    }
++
++    private class EmbedDiagnostics {
++        val startedAt = SystemClock.elapsedRealtime()
++        val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
++        val loadedResourceCount = java.util.concurrent.atomic.AtomicInteger(0)
++        val manifestCount = java.util.concurrent.atomic.AtomicInteger(0)
++        val blockedNavigation = java.util.concurrent.atomic.AtomicInteger(0)
++        val webErrorCount = java.util.concurrent.atomic.AtomicInteger(0)
++        val sslErrorCount = java.util.concurrent.atomic.AtomicInteger(0)
++        val lastMainFrame = AtomicReference<String?>(null)
++        val lastError = AtomicReference("none")
++    }
++
++    private fun metricsSafeSize(webView: WebView): String = "${webView.width}x${webView.height}"
++
++    private companion object {
++        // vixsrc.to serves its HLS master playlist from /playlist/<id>?token=... (no .m3u8 in the
++        // URL); its variant playlists carry a type= parameter.
++        fun isStreamUrl(lower: String): Boolean =
++            listOf(".m3u8", ".mpd", ".mp4", ".m4v").any(lower::contains) ||
++                (lower.contains("/playlist/") && !lower.contains("type="))
++
++        const val TIMEOUT_MS = 35_000L
++        const val CANDIDATE_GRACE_MS = 1_500L
++        const val MAX_SUBTITLES = 20
++        const val MAX_STREAM_CANDIDATES = 8
++        val NUDGE_DELAYS_MS = listOf(1_500L, 3_500L, 6_000L, 9_000L, 13_000L, 18_000L)
++        val SUBTITLE_EXTENSIONS = listOf(".vtt", ".srt")
++        val SUBTITLE_SKIP = listOf("thumb", "sprite", "storyboard", "preview")
++        val VIDFAST_HOST_ALIASES = setOf(
++            "www.vidfast.pro",
++            "vidfast.pro",
++            "vidfast.vc",
++            "player.vidfast.vc",
++            "player.vidfast.pro",
++        )
++        val VIDEASY_HOST_ALIASES = setOf(
++            "www.videasy.net",
++            "videasy.net",
++            "www.videasy.to",
++            "videasy.to",
++            "player.videasy.net",
++            "player.videasy.to",
++        )
++
++        const val PLAY_JS =
++            "(function(){try{var v=document.querySelector('video');if(v){v.muted=true;if(v.play)v.play();}" +
++                "['.jw-icon-display','.vjs-big-play-button','.plyr__control--overlaid','.play-button'," +
++                "'[aria-label*=\"lay\" i]','#play','.fp-play'].forEach(function(s){" +
++                "var e=document.querySelector(s);if(e)e.click();});}catch(e){}})();"
++    }
++}
+diff --git a/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/Mapple.kt b/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/Mapple.kt
+index 4e408b6..a92505e 100644
+--- a/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/Mapple.kt
++++ b/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/Mapple.kt
+@@ -4,6 +4,7 @@ import android.content.SharedPreferences
+ import android.text.InputType
+ import androidx.preference.PreferenceScreen
+ import aniyomi.lib.playlistutils.PlaylistUtils
++import aniyomi.lib.vidsrcextractor.VidsrcExtractor
+ import eu.kanade.tachiyomi.animeextension.BuildConfig
+ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+ import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+@@ -14,6 +15,7 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
+ import eu.kanade.tachiyomi.animesource.model.Track
+ import eu.kanade.tachiyomi.animesource.model.Video
+ import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
++import eu.kanade.tachiyomi.network.await
+ import keiyoushi.annotation.Source
+ import keiyoushi.network.get
+ import keiyoushi.network.post
+@@ -29,13 +31,24 @@ import keiyoushi.utils.parallelCatchingFlatMap
+ import keiyoushi.utils.parallelMap
+ import keiyoushi.utils.parallelMapNotNull
+ import keiyoushi.utils.parseAs
++import keiyoushi.utils.toJsonBody
+ import keiyoushi.utils.toJsonRequestBody
+ import keiyoushi.utils.tryParse
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Deferred
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.async
+ import kotlinx.coroutines.currentCoroutineContext
+ import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.Semaphore
++import kotlinx.coroutines.sync.withLock
++import kotlinx.coroutines.sync.withPermit
+ import kotlinx.coroutines.withContext
++import kotlinx.serialization.ExperimentalSerializationApi
+ import kotlinx.serialization.Serializable
++import kotlinx.serialization.json.JsonNames
+ import kotlinx.serialization.encodeToString
+ import kotlinx.serialization.json.Json
+ import okhttp3.Headers
+@@ -51,6 +64,7 @@ import kotlin.comparisons.thenByDescending
+ import kotlin.coroutines.cancellation.CancellationException
+ 
+ @Source
++@OptIn(ExperimentalSerializationApi::class)
+ abstract class Mapple :
+     AnimeHttpSource(),
+     ConfigurableAnimeSource {
+@@ -62,15 +76,28 @@ abstract class Mapple :
+     private val apiUrl = "https://api.themoviedb.org/3"
+     private val subtitleApi = "https://sub.wyzie.io"
+ 
++    // Keep episode-wide hoster resolution bounded while avoiding bursts against upstreams.
++    private val hosterResolveSemaphore = Semaphore(3)
++    private val serverOneResolveSemaphore = Semaphore(1)
++
++    // Resolution runs independently of getHosterList(), so the hoster screen can render at once.
++    private val preloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++    private val preloadLock = Any()
++    private val hosterPreloads = mutableMapOf<String, Deferred<List<Video>>>()
++    private var activePreloadEpisode: String? = null
++    private var serverOnePreparation: Deferred<ServerOnePreparation>? = null
++
+     override val supportsLatest = true
+ 
+-    private val customJson by lazy { Json { explicitNulls = false } }
++    private val customJson by lazy { Json { explicitNulls = false; ignoreUnknownKeys = true } }
+ 
+     private val EpisodeData.tvSlug: String
+         get() = if (type == "tv") "$season-$episode" else ""
+ 
+     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
+ 
++    private val embedSniffer by lazy { EmbedSniffer("$baseUrl/") }
++
+     private val apiKey: String
+         get() = preferences.tmdbKeyPref.trim().ifBlank { TMDB_API_KEY }
+ 
+@@ -78,13 +105,47 @@ abstract class Mapple :
+         get() = preferences.wyzieKeyPref.trim().ifBlank { WYZIE_API_KEY }
+ 
+     @Serializable
+-    private class HosterInternalData(
++    private data class HosterInternalData(
+         val hosterKey: String,
+         val requestToken: String,
+         val playbackToken: String,
+         val episodeData: EpisodeData,
+     )
+ 
++    @Serializable
++    private data class EmbedInternalData(
++        val url: String,
++        val episodeData: EpisodeData,
++    )
++
++    private data class ServerOnePreparation(
++        val tokens: Pair<String, String>?,
++        val subtitles: List<Track>,
++    )
++
++    @Serializable
++    private data class VideasySeedDto(val seed: String)
++
++    @Serializable
++    private data class VideasyDecryptionDto(val result: VideasyDecryptedDto)
++
++    @Serializable
++    private data class VideasyDecryptedDto(
++        val sources: List<VideasySourceDto>? = null,
++        val url: String? = null,
++        val streams: Map<String, String>? = null,
++        val subtitles: List<VideasySubtitleDto> = emptyList(),
++    )
++
++    @Serializable
++    private data class VideasySourceDto(val url: String, val quality: String? = null)
++
++    @Serializable
++    private data class VideasySubtitleDto(
++        @JsonNames("file", "src") val url: String? = null,
++        @JsonNames("label", "lang", "name") val language: String? = null,
++    )
++
+     // ============================== Popular ===============================
+ 
+     override suspend fun getPopularAnime(page: Int): AnimesPage {
+@@ -343,10 +404,14 @@ abstract class Mapple :
+         }
+     }
+     private fun buildApiHeaders(): Headers = headers.newBuilder()
+-        .add("Content-Type", "application/json")
+-        .add("Accept", "*/*")
+-        .add("Origin", baseUrl)
+-        .add("Referer", "$baseUrl/")
++        .set("Content-Type", "application/json")
++        .set("Accept", "*/*")
++        .set("Accept-Language", "en-US,en;q=0.9")
++        .set("Origin", baseUrl)
++        .set("Referer", "$baseUrl/")
++        .set("Sec-Fetch-Dest", "empty")
++        .set("Sec-Fetch-Mode", "cors")
++        .set("Sec-Fetch-Site", "same-origin")
+         .build()
+ 
+     private fun buildStreamHeaders(): Headers = headers.newBuilder()
+@@ -359,14 +424,100 @@ abstract class Mapple :
+ 
+     // ============================ Video Links =============================
+     override suspend fun getVideoList(hoster: Hoster): List<Video> {
+-        val data = jsonInstance.decodeFromString<HosterInternalData>(hoster.internalData)
+-        val apiHeaders = buildApiHeaders()
+-        val streamHeaders = buildStreamHeaders()
++        hoster.videoList?.let {
++            mappleLog("video-list: model-cache-hit server=${hoster.hosterName} videos=${it.size}")
++            return it
++        }
++        val preload = synchronized(preloadLock) { hosterPreloads[hoster.internalData] }
++        if (preload == null) {
++            mappleLog("video-list: preload-missing server=${hoster.hosterName}; resolving on demand")
++            return resolveHosterVideos(hoster)
++        }
++        mappleLog("video-list: awaiting-preload server=${hoster.hosterName} completed=${preload.isCompleted} cancelled=${preload.isCancelled}")
++        val startedAt = System.nanoTime()
++        return try {
++            preload.await().also {
++                mappleLog("video-list: preload-return server=${hoster.hosterName} videos=${it.size} waitMs=${(System.nanoTime() - startedAt) / 1_000_000}")
++            }
++        } catch (e: CancellationException) {
++            mappleLog("video-list: await-cancelled server=${hoster.hosterName} waitMs=${(System.nanoTime() - startedAt) / 1_000_000}")
++            throw e
++        } catch (e: Exception) {
++            mappleLogError("video-list: preload-await-failed server=${hoster.hosterName}", e)
++            throw e
++        }
++    }
+ 
+-        val streamUrl = resolveStreamUrl(data, apiHeaders, streamHeaders) ?: return emptyList()
+-        val subtitles = getSubtitles(data.episodeData)
++    private suspend fun resolveHosterVideos(
++        hoster: Hoster,
++        serverOneSubtitles: List<Track>? = null,
++        serverOneTokens: Pair<String, String>? = null,
++    ): List<Video> {
++        val waitStarted = System.nanoTime()
++        mappleLog("resolver: semaphore-wait server=${hoster.hosterName} kind=${if (hoster.internalData.startsWith(EMBED_PREFIX)) "embed" else "api"}")
++        return hosterResolveSemaphore.withPermit {
++            mappleLog("resolver: semaphore-acquired server=${hoster.hosterName} waitMs=${(System.nanoTime() - waitStarted) / 1_000_000}")
++            if (hoster.internalData.startsWith(EMBED_PREFIX)) {
++                resolveVideoList(hoster)
++            } else {
++                // Server 1 source keys share one token/subtitle preparation per episode.
++                val serverWait = System.nanoTime()
++                serverOneResolveSemaphore.withPermit {
++                    mappleLog("resolver: server1-semaphore-acquired server=${hoster.hosterName} waitMs=${(System.nanoTime() - serverWait) / 1_000_000}")
++                    resolveVideoList(hoster, serverOneSubtitles, serverOneTokens)
++                }
++            }
++        }
++    }
+ 
+-        return extractVideos(hoster, streamUrl, streamHeaders, subtitles)
++    private suspend fun resolveVideoList(
++        hoster: Hoster,
++        serverOneSubtitles: List<Track>? = null,
++        serverOneTokens: Pair<String, String>? = null,
++    ): List<Video> {
++        val startedAt = System.nanoTime()
++        mappleLog("video: resolve-start server=${hoster.hosterName} internalType=${if (hoster.internalData.startsWith(EMBED_PREFIX)) "embed" else "mapple-api"}")
++        return try {
++            val videos = if (hoster.internalData.startsWith(EMBED_PREFIX)) {
++                getEmbedVideos(hoster)
++            } else {
++                var data = jsonInstance.decodeFromString<HosterInternalData>(hoster.internalData)
++                if (data.requestToken.isBlank() || data.playbackToken.isBlank()) {
++                    mappleLog("video: server1-token-state server=${hoster.hosterName} sharedTokens=${serverOneTokens != null} requestTokenPresent=${data.requestToken.isNotBlank()} playbackTokenPresent=${data.playbackToken.isNotBlank()}")
++                    val tokens = serverOneTokens ?: run {
++                        val tokenStarted = System.nanoTime()
++                        val requestToken = getRequestToken()
++                        val playbackToken = getPlaybackToken(data.episodeData, requestToken)
++                        mappleLog("video: token-refresh-complete server=${hoster.hosterName} elapsedMs=${(System.nanoTime() - tokenStarted) / 1_000_000}")
++                        requestToken to playbackToken
++                    }
++                    data = data.copy(requestToken = tokens.first, playbackToken = tokens.second)
++                }
++                val apiHeaders = buildApiHeaders()
++                val streamHeaders = buildStreamHeaders()
++                val streamUrl = resolveStreamUrl(data, apiHeaders, streamHeaders)
++                if (streamUrl.isNullOrBlank()) {
++                    mappleLog("video: no stream URL server=${hoster.hosterName}")
++                    emptyList()
++                } else {
++                    mappleLog("video: stream URL resolved server=${hoster.hosterName} url=${diagnosticUrl(streamUrl)}")
++                    val subtitles = serverOneSubtitles ?: getSubtitles(data.episodeData)
++                    extractVideos(hoster, streamUrl, streamHeaders, subtitles)
++                }
++            }
++            currentCoroutineContext().ensureActive()
++            val sortedVideos = videos.sortVideos()
++            mappleLog("video: resolve-finish server=${hoster.hosterName} rawVideos=${videos.size} sortedVideos=${sortedVideos.size} qualities=${sortedVideos.map { it.videoTitle }.take(12)} elapsed=${(System.nanoTime() - startedAt) / 1_000_000}ms")
++            if (sortedVideos.isEmpty()) mappleLog("video: EMPTY result server=${hoster.hosterName}")
++            sortedVideos
++        } catch (e: CancellationException) {
++            mappleLog("video: cancelled server=${hoster.hosterName} elapsed=${(System.nanoTime() - startedAt) / 1_000_000}ms")
++            throw e
++        } catch (e: Exception) {
++            mappleLog("video: FAILED server=${hoster.hosterName} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsed=${(System.nanoTime() - startedAt) / 1_000_000}ms")
++            mappleLogError("video: stack server=${hoster.hosterName}", e)
++            throw e
++        }
+     }
+ 
+     private suspend fun resolveStreamUrl(
+@@ -385,15 +536,30 @@ abstract class Mapple :
+             requestToken = data.requestToken,
+         )
+ 
+-        val encryptResponse = runCatching {
+-            client.post(
++        val encryptStarted = System.nanoTime()
++        mappleLog("api: encrypt-start serverKey=${data.hosterKey} endpoint=${diagnosticUrl("$baseUrl/api/encrypt")} mediaType=${data.episodeData.type} mediaId=${data.episodeData.tmdbId}")
++        val encryptResponse = try {
++            val response = client.post(
+                 "$baseUrl/api/encrypt",
+                 apiHeaders,
+                 encryptPayload.toJsonRequestBody(),
+-            ).parseAs<EncryptResponse>()
+-        }.onFailure {
+-            if (it is CancellationException) throw it
+-        }.getOrNull() ?: return null
++            )
++            if (!response.isSuccessful) {
++                val code = response.code
++                val message = response.message
++                response.close()
++                mappleLog("api: encrypt-http-failure serverKey=${data.hosterKey} status=$code message=${diagnosticError(message)} elapsedMs=${(System.nanoTime() - encryptStarted) / 1_000_000}")
++                return null
++            }
++            mappleLog("api: encrypt-http-success serverKey=${data.hosterKey} status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()} elapsedMs=${(System.nanoTime() - encryptStarted) / 1_000_000}")
++            response.parseAs<EncryptResponse>().also { mappleLog("api: encrypt-parsed serverKey=${data.hosterKey} responseUrlPresent=${it.url.isNotBlank()}") }
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            mappleLog("api: encrypt-exception serverKey=${data.hosterKey} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - encryptStarted) / 1_000_000}")
++            mappleLogError("api: encrypt-stack serverKey=${data.hosterKey}", e)
++            return null
++        }
+ 
+         val streamRequestUrl = (
+             baseUrl.toHttpUrl().resolve(encryptResponse.url) ?: return null
+@@ -402,68 +568,569 @@ abstract class Mapple :
+             .addQueryParameter("token", data.playbackToken)
+             .build()
+ 
+-        val streamResponse = runCatching {
+-            client.get(streamRequestUrl, streamHeaders).parseAs<StreamEncryptedResponse>()
+-        }.getOrNull()
++        val streamStarted = System.nanoTime()
++        mappleLog("api: stream-start serverKey=${data.hosterKey} url=${diagnosticUrl(streamRequestUrl.toString())}")
++        val streamResponse = try {
++            val response = client.get(streamRequestUrl, streamHeaders)
++            if (!response.isSuccessful) {
++                val code = response.code
++                val message = response.message
++                response.close()
++                mappleLog("api: stream-http-failure serverKey=${data.hosterKey} status=$code message=${diagnosticError(message)} elapsedMs=${(System.nanoTime() - streamStarted) / 1_000_000}")
++                return null
++            }
++            mappleLog("api: stream-http-success serverKey=${data.hosterKey} status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()} elapsedMs=${(System.nanoTime() - streamStarted) / 1_000_000}")
++            response.parseAs<StreamEncryptedResponse>().also {
++                mappleLog(
++                    "api: stream-parsed serverKey=${data.hosterKey} success=${it.success} " +
++                        "dataPresent=${it.data != null} urlPresent=${!it.data?.streamUrl.isNullOrBlank()} " +
++                        "failureReason=${diagnosticError(it.error?.toString() ?: it.message).take(160).ifBlank { "none" }}",
++                )
++            }
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            mappleLog("api: stream-exception serverKey=${data.hosterKey} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - streamStarted) / 1_000_000}")
++            mappleLogError("api: stream-stack serverKey=${data.hosterKey}", e)
++            return null
++        }
+ 
+-        return streamResponse?.takeIf { it.success && it.data != null }?.data?.streamUrl
++        if (!streamResponse.success || streamResponse.data == null) {
++            mappleLog("stream rejected serverKey=${data.hosterKey} success=${streamResponse.success} hasData=${streamResponse.data != null}")
++            return null
++        }
++        val streamUrl = streamResponse.data.streamUrl
++        if (streamUrl.isBlank()) {
++            mappleLog("stream response had blank URL serverKey=${data.hosterKey}")
++            return null
++        }
++        // The API may return an origin-relative path such as /api/playback/...
++        // Resolve it before passing it to the playlist extractor / media client.
++        return baseUrl.toHttpUrl().resolve(streamUrl)?.toString().also {
++            if (it == null) {
++                mappleLog("stream response URL could not be resolved serverKey=${data.hosterKey}")
++            }
++        }
+     }
+     private fun extractVideos(
+         hoster: Hoster,
+         streamUrl: String,
+         streamHeaders: Headers,
+         subtitles: List<Track>,
+-    ): List<Video> = playlistUtils.extractFromHls(
+-        playlistUrl = streamUrl,
+-        videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
+-        subtitleList = subtitles,
+-        masterHeaders = streamHeaders,
+-        videoHeaders = streamHeaders,
+-    )
++    ): List<Video> {
++        val variants = playlistUtils.extractFromHls(
++            playlistUrl = streamUrl,
++            videoNameGen = { quality -> "${hoster.hosterName} - $quality" },
++            subtitleList = subtitles,
++            masterHeaders = streamHeaders,
++            videoHeaders = streamHeaders,
++        )
++        // Keep the master playlist as an adaptive option. MPV can start with a
++        // conservative rendition and move up when bandwidth allows, without
++        // waiting for a separate quality switch from the app.
++        val adaptive = Video(
++            videoUrl = streamUrl,
++            videoTitle = "${hoster.hosterName} - Auto (adaptive)",
++            headers = streamHeaders,
++            subtitleTracks = subtitles,
++        )
++        return if (variants.any { it.videoUrl == streamUrl }) variants else listOf(adaptive) + variants
++    }
+ 
+     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+-        val extraDataEncoded = episode.url.substringAfter('#', "")
+-        val episodeData = jsonInstance.decodeFromString<EpisodeData>(extraDataEncoded)
++        val episodeData = jsonInstance.decodeFromString<EpisodeData>(episode.url.substringAfter('#', ""))
++        val enabled = preferences.hostersPref
++        mappleLog("config: enabledServers=${enabled.sorted()} preferredServer=${preferences.serverPref} quality=${preferences.qualityPref} subtitleLanguage=${preferences.subLangPref} subtitleLimit=${preferences.subLimitPref}")
++        mappleLog("hosters: request episode=${episodeData.tmdbId} type=${episodeData.type} season=${episodeData.season ?: "-"} episodeNumber=${episodeData.episode ?: "-"} enabledCount=${enabled.size} enabled=${enabled.sorted()}")
++        val orderedHosters = buildList {
++            HOSTERS.filter { it.name in enabled }.forEach { entry ->
++                add(
++                    Hoster(
++                        hosterName = entry.name,
++                        internalData = jsonInstance.encodeToString(
++                            HosterInternalData(entry.key, "", "", episodeData),
++                        ),
++                    ),
++                )
++            }
++            EMBED_SERVERS.filter { it.name in enabled }.forEach { server ->
++                add(
++                    Hoster(
++                        hosterName = server.name,
++                        internalData = EMBED_PREFIX + customJson.encodeToString(
++                            EmbedInternalData(embedUrl(server.baseUrl, episodeData), episodeData),
++                        ),
++                    ),
++                )
++            }
++        }.sortedWith(
++            compareBy<Hoster> { it.hosterName != preferences.serverPref }
++                .thenBy { serverNumber(it.hosterName) },
++        )
++
++        // Cancel only when the selected episode changes. Repeated hoster-list requests for the
++        // same episode reuse their in-flight work instead of restarting every provider.
++        synchronized(preloadLock) {
++            if (activePreloadEpisode != episode.url) {
++                mappleLog("preload: episode-switch old=${activePreloadEpisode?.substringAfter('#')?.take(80) ?: "none"} new=${episodeData.tmdbId}:${episodeData.type}:${episodeData.tvSlug} cancellingJobs=${hosterPreloads.size}")
++                hosterPreloads.values.forEach { it.cancel() }
++                serverOnePreparation?.cancel()
++                hosterPreloads.clear()
++                serverOnePreparation = null
++                activePreloadEpisode = episode.url
++            }
++
++            val hasServerOne = orderedHosters.any { !it.internalData.startsWith(EMBED_PREFIX) }
++            val preparation = if (hasServerOne) {
++                serverOnePreparation ?: preloadScope.async {
++                    val preparationStarted = System.nanoTime()
++                    mappleLog("preload: server1-preparation-start episode=${episodeData.tmdbId}")
++                    val tokens = try {
++                        val requestToken = getRequestToken()
++                        requestToken to getPlaybackToken(episodeData, requestToken)
++                    } catch (e: CancellationException) {
++                        throw e
++                    } catch (e: Exception) {
++                        mappleLog("hoster preload: Server 1 token setup failed: ${diagnosticError(e.message)}")
++                        mappleLogError("preload: server1-preparation-stack", e)
++                        null
++                    }
++                    val subtitles = getSubtitles(episodeData)
++                    mappleLog("preload: server1-preparation-finish episode=${episodeData.tmdbId} tokensReady=${tokens != null} subtitles=${subtitles.size} elapsedMs=${(System.nanoTime() - preparationStarted) / 1_000_000}")
++                    ServerOnePreparation(tokens, subtitles)
++                }.also { serverOnePreparation = it }
++            } else {
++                null
++            }
++
++            orderedHosters.forEach { hoster ->
++                if (hosterPreloads[hoster.internalData] == null) {
++                    mappleLog("preload: schedule server=${hoster.hosterName}")
++                    hosterPreloads[hoster.internalData] = preloadScope.async {
++                        val jobStarted = System.nanoTime()
++                        mappleLog("preload: job-start server=${hoster.hosterName}")
++                        try {
++                            val videos = if (hoster.internalData.startsWith(EMBED_PREFIX)) {
++                                resolveHosterVideos(hoster)
++                            } else {
++                                val shared = preparation?.await()
++                                mappleLog("preload: server1-dependencies-ready server=${hoster.hosterName} subtitles=${shared?.subtitles?.size ?: 0} tokensReady=${shared?.tokens != null}")
++                                resolveHosterVideos(hoster, shared?.subtitles, shared?.tokens)
++                            }
++                            mappleLog("preload: job-finish server=${hoster.hosterName} videos=${videos.size} elapsedMs=${(System.nanoTime() - jobStarted) / 1_000_000}")
++                            videos
++                        } catch (e: CancellationException) {
++                            throw e
++                        } catch (e: Exception) {
++                            mappleLog(
++                                "hoster preload failed server=${hoster.hosterName} " +
++                                    "type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - jobStarted) / 1_000_000}",
++                            )
++                            mappleLogError("preload: job-stack server=${hoster.hosterName}", e)
++                            emptyList()
++                        }
++                    }
++                }
++            }
++        }
++
++        // Do not wait for network resolution here. Anikku can render the server list immediately;
++        // getVideoList() waits only for the selected server's already-running preload.
++        mappleLog("hosters: returned count=${orderedHosters.size} names=${orderedHosters.map { it.hosterName }} activeJobs=${synchronized(preloadLock) { hosterPreloads.size }}")
++        return orderedHosters
++    }
++
++    private fun embedUrl(playerBase: String, data: EpisodeData): String = if (data.type == "movie") {
++        "${playerBase}movie/${data.tmdbId}"
++    } else {
++        "${playerBase}tv/${data.tmdbId}/${data.season ?: "1"}/${data.episode ?: "1"}"
++    }
++
++    private suspend fun getVideasyVideos(
++        hoster: Hoster,
++        embedUrl: String,
++        episodeData: EpisodeData,
++    ): List<Video> {
++        val origin = embedUrl.toHttpUrl().let { "${it.scheme}://${it.host}" }
++        val apiHeaders = headers.newBuilder()
++            .set("Referer", "$origin/")
++            .set("Origin", origin)
++            .set("Accept", "*/*")
++            .set("Content-Type", "application/json")
++            .build()
++        val seedStarted = System.nanoTime()
++        mappleLog("videasy: seed-start mediaId=${episodeData.tmdbId} type=${episodeData.type} url=${diagnosticUrl("$VIDEASY_API_BASE/seed")}")
++        val seed = try {
++            client.get("$VIDEASY_API_BASE/seed?mediaId=${episodeData.tmdbId}", apiHeaders).use { response ->
++                mappleLog("videasy: seed-response status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
++                response.parseAs<VideasySeedDto>().seed.also {
++                    mappleLog("videasy: seed-success seedPresent=${it.isNotBlank()} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
++                }
++            }
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            mappleLog("videasy: seed-failed type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
++            mappleLogError("videasy: seed-stack", e)
++            return emptyList()
++        }
++
++        val results = mutableListOf<Video>()
++        // These are the two Videasy backends explicitly marked as potentially 4K by the
++        // existing Yuzono Movy extractor. Keep the scope narrow for Mapple's 4K server.
++        for (backend in VIDEASY_4K_BACKENDS) {
++            currentCoroutineContext().ensureActive()
++            val backendStarted = System.nanoTime()
++            mappleLog("videasy: backend-start backend=$backend mediaId=${episodeData.tmdbId}")
++            try {
++                val url = VIDEASY_API_BASE.toHttpUrl().newBuilder().apply {
++                    addPathSegment(backend)
++                    addPathSegment("sources")
++                    addEncodedQueryParameter("title", doubleEncode(episodeData.title))
++                    addQueryParameter("mediaType", episodeData.type)
++                    addQueryParameter("year", episodeData.year)
++                    if (episodeData.type == "tv") {
++                        addQueryParameter("episodeId", episodeData.episode.orEmpty())
++                        addQueryParameter("seasonId", episodeData.season.orEmpty())
++                    }
++                    addQueryParameter("tmdbId", episodeData.tmdbId)
++                    addQueryParameter("enc", "2")
++                    addQueryParameter("seed", seed)
++                }.build()
++                mappleLog("videasy: sources-request backend=$backend url=${diagnosticUrl(url.toString())}")
++                val encrypted = client.get(url, apiHeaders).use { response ->
++                    mappleLog("videasy: sources-response backend=$backend status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
++                    response.body?.string().orEmpty()
++                }
++                mappleLog("videasy: encrypted-payload backend=$backend chars=${encrypted.length}")
++                if (encrypted.isBlank()) {
++                    mappleLog("videasy: empty-encrypted-payload backend=$backend")
++                    continue
++                }
++                val decryptionBody = mapOf("text" to encrypted, "id" to episodeData.tmdbId, "seed" to seed)
++                    .toJsonRequestBody(customJson)
++                val decryptStarted = System.nanoTime()
++                mappleLog("videasy: decrypt-start backend=$backend endpoint=${diagnosticUrl(VIDEASY_DECRYPTION_URL)}")
++                val decrypted = client.post(VIDEASY_DECRYPTION_URL, headers, decryptionBody)
++                    .parseAs<VideasyDecryptionDto>().result
++                mappleLog("videasy: decrypt-success backend=$backend sources=${decrypted.sources?.size ?: 0} streams=${decrypted.streams?.size ?: 0} legacyUrl=${!decrypted.url.isNullOrBlank()} subtitles=${decrypted.subtitles.size} elapsedMs=${(System.nanoTime() - decryptStarted) / 1_000_000}")
++                val subtitles = decrypted.subtitles.mapNotNull { subtitle ->
++                    val subtitleUrl = subtitle.url?.takeIf(String::isNotBlank) ?: return@mapNotNull null
++                    Track(subtitleUrl, subtitle.language?.takeIf(String::isNotBlank) ?: "Unknown")
++                }
++                val streamHeaders = headers.newBuilder()
++                    .set("Referer", "$origin/")
++                    .set("Origin", origin)
++                    .set("Accept", "*/*")
++                    .build()
++                val sources = buildList {
++                    decrypted.sources.orEmpty().forEach { add(it.url to (it.quality ?: "Auto")) }
++                    decrypted.streams.orEmpty().forEach { (quality, streamUrl) -> add(streamUrl to quality) }
++                    decrypted.url?.let { add(it to "Auto") }
++                }.distinctBy { it.first }
++                for ((streamUrl, quality) in sources) {
++                    currentCoroutineContext().ensureActive()
++                    val label = { resolvedQuality: String -> "${hoster.hosterName} - $backend - $resolvedQuality" }
++                    val streamPath = streamUrl.substringBefore('?').lowercase()
++                    if (streamPath.endsWith(".mp4") || streamPath.endsWith(".m4v")) {
++                        results += Video(
++                            videoUrl = streamUrl,
++                            videoTitle = label(quality),
++                            headers = streamHeaders,
++                            subtitleTracks = subtitles,
++                        )
++                        continue
++                    }
++                    mappleLog("videasy: source-candidate backend=$backend quality=$quality url=${diagnosticUrl(streamUrl)}")
++                    val manifestType = readManifestType(streamUrl, streamHeaders, hoster.hosterName)
++                    mappleLog("videasy: source-manifest backend=$backend quality=$quality type=${manifestType ?: "unknown"}")
++                    val expanded = when (manifestType) {
++                        ManifestType.HLS -> playlistUtils.extractFromHls(
++                            playlistUrl = streamUrl,
++                            referer = "$origin/",
++                            videoNameGen = label,
++                            subtitleList = subtitles,
++                            masterHeaders = streamHeaders,
++                            videoHeaders = streamHeaders,
++                        )
++                        ManifestType.DASH -> playlistUtils.extractFromDash(
++                            mpdUrl = streamUrl,
++                            videoNameGen = label,
++                            mpdHeaders = streamHeaders,
++                            videoHeaders = streamHeaders,
++                            referer = "$origin/",
++                            subtitleList = subtitles,
++                        )
++                        null -> emptyList()
++                    }
++                    if (expanded.isNotEmpty()) {
++                        results += Video(
++                            videoUrl = streamUrl,
++                            videoTitle = label("Auto (adaptive)"),
++                            headers = streamHeaders,
++                            subtitleTracks = subtitles,
++                        )
++                        results += expanded
++                    } else if (manifestType == null) {
++                        // An unrecognized or failed manifest probe is not proof that this URL is
++                        // a direct media file. Returning an HTML/JSON error page as a Video creates
++                        // a selectable entry that can never play.
++                        mappleLog("videasy: source-skipped backend=$backend quality=$quality reason=unrecognized-or-unavailable-media")
++                    }
++                }
++                mappleLog("videasy: backend-finish backend=$backend sources=${sources.size} cumulativeVideos=${results.size} elapsedMs=${(System.nanoTime() - backendStarted) / 1_000_000}")
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: Exception) {
++                mappleLog(
++                    "videasy: backend-failed backend=$backend type=${e::class.simpleName} " +
++                        "message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - backendStarted) / 1_000_000}",
++                )
++                mappleLogError("videasy: backend-stack backend=$backend", e)
++            }
++        }
++        val distinct = results.distinctBy { it.videoUrl }
++        mappleLog("videasy: complete totalVideos=${distinct.size} backends=${VIDEASY_4K_BACKENDS.size}")
++        return distinct
++    }
+ 
+-        val requestToken = getRequestToken()
+-        val playbackToken = getPlaybackToken(episodeData, requestToken)
++    private fun pctEncode(value: String): String {
++        val bytes = value.toByteArray(Charsets.UTF_8)
++        val encoded = StringBuilder(bytes.size * 3)
++        for (raw in bytes) {
++            val char = raw.toInt() and 0xFF
++            val unreserved = char in 0x30..0x39 || char in 0x41..0x5A ||
++                char in 0x61..0x7A || char == 0x2D || char == 0x2E || char == 0x5F || char == 0x7E
++            if (unreserved) {
++                encoded.append(char.toChar())
++            } else {
++                encoded.append("%%%02X".format(char))
++            }
++        }
++        return encoded.toString()
++    }
+ 
+-        return HOSTERS.map { hosterEntry ->
+-            val internalData = jsonInstance.encodeToString(
+-                HosterInternalData(hosterEntry.key, requestToken, playbackToken, episodeData),
++    private fun doubleEncode(value: String): String = pctEncode(pctEncode(value))
++
++    private suspend fun getEmbedVideos(hoster: Hoster): List<Video> {
++        val embedData = customJson.decodeFromString<EmbedInternalData>(hoster.internalData.removePrefix(EMBED_PREFIX))
++        val embedUrl = embedData.url
++
++        // Videasy exposes a documented-by-existing-Yuzono integration through its seed,
++        // sources and enc-dec endpoints. Resolve its 4K-capable backends directly first;
++        // keep the player WebView as a fallback if the API changes or is unavailable.
++        if (hoster.hosterName.startsWith("Server 4")) {
++            mappleLog("embed: direct-extractor-start server=${hoster.hosterName} url=${diagnosticUrl(embedUrl)}")
++            val directVideos = getVideasyVideos(hoster, embedUrl, embedData.episodeData)
++            mappleLog("embed: direct-extractor-finish server=${hoster.hosterName} videos=${directVideos.size}")
++            if (directVideos.isNotEmpty()) return directVideos
++            mappleLog("embed: direct-extractor-fallback server=${hoster.hosterName} target=WebView")
++        }
++
++        // Yuzono already ships a dedicated Vidsrc extractor. Try its /mediainfo API first;
++        // some Vidsrc deployments expose it even when the embed page is slow or unavailable.
++        // Keep the WebView path as a fallback because the current /v3/embed route can vary.
++        if (hoster.hosterName.startsWith("Server 5") && "/movie/" in embedUrl) {
++            try {
++                val directStarted = System.nanoTime()
++                mappleLog("vidsrc: direct-extractor-start url=${diagnosticUrl(embedUrl)}")
++                val directVideos = withContext(Dispatchers.IO) {
++                    VidsrcExtractor(client, headers).videosFromUrl(embedUrl, hoster.hosterName)
++                }
++                if (directVideos.isNotEmpty()) {
++                    mappleLog("vidsrc: direct-extractor-success videos=${directVideos.size} elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000} qualities=${directVideos.map { it.videoTitle }}")
++                    return directVideos
++                }
++                mappleLog("vidsrc: direct-extractor-empty elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000}; trying WebView")
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: Exception) {
++                mappleLog(
++                    "vidsrc: direct-extractor-failed type=${e::class.simpleName} " +
++                        "message=${diagnosticError(e.message)}; trying WebView",
++                )
++                mappleLogError("vidsrc: direct-extractor-stack", e)
++            }
++        }
++
++        mappleLog("embed: sniff-start server=${hoster.hosterName} url=${diagnosticUrl(embedUrl)}")
++        val sniffStarted = System.nanoTime()
++        val sniffed = embedSniffer.sniff(embedUrl)
++        mappleLog("embed: sniff-finish server=${hoster.hosterName} candidates=${sniffed.streamUrls.size} subtitles=${sniffed.subtitleUrls.size} elapsedMs=${(System.nanoTime() - sniffStarted) / 1_000_000}")
++
++        val origin = embedUrl.toHttpUrl().let { "${it.scheme}://${it.host}" }
++        val streamHeaders = headers.newBuilder()
++            .set("Referer", "$origin/")
++            .set("Origin", origin)
++            .set("Accept", "*/*")
++            .build()
++        val subtitles = sniffed.subtitleUrls.mapIndexed { index, url -> Track(url, "Subtitle ${index + 1}") }
++        val videoNameGen = { quality: String -> "${hoster.hosterName} - $quality" }
++
++        for ((index, streamUrl) in sniffed.streamUrls.withIndex()) {
++            currentCoroutineContext().ensureActive()
++            val streamPath = streamUrl.substringBefore('?').lowercase()
++            if (streamPath.endsWith(".mp4") || streamPath.endsWith(".m4v")) {
++                mappleLog("embed: direct-file-selected server=${hoster.hosterName} candidate=${index + 1} url=${diagnosticUrl(streamUrl)} subtitles=${subtitles.size}")
++                return listOf(
++                    Video(
++                        videoUrl = streamUrl,
++                        videoTitle = "${hoster.hosterName} - MP4",
++                        headers = streamHeaders,
++                        subtitleTracks = subtitles,
++                    ),
++                )
++            }
++            mappleLog("embed: candidate-check server=${hoster.hosterName} index=${index + 1} url=${diagnosticUrl(streamUrl)}")
++            val manifestType = readManifestType(streamUrl, streamHeaders, hoster.hosterName)
++            if (manifestType == null) {
++                mappleLog("embed: candidate-rejected server=${hoster.hosterName} index=${index + 1} reason=not-a-valid-manifest")
++                continue
++            }
++            mappleLog("embed: candidate-type server=${hoster.hosterName} index=${index + 1} type=$manifestType")
++            val extractStarted = System.nanoTime()
++            val variants = try {
++                when (manifestType) {
++                    ManifestType.HLS -> playlistUtils.extractFromHls(
++                        playlistUrl = streamUrl,
++                        referer = "$origin/",
++                        videoNameGen = videoNameGen,
++                        subtitleList = subtitles,
++                        masterHeaders = streamHeaders,
++                        videoHeaders = streamHeaders,
++                    )
++                    ManifestType.DASH -> playlistUtils.extractFromDash(
++                        mpdUrl = streamUrl,
++                        videoNameGen = videoNameGen,
++                        mpdHeaders = streamHeaders,
++                        videoHeaders = streamHeaders,
++                        referer = "$origin/",
++                        subtitleList = subtitles,
++                    )
++                }
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: Exception) {
++                mappleLog(
++                    "embed: candidate-extraction-failed server=${hoster.hosterName} index=${index + 1} " +
++                        "type=${e::class.simpleName} message=${diagnosticError(e.message)}",
++                )
++                mappleLogError("embed: candidate-extraction-stack server=${hoster.hosterName} index=${index + 1}", e)
++                emptyList()
++            }
++
++            currentCoroutineContext().ensureActive()
++            mappleLog("embed: candidate-extraction-finish server=${hoster.hosterName} index=${index + 1} variants=${variants.size} qualities=${variants.map { it.videoTitle }} elapsedMs=${(System.nanoTime() - extractStarted) / 1_000_000}")
++            if (variants.isEmpty()) {
++                mappleLog("embed candidate ${index + 1} returned no videos server=${hoster.hosterName}")
++                continue
++            }
++
++            val adaptive = Video(
++                videoUrl = streamUrl,
++                videoTitle = "${hoster.hosterName} - Auto (adaptive)",
++                headers = streamHeaders,
++                subtitleTracks = subtitles,
+             )
+-            Hoster(
+-                hosterName = hosterEntry.name,
+-                internalData = internalData,
++            val videos = if (variants.any { it.videoUrl == streamUrl }) variants else listOf(adaptive) + variants
++            mappleLog(
++                "embed ${hoster.hosterName}: selected candidate ${index + 1} " +
++                    "type=$manifestType videos=${videos.size} url=${diagnosticUrl(streamUrl)}",
+             )
++            return videos
+         }
++
++        mappleLog("embed: all-candidates-exhausted server=${hoster.hosterName} candidates=${sniffed.streamUrls.size} subtitles=${sniffed.subtitleUrls.size}")
++        throw Exception(
++            "No usable HLS or DASH manifest found for ${hoster.hosterName} " +
++                "(${sniffed.streamUrls.size} candidates checked)",
++        )
+     }
+ 
+-    override fun List<Hoster>.sortHosters(): List<Hoster> {
+-        val hosterSelection = preferences.hostersPref
+-        val preferredServer = preferences.serverPref
++    private suspend fun readManifestType(url: String, requestHeaders: Headers, hosterName: String): ManifestType? {
++        val request = Request.Builder()
++            .url(url)
++            .headers(requestHeaders)
++            .get()
++            .build()
+ 
+-        val enabled = filter { it.hosterName in hosterSelection }
++        val startedAt = System.nanoTime()
++        mappleLog("manifest: request-start server=$hosterName url=${diagnosticUrl(url)}")
++        return try {
++            client.newCall(request).await().use { response ->
++                mappleLog("manifest: response server=$hosterName status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
++                if (!response.isSuccessful) {
++                    mappleLog(
++                        "embed manifest HTTP ${response.code} server=$hosterName url=${diagnosticUrl(url)}",
++                    )
++                    return null
++                }
+ 
+-        return if (preferredServer in hosterSelection) {
+-            val priority = enabled.firstOrNull { it.hosterName == preferredServer }
+-            val others = enabled.filter { it.hosterName != preferredServer }
+-            listOfNotNull(priority) + others
+-        } else {
+-            enabled
++                val body = response.body?.string().orEmpty()
++                val manifestStart = body.removePrefix("\uFEFF").trimStart()
++                when {
++                    manifestStart.startsWith("#EXTM3U") -> ManifestType.HLS.also { mappleLog("manifest: detected server=$hosterName type=HLS chars=${body.length}") }
++                    MPD_ROOT_REGEX.containsMatchIn(body.take(MPD_SNIFF_BYTES)) -> ManifestType.DASH.also { mappleLog("manifest: detected server=$hosterName type=DASH chars=${body.length}") }
++                    else -> {
++                        mappleLog(
++                            "embed response is not a manifest server=$hosterName " +
++                                "type=${response.header("Content-Type").orEmpty()} url=${diagnosticUrl(url)}",
++                        )
++                        null
++                    }
++                }
++            }
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            mappleLog(
++                "manifest: request-failed server=$hosterName " +
++                    "type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}",
++            )
++            mappleLogError("manifest: request-stack server=$hosterName", e)
++            null
+         }
+     }
+ 
++    private enum class ManifestType {
++        HLS,
++        DASH,
++    }
++
++    override fun List<Hoster>.sortHosters(): List<Hoster> = filter {
++        it.hosterName in preferences.hostersPref
++    }.sortedWith(
++        compareBy<Hoster> { it.hosterName != preferences.serverPref }
++            .thenBy { serverNumber(it.hosterName) },
++    )
++
+     override fun List<Video>.sortVideos(): List<Video> {
+         val quality = preferences.qualityPref
+-        val qualityValues = QUALITY_VALUES.reversed()
+-
+-        return sortedWith(
+-            compareByDescending<Video> { it.videoTitle.contains(quality) }
+-                .thenByDescending { video -> qualityValues.indexOfFirst { video.videoTitle.contains(it) } },
+-        )
++        mappleLog("videos: sort-start count=${size} qualityPreference=$quality")
++        // Keep the adaptive stream first in Auto mode; quality-specific variants remain selectable.
++        val sorted = if (quality == "auto") {
++            sortedWith(
++                compareByDescending<Video> { it.videoTitle.contains("Auto (adaptive)", ignoreCase = true) }
++                    .thenBy { videoResolution(it) ?: Int.MAX_VALUE },
++            )
++        } else {
++            sortedWith(
++                compareByDescending<Video> { videoResolution(it) == quality.toIntOrNull() }
++                    .thenByDescending { videoResolution(it) ?: 0 },
++            )
++        }
++        mappleLog("videos: sort-result count=${sorted.size} order=${sorted.map { it.videoTitle }.take(20)}")
++        // Do not force the device's aspect ratio onto the stream. The display orientation
++        // says nothing about the video's encoded aspect ratio and can stretch/crop playback.
++        return sorted.mapIndexed { index, video ->
++            video.copy(preferred = index == 0)
++        }
+     }
+ 
++    private fun videoResolution(video: Video): Int? = RESOLUTION_REGEX.find(video.videoTitle)?.groupValues?.get(1)?.toIntOrNull()
++
++    private fun serverNumber(value: String): Int = SERVER_NUMBER_REGEX.find(value)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE
++
+     private suspend fun getSubtitles(data: EpisodeData): List<Track> {
+         val url = if (data.type == "movie") {
+             "$subtitleApi/search?id=${data.tmdbId}"
+@@ -475,11 +1142,17 @@ abstract class Mapple :
+             addQueryParameter("key", wyzieApiKey)
+         }.build()
+ 
++        val startedAt = System.nanoTime()
++        mappleLog("subtitles: request-start mediaId=${data.tmdbId} type=${data.type} season=${data.season ?: "-"} episode=${data.episode ?: "-"} endpoint=${diagnosticUrl(subUrl.toString())}")
+         return try {
+             val subLimit = preferences.subLimitPref.toIntOrNull() ?: PREF_SUB_LIMIT_DEFAULT.toInt()
+             val preferredSubLang = preferences.subLangPref
+ 
+-            val subtitles = client.get(subUrl).parseAs<List<SubtitleDto>>()
++            val subtitles = client.get(subUrl).use { response ->
++                mappleLog("subtitles: http-response status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
++                response.parseAs<List<SubtitleDto>>()
++            }
++            mappleLog("subtitles: response received=${subtitles.size} configuredLimit=$subLimit preferredLanguage=$preferredSubLang elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
+             subtitles
+                 .take(subLimit)
+                 .map { sub ->
+@@ -487,7 +1160,11 @@ abstract class Mapple :
+                     Track(sub.url, langLabel)
+                 }
+                 .sortedByDescending { preferredSubLang.let(it.lang::startsWith) }
+-        } catch (_: Exception) {
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            mappleLog("subtitles: failed type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
++            mappleLogError("subtitles: stack", e)
+             emptyList()
+         }
+     }
+@@ -512,14 +1189,22 @@ abstract class Mapple :
+             .build()
+ 
+         // First call: get challenge
++        diagStep = "POST /api/media-session (challenge)"
++        val challengeStarted = System.nanoTime()
++        mappleLog("playback-session: challenge-start mediaId=${episodeData.tmdbId} type=${episodeData.type} tvSlug=${episodeData.tvSlug.ifBlank { "-" }}")
+         val challengeResponse = client.post(
+-            "$baseUrl/api/playback-init",
++            "$baseUrl/api/media-session",
+             apiHeaders,
+             initPayload.toJsonRequestBody(customJson),
+-        ).parseAs<PlaybackInitResponse>()
++        ).use { response ->
++            mappleLog("playback-session: challenge-http status=${response.code} contentType=${response.header("Content-Type")}")
++            response.parseAs<PlaybackInitResponse>()
++        }
++        mappleLog("playback-session: challenge-result success=${challengeResponse.success} tokenPresent=${challengeResponse.token != null} requiresPow=${challengeResponse.requiresPow} powPresent=${challengeResponse.pow != null} elapsedMs=${(System.nanoTime() - challengeStarted) / 1_000_000}")
+ 
+         if (challengeResponse.success && challengeResponse.token != null) {
+             // No PoW required
++            mappleLog("playback-session: token-issued path=direct")
+             return challengeResponse.token
+         }
+ 
+@@ -529,9 +1214,13 @@ abstract class Mapple :
+ 
+         // Solve PoW
+         val pow = challengeResponse.pow
++        mappleLog("playback-session: pow-required difficulty=${pow.difficulty} challengeIdPresent=${pow.challengeId.isNotBlank()} challengeLength=${pow.challenge.length}")
++        val powStarted = System.nanoTime()
+         val nonce = solvePow(pow.challenge, pow.difficulty)
++        mappleLog("playback-session: pow-solved difficulty=${pow.difficulty} nonceLength=${nonce.length} elapsedMs=${(System.nanoTime() - powStarted) / 1_000_000}")
+ 
+-        // Second call: with solved PoW
++        // Second call: submit the solved proof of work.
++        diagStep = "POST /api/media-session (PoW)"
+         val powPayload = initPayload.copy(
+             pow = PowSolution(
+                 challengeId = pow.challengeId,
+@@ -539,27 +1228,103 @@ abstract class Mapple :
+             ),
+         )
+ 
++        val submitStarted = System.nanoTime()
+         val tokenResponse = client.post(
+-            "$baseUrl/api/playback-init",
++            "$baseUrl/api/media-session",
+             apiHeaders,
+             powPayload.toJsonRequestBody(customJson),
+-        ).parseAs<PlaybackInitResponse>()
++        ).use { response ->
++            mappleLog("playback-session: pow-http status=${response.code} contentType=${response.header("Content-Type")}")
++            response.parseAs<PlaybackInitResponse>()
++        }
+ 
++        mappleLog("playback-session: pow-submit-result success=${tokenResponse.success} tokenPresent=${tokenResponse.token != null} elapsedMs=${(System.nanoTime() - submitStarted) / 1_000_000}")
+         if (!tokenResponse.success || tokenResponse.token == null) {
+             throw Exception("Playback init (with PoW) failed")
+         }
+ 
++        mappleLog("playback-session: token-issued path=pow")
+         return tokenResponse.token
+     }
+ 
++    // ============================ Site session ============================
++
++    private val siteSession by lazy { SiteSessionLoader(baseUrl, client) }
++    private val sessionMutex = Mutex()
++
++    @Volatile
++    private var cachedSessionToken: String? = null
++
++    @Volatile
++    private var cachedSessionExpiry = 0L
++
+     /**
+-     * Calls the /api/request-token API and extracts the requestToken from the token response.
++     * Returns the site's session ("request") token. The token lasts hours, so it is cached and the
++     * Turnstile check only runs when there is no valid one.
+      */
+-    private suspend fun getRequestToken(): String = client.post(
+-        "$baseUrl/api/request-token",
+-        headers,
+-        "".toJsonRequestBody(),
+-    ).parseAs<RequestTokenResponse>().token
++    private suspend fun getRequestToken(): String = sessionMutex.withLock {
++        cachedSessionToken?.takeIf { System.currentTimeMillis() < cachedSessionExpiry }?.also {
++            mappleLog("session: cache-hit expiresInMs=${(cachedSessionExpiry - System.currentTimeMillis()).coerceAtLeast(0L)}")
++        } ?: createSession().also {
++            cachedSessionToken = it.token
++            cachedSessionExpiry = System.currentTimeMillis() + (it.expiresIn - SESSION_MARGIN_MS).coerceAtLeast(0L)
++            mappleLog("session: cache-store expiresInMs=${it.expiresIn} effectiveLifetimeMs=${(cachedSessionExpiry - System.currentTimeMillis()).coerceAtLeast(0L)}")
++        }.token
++    }
++
++    @Volatile
++    private var diagStep = ""
++
++    private suspend fun postSession(): Response {
++        diagStep = "POST /api/ui/session"
++        val startedAt = System.nanoTime()
++        val sessionHeaders = buildApiHeaders().newBuilder().set("Accept", "application/json").build()
++        mappleLog("session: api-request-start endpoint=${diagnosticUrl("$baseUrl/api/ui/session")}")
++        return client.post("$baseUrl/api/ui/session", sessionHeaders, "{}".toJsonBody(), ensureSuccess = false).also {
++            mappleLog("session: api-response status=${it.code} contentType=${it.header("Content-Type")} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
++        }
++    }
++
++    /** Loads the site once so it sets its session cookie in the shared cookie jar. */
++    private suspend fun warmUpSiteCookie() {
++        diagStep = "GET site page (warm-up)"
++        val startedAt = System.nanoTime()
++        mappleLog("session: warmup-start url=${diagnosticUrl(baseUrl)}")
++        client.get(baseUrl, headers).use {
++            mappleLog("session: warmup-response status=${it.code} contentType=${it.header("Content-Type")} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
++        }
++    }
++
++    private suspend fun createSession(): RequestTokenResponse {
++        val startedAt = System.nanoTime()
++        mappleLog("session: create-start step=$diagStep")
++        var response = postSession()
++        mappleLog("session: first call -> HTTP ${response.code}")
++
++        // 401 "Site session required": no site cookie yet.
++        if (response.code == 401) {
++            response.close()
++            warmUpSiteCookie()
++            response = postSession()
++            mappleLog("session: after warm-up -> HTTP ${response.code}")
++        }
++        if (response.code == 200) {
++            val parsed = response.parseAs<RequestTokenResponse>()
++            mappleLog("session: api-token-parsed tokenPresent=${parsed.token.isNotBlank()} expiresIn=${parsed.expiresIn}s elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
++            return parsed
++        }
++        response.close()
++        diagStep = "page session (WebView)"
++
++        // The site wants its browser check first. Let the real page run it in a WebView.
++        mappleLog("session: fallback-to-webview previousHttp=${response.code}")
++        val page = siteSession.load()
++        mappleLog("session: page session received tokenPresent=${page.token.isNotBlank()} expiresAt=${page.expiresAtMs} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
++        return RequestTokenResponse(
++            token = page.token,
++            expiresIn = (page.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L),
++        )
++    }
+ 
+     private suspend fun solvePow(challenge: String, difficulty: Int): String = withContext(Dispatchers.Default) {
+         val digest = MessageDigest.getInstance("SHA-256")
+@@ -567,6 +1332,7 @@ abstract class Mapple :
+         val hash = ByteArray(32)
+         var nonce = 0L
+         val maxAttempts = 50_000_000L // Matched to Web Worker cap
++        mappleLog("pow: start difficulty=$difficulty maxAttempts=$maxAttempts")
+ 
+         while (nonce < maxAttempts) {
+             if (nonce % 10_000L == 0L) {
+@@ -579,10 +1345,12 @@ abstract class Mapple :
+             digest.digest(hash, 0, 32) // Writes into buffer without allocating
+ 
+             if (countLeadingZeroBits(hash) >= difficulty) {
++                mappleLog("pow: solved difficulty=$difficulty attempts=${nonce + 1}")
+                 return@withContext nonce.toString()
+             }
+             nonce++
+         }
++        mappleLog("pow: exhausted difficulty=$difficulty attempts=$maxAttempts")
+         throw Exception("PoW solve exceeded max attempts (difficulty=$difficulty)")
+     }
+ 
+@@ -615,7 +1383,7 @@ abstract class Mapple :
+     private val SharedPreferences.wyzieKeyPref by preferences.delegate(PREF_WYZIE_KEY_KEY, PREF_WYZIE_KEY_DEFAULT)
+ 
+     private fun SharedPreferences.clearOldPrefs(): SharedPreferences {
+-        val hosterNames = HOSTERS.map { it.name }
++        val hosterNames = ALL_HOSTER_NAMES
+         val hostToggle = getStringSet(PREF_HOSTERS_KEY, DEFAULT_ENABLED_HOSTERS)!!
+         val invalidHosters = hostToggle.any { it !in hosterNames }
+ 
+@@ -697,13 +1465,11 @@ abstract class Mapple :
+             onChange = { _, _ -> true },
+         )
+ 
+-        val hosterNames = HOSTERS.map { it.name }
+-
+         screen.addListPreference(
+             key = PREF_SERVER_KEY,
+-            title = "Preferred Server",
+-            entries = hosterNames,
+-            entryValues = hosterNames,
++            title = "Default / First-choice Server",
++            entries = ALL_HOSTER_LABELS,
++            entryValues = ALL_HOSTER_NAMES,
+             default = PREF_SERVER_DEFAULT,
+             summary = "%s",
+         )
+@@ -711,9 +1477,9 @@ abstract class Mapple :
+         screen.addSetPreference(
+             key = PREF_HOSTERS_KEY,
+             title = "Enable/Disable Hosts",
+-            summary = "Select which video hosts to show in the episode list",
+-            entries = hosterNames,
+-            entryValues = hosterNames,
++            summary = "Choose which servers are available. All servers are enabled by default.",
++            entries = ALL_HOSTER_LABELS,
++            entryValues = ALL_HOSTER_NAMES,
+             default = DEFAULT_ENABLED_HOSTERS,
+         )
+     }
+@@ -750,9 +1516,11 @@ abstract class Mapple :
+         private const val PREF_LATEST_DEFAULT = "movie"
+ 
+         private const val PREF_QUALITY_KEY = "pref_quality"
+-        private const val PREF_QUALITY_DEFAULT = "1080"
+-        private val QUALITY_ENTRIES = listOf("2160p (4k)", "1080p", "720p", "480p", "360p")
+-        private val QUALITY_VALUES = listOf("2160", "1080", "720", "480", "360")
++        private const val PREF_QUALITY_DEFAULT = "auto"
++        private val QUALITY_ENTRIES = listOf("Auto (Highest Available)", "2160p (4k)", "1080p", "720p", "480p", "360p")
++        private val QUALITY_VALUES = listOf("auto", "2160", "1080", "720", "480", "360")
++        private val RESOLUTION_REGEX = Regex("(2160|1440|1080|720|576|480|360|240)\\s*p?", RegexOption.IGNORE_CASE)
++        private val SERVER_NUMBER_REGEX = Regex("Server\\s*(\\d+)", RegexOption.IGNORE_CASE)
+ 
+         private const val PREF_SUB_KEY = "pref_sub"
+         private const val PREF_SUB_DEFAULT = "en"
+@@ -764,36 +1532,63 @@ abstract class Mapple :
+ 
+         private const val PREF_WYZIE_KEY_KEY = "pref_wyzie_key"
+         private const val PREF_WYZIE_KEY_DEFAULT = ""
++        private const val SESSION_MARGIN_MS = 5 * 60 * 1000L
++        private const val MPD_SNIFF_BYTES = 16_384
++        private val MPD_ROOT_REGEX = Regex("<MPD(?:\\s|>)", RegexOption.IGNORE_CASE)
+         private const val DEFAULT_USER_AGENT =
+             "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
+-        private class HosterEntry(val name: String, val key: String)
++
++        // Server 1 = Mapple's own player (4k/1080p). Its sources carry Greek names.
++        private class HosterEntry(val name: String, val key: String) {
++            val label: String get() = name.replaceFirst("Server 1 - ", "Server 1 (Mapple 4k/1080p) - ")
++        }
++
+         private val HOSTERS = listOf(
+-            HosterEntry("Zeus", "mapple"),
+-            HosterEntry("Poseidon", "s25"),
+-            HosterEntry("Athena", "s2"),
+-            HosterEntry("Apollo", "s19"),
+-            HosterEntry("Artemis", "s13"),
+-            HosterEntry("Hermes", "s26"),
+-            HosterEntry("Hera", "s4"),
+-            HosterEntry("Ares", "s24"),
+-            HosterEntry("Aphrodite", "s6"),
+-            HosterEntry("Hephaestus", "s15"),
+-            HosterEntry("Demeter", "s7"),
+-            HosterEntry("Dionysus", "s8"),
+-            HosterEntry("Hestia", "s3"),
+-            HosterEntry("Hades", "s16"),
+-            HosterEntry("Persephone", "s12"),
+-            HosterEntry("Nike", "s5"),
+-            HosterEntry("Atlas", "s1"),
+-            HosterEntry("Prometheus", "s10"),
++            "Zeus" to "mapple",
++            "Poseidon" to "s25",
++            "Athena" to "s2",
++            "Astraeus" to "s28",
++            "Prometheus" to "s10",
++            "Apollo" to "s19",
++            "Hera" to "s4",
++            "Persephone" to "s12",
++            "Aphrodite" to "s6",
++            "Demeter" to "s7",
++            "Dionysus" to "s8",
++            "Ares" to "s16",
++        ).map { (god, key) -> HosterEntry("Server 1 - $god", key) }
++
++        // Servers 2-6 = the site's third-party embed players, with the site's own descriptions.
++        // Server 3 serves DASH (an MPD manifest plus fragmented media segments).
++        // Embed manifests are validated by content before selecting the HLS or DASH extractor.
++        private class EmbedServer(val number: Int, val description: String, val baseUrl: String) {
++            val name: String get() = "Server $number - $description"
++        }
++
++        private val EMBED_SERVERS = listOf(
++            EmbedServer(2, "Most reliable", "https://www.vidfast.pro/"),
++            EmbedServer(3, "Fast", "https://vidlink.pro/"),
++            EmbedServer(4, "May have 4k", "https://player.videasy.net/"),
++            EmbedServer(5, "Backup", "https://vidsrc.cc/v3/embed/"),
++            EmbedServer(6, "Multi-audio", "https://vixsrc.to/"),
+         )
+ 
+-        private val DEFAULT_ENABLED_HOSTERS = HOSTERS.take(3).map { it.name }.toSet()
++        private const val EMBED_PREFIX = "embed|"
++        private const val VIDEASY_API_BASE = "https://api.wecollege.net"
++        private const val VIDEASY_DECRYPTION_URL = "https://enc-dec.app/api/dec-videasy"
++        private val VIDEASY_4K_BACKENDS = listOf("miami", "boise")
++
++        private val ALL_HOSTER_NAMES = HOSTERS.map { it.name } + EMBED_SERVERS.map { it.name }
++        private val ALL_HOSTER_LABELS = HOSTERS.map { it.label } + EMBED_SERVERS.map { it.name }
++
++        // Every server is enabled by default. Preferred Server only sets the first-choice
++        // server; users can still change that choice and independently disable any servers.
++        private val DEFAULT_ENABLED_HOSTERS = ALL_HOSTER_NAMES.toSet()
+ 
+         private const val PREF_SERVER_KEY = "preferred_server_v1"
+         private val PREF_SERVER_DEFAULT = HOSTERS.first().name
+ 
+-        private const val PREF_HOSTERS_KEY = "hoster_selection"
++        private const val PREF_HOSTERS_KEY = "hoster_selection_v3"
+ 
+         private val SUB_LANGS = listOf(
+             Pair("ar", "Arabic"),
+diff --git a/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/SiteSession.kt b/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/SiteSession.kt
+new file mode 100644
+index 0000000..7fa5c0e
+--- /dev/null
++++ b/src/en/mapple/src/eu/kanade/tachiyomi/animeextension/en/mapple/SiteSession.kt
+@@ -0,0 +1,270 @@
++package eu.kanade.tachiyomi.animeextension.en.mapple
++
++import android.annotation.SuppressLint
++import android.os.Handler
++import android.os.Looper
++import android.os.SystemClock
++import android.util.Log
++import android.view.View
++import android.webkit.CookieManager
++import android.webkit.RenderProcessGoneDetail
++import android.webkit.WebResourceError
++import android.webkit.WebResourceRequest
++import android.webkit.WebView
++import android.webkit.WebViewClient
++import keiyoushi.utils.applicationContext
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.NonCancellable
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.suspendCancellableCoroutine
++import kotlinx.coroutines.withContext
++import kotlinx.coroutines.withTimeoutOrNull
++import okhttp3.Cookie
++import okhttp3.HttpUrl.Companion.toHttpUrl
++import okhttp3.OkHttpClient
++import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicReference
++import kotlin.coroutines.resume
++
++private val diagnosticSequence = java.util.concurrent.atomic.AtomicLong(0)
++
++private fun writeMappleLog(priority: Int, message: String) {
++    val sequence = diagnosticSequence.incrementAndGet()
++    val thread = Thread.currentThread().name.take(32)
++    Log.println(priority, "MappleDiag", "#$sequence [$thread] ${diagnosticError(message).take(2500)}")
++}
++
++internal fun mappleLog(message: String) {
++    // Routine request/lifecycle diagnostics should not appear as errors in logcat.
++    writeMappleLog(Log.DEBUG, message)
++}
++
++internal fun mappleLogError(context: String, error: Throwable) {
++    val details = diagnosticError(error.stackTraceToString())
++    val chunks = details.chunked(1800).ifEmpty { listOf("<empty stack trace>") }
++    chunks.forEachIndexed { index, chunk ->
++        writeMappleLog(
++            Log.ERROR,
++            "$context exception=${error::class.qualifiedName} stackPart=${index + 1}/${chunks.size} $chunk",
++        )
++    }
++}
++
++/** Redact query strings, fragments, and opaque path segments before writing URLs to logs. */
++internal fun diagnosticUrl(rawUrl: String?): String {
++    if (rawUrl.isNullOrBlank()) return "<none>"
++    return runCatching {
++        val url = rawUrl.toHttpUrl()
++        val safePath = url.encodedPath.split('/').joinToString("/") { segment ->
++            val opaquePathValue = segment.length >= 12 && !segment.all(Char::isDigit)
++            if (opaquePathValue) "<redacted>" else segment
++        }
++        "${url.scheme}://${url.host}${safePath.take(140)}"
++    }.getOrElse { "<invalid-url>" }
++}
++
++internal fun diagnosticError(message: String?): String = message.orEmpty()
++    .replace(Regex("https?://[^\\s]+")) { diagnosticUrl(it.value) }
++    .replace(Regex("(?i)(authorization|cookie|set-cookie|token|api[_-]?key|secret|signature|seed)=([^\\s,;&]+)"), "$1=<redacted>")
++    .replace(Regex("(?i)([\"']?(?:authorization|cookie|set-cookie|token|api[_-]?key|secret|signature|seed)[\"']?\\s*[:=]\\s*[\"']?)[^\"',}\\s]+"), "$1<redacted>")
++    .replace(Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+=*"), "$1<redacted>")
++
++class PageSession(val token: String, val expiresAtMs: Long)
++
++/**
++ * Loads the real Mapple page in a WebView and lets the site's own scripts create the session,
++ * including the Cloudflare Turnstile check if the site asks for one. The page keeps the session
++ * token in `window.__REQUEST_TOKEN__`; this class only reads it. The page also leaves its (now
++ * verified) site cookie in the shared cookie store, so later API calls from the app are accepted.
++ */
++class SiteSessionLoader(
++    private val baseUrl: String,
++    private val client: OkHttpClient,
++) {
++
++    private val handler = Handler(Looper.getMainLooper())
++
++    suspend fun load(): PageSession {
++        val webViewRef = AtomicReference<WebView?>()
++        val failure = CompletableDeferred<Throwable>()
++        val creationToken = Any()
++        val finished = AtomicBoolean(false)
++        val startedAt = System.nanoTime()
++        mappleLog("session: start base=${diagnosticUrl(baseUrl)} timeout=${TIMEOUT_MS}ms")
++
++        handler.postAtTime(
++            {
++                if (!finished.get()) {
++                    try {
++                        webViewRef.set(createWebView(failure))
++                    } catch (e: Throwable) {
++                        failure.complete(e)
++                    }
++                }
++            },
++            creationToken,
++            SystemClock.uptimeMillis(),
++        )
++
++        mappleLog("session: webview-load-start url=${diagnosticUrl(baseUrl)} timeoutMs=$TIMEOUT_MS")
++        try {
++            val session = withTimeoutOrNull(TIMEOUT_MS) { poll(webViewRef, failure) }
++                ?: run {
++                    mappleLog("session: TIMEOUT elapsed=${(System.nanoTime() - startedAt) / 1_000_000}ms")
++                    throw Exception(
++                        "Timed out waiting for Mapple's site check after ${TIMEOUT_MS}ms. " +
++                            "Open Mapple in WebView once, let the page finish loading, then try again.",
++                    )
++                }
++            mappleLog("session: webview-load-success tokenPresent=${session.token.isNotBlank()} expiresAt=${session.expiresAtMs} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
++            syncWebViewCookies()
++            return session
++        } finally {
++            finished.set(true)
++            handler.removeCallbacksAndMessages(creationToken)
++            withContext(NonCancellable + Dispatchers.Main.immediate) {
++                webViewRef.getAndSet(null)?.apply {
++                    mappleLog("session: webview-cleanup-start url=${diagnosticUrl(url)}")
++                    stopLoading()
++                    destroy()
++                    mappleLog("session: webview-cleanup-complete")
++                } ?: mappleLog("session: webview-cleanup-skipped reason=not-created")
++            }
++        }
++    }
++
++    private fun syncWebViewCookies() {
++        val url = baseUrl.toHttpUrl()
++        runCatching {
++            CookieManager.getInstance().flush()
++            val cookieHeader = CookieManager.getInstance().getCookie(url.toString()).orEmpty()
++            val cookies = cookieHeader.split(';').mapNotNull { Cookie.parse(url, it.trim()) }
++            if (cookies.isEmpty()) {
++                mappleLog("session: WebView returned no cookies for ${url.host}")
++            } else {
++                client.cookieJar.saveFromResponse(url, cookies)
++                mappleLog("session: synced ${cookies.size} WebView cookies to OkHttp")
++            }
++        }.onFailure { error ->
++            mappleLog("session: WebView cookie sync failed type=${error::class.simpleName}")
++        }
++    }
++
++    private suspend fun poll(ref: AtomicReference<WebView?>, failure: CompletableDeferred<Throwable>): PageSession {
++        val startNs = System.nanoTime()
++        var pollCount = 0
++        while (true) {
++            pollCount++
++            if (failure.isCompleted) throw failure.await()
++            val webView = ref.get()
++            if (webView != null) {
++                val parts = evaluate(webView)?.trim('"')?.split('|')
++                if (parts != null && parts.size == 2 && parts[0].length > 20) {
++                    val expiresAt = parts[1].toDoubleOrNull()?.toLong() ?: 0L
++                    if (expiresAt > System.currentTimeMillis()) {
++                        mappleLog("page session: token-ready polls=$pollCount tokenLength=${parts[0].length} expiresAt=$expiresAt elapsedMs=${(System.nanoTime() - startNs) / 1_000_000}")
++                        return PageSession(parts[0], expiresAt)
++                    }
++                }
++            }
++            if (pollCount == 1 || pollCount % 20 == 0) {
++                mappleLog("page session: waiting polls=$pollCount webViewReady=${webView != null} elapsedMs=${(System.nanoTime() - startNs) / 1_000_000}")
++            }
++            delay(POLL_MS)
++        }
++    }
++
++    private suspend fun evaluate(webView: WebView): String? = suspendCancellableCoroutine { cont ->
++        handler.post {
++            try {
++                webView.evaluateJavascript(READ_SESSION_JS) { cont.resume(it) }
++            } catch (e: Throwable) {
++                mappleLogError("session: evaluate-javascript-failed", e)
++                cont.resume(null)
++            }
++        }
++    }
++
++    @SuppressLint("SetJavaScriptEnabled")
++    private fun createWebView(failure: CompletableDeferred<Throwable>): WebView {
++        val webView = WebView(applicationContext)
++
++        with(webView.settings) {
++            javaScriptEnabled = true
++            domStorageEnabled = true
++        }
++        // The Turnstile widget runs in a cross-origin iframe and may need its own cookies.
++        CookieManager.getInstance().apply {
++            setAcceptCookie(true)
++            setAcceptThirdPartyCookies(webView, true)
++        }
++        mappleLog("webview: userAgent=${webView.settings.userAgentString}")
++
++        // An off-screen WebView reports a 0x0 window until it is laid out; widgets dislike that.
++        val metrics = applicationContext.resources.displayMetrics
++        webView.measure(
++            View.MeasureSpec.makeMeasureSpec(metrics.widthPixels, View.MeasureSpec.EXACTLY),
++            View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, View.MeasureSpec.EXACTLY),
++        )
++        webView.layout(0, 0, metrics.widthPixels, metrics.heightPixels)
++
++        webView.webViewClient = object : WebViewClient() {
++            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
++                mappleLog("session: page-start url=${diagnosticUrl(url)} title=${view?.title?.take(100)}")
++            }
++
++            override fun onPageFinished(view: WebView?, url: String?) {
++                mappleLog("session: page-finished url=${diagnosticUrl(url)} title=${view?.title?.take(100)} progress=${view?.progress}")
++            }
++
++            override fun onReceivedHttpError(
++                view: WebView?,
++                request: WebResourceRequest?,
++                errorResponse: android.webkit.WebResourceResponse?,
++            ) {
++                if (request?.isForMainFrame == true || (errorResponse?.statusCode?.let { it in 400..599 } == true)) {
++                    mappleLog(
++                        "session: HTTP ${errorResponse?.statusCode} main=${request?.isForMainFrame} " +
++                            "url=${diagnosticUrl(request?.url?.toString())}",
++                    )
++                }
++            }
++
++            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
++                mappleLog(
++                    "session: web-error main=${request?.isForMainFrame} code=${error?.errorCode} " +
++                        "description=${diagnosticError(error?.description?.toString())} " +
++                        "url=${diagnosticUrl(request?.url?.toString())}",
++                )
++                if (request?.isForMainFrame == true) {
++                    failure.complete(
++                        Exception(
++                            "Mapple page failed to load (WebView ${error?.errorCode}): " +
++                                diagnosticError(error?.description?.toString()),
++                        ),
++                    )
++                }
++            }
++
++            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
++                mappleLog("session: renderer-gone crashed=${detail?.didCrash()} priority=${detail?.rendererPriorityAtExit()}")
++                failure.complete(Exception("Mapple WebView process crashed"))
++                return true
++            }
++        }
++
++        webView.loadUrl("$baseUrl/")
++        return webView
++    }
++
++    private companion object {
++        const val TIMEOUT_MS = 60_000L
++        const val POLL_MS = 500L
++
++        // Returns "token|expiresAtMillis", or "" until the page has its session.
++        const val READ_SESSION_JS =
++            "(function(){var t=window.__REQUEST_TOKEN__,e=window.__REQUEST_TOKEN_EXPIRES_AT__;" +
++                "return (typeof t==='string'&&typeof e==='number')?(t+'|'+e):'';})()"
++    }
++}
