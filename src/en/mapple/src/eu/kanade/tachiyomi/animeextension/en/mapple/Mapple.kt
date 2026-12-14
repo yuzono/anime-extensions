@@ -1139,11 +1139,12 @@ abstract class Mapple :
             }
             val streamPath = streamUrl.substringBefore('?').lowercase()
             if (streamPath.endsWith(".mp4") || streamPath.endsWith(".m4v")) {
-                if (!probeDirectMedia(streamUrl, streamHeaders, hoster.hosterName)) {
+                val alreadyValidated = streamUrl == sniffed.validatedStreamUrl
+                if (!alreadyValidated && !probeDirectMedia(streamUrl, streamHeaders, hoster.hosterName)) {
                     mappleLog("embed: direct-file-rejected server=${hoster.hosterName} candidate=${index + 1} reason=failed-media-probe url=${diagnosticUrl(streamUrl)}")
                     continue
                 }
-                mappleLog("embed: direct-file-selected server=${hoster.hosterName} candidate=${index + 1} url=${diagnosticUrl(streamUrl)} subtitles=${subtitles.size}")
+                mappleLog("embed: direct-file-selected server=${hoster.hosterName} candidate=${index + 1} reusedValidation=${streamUrl == sniffed.validatedStreamUrl} url=${diagnosticUrl(streamUrl)} subtitles=${subtitles.size}")
                 return listOf(
                     Video(
                         videoUrl = streamUrl,
@@ -1277,7 +1278,8 @@ abstract class Mapple :
                 .get()
                 .build()
             mediaClient.newCall(request).await().use { response ->
-                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                val contentType = response.header("Content-Type").orEmpty()
+                    .substringBefore(';').trim().lowercase()
                 val valid = response.isSuccessful &&
                     (contentType.startsWith("video/") || contentType == "application/octet-stream")
                 mappleLog("media: direct-probe server=$hosterName status=${response.code} contentType=$contentType valid=$valid url=${diagnosticUrl(url)}")
@@ -1382,7 +1384,12 @@ abstract class Mapple :
             invalidateSessionToken(requestToken)
             val refreshedToken = getRequestToken()
             if (refreshedToken == requestToken) throw e
-            getPlaybackTokenOnce(episodeData, refreshedToken)
+            try {
+                getPlaybackTokenOnce(episodeData, refreshedToken)
+            } catch (retryError: PlaybackSessionRejectedException) {
+                invalidateSessionToken(refreshedToken)
+                throw retryError
+            }
         }
     }
 
@@ -1542,7 +1549,13 @@ abstract class Mapple :
         // 401 "Site session required": no site cookie yet.
         if (response.code == 401) {
             response.close()
-            warmUpSiteCookie()
+            try {
+                warmUpSiteCookie()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mappleLog("session: cookie warm-up failed; continuing to WebView recovery type=${e::class.simpleName} message=${diagnosticError(e.message)}")
+            }
             response = postSession()
             mappleLog("session: after warm-up -> HTTP ${response.code}")
         }
@@ -1636,16 +1649,24 @@ abstract class Mapple :
 
     private fun SharedPreferences.clearOldPrefs(): SharedPreferences {
         val savedServer = getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
-        val migratedServer = HOSTERS.firstOrNull {
-            savedServer == it.name.removePrefix("Server 1 - ")
-        }?.name ?: savedServer.takeIf { it in ALL_HOSTER_NAMES } ?: PREF_SERVER_DEFAULT
+        val migratedServer = if (savedServer == "Hades") {
+            HOSTERS.firstOrNull { it.key == "s16" }?.name ?: PREF_SERVER_DEFAULT
+        } else {
+            HOSTERS.firstOrNull {
+                savedServer == it.name.removePrefix("Server 1 - ")
+            }?.name ?: savedServer.takeIf { it in ALL_HOSTER_NAMES } ?: PREF_SERVER_DEFAULT
+        }
 
         val hasCurrentHosterSet = contains(PREF_HOSTERS_KEY)
         val oldHosterSet = getStringSet(LEGACY_PREF_HOSTERS_KEY, null)
         val sourceHosters = if (!hasCurrentHosterSet && oldHosterSet != null) {
             oldHosterSet.mapNotNull { oldName ->
-                HOSTERS.firstOrNull { it.name.removePrefix("Server 1 - ") == oldName }?.name
-                    ?: oldName.takeIf { it in ALL_HOSTER_NAMES }
+                if (oldName == "Hades") {
+                    HOSTERS.firstOrNull { it.key == "s16" }?.name
+                } else {
+                    HOSTERS.firstOrNull { it.name.removePrefix("Server 1 - ") == oldName }?.name
+                        ?: oldName.takeIf { it in ALL_HOSTER_NAMES }
+                }
             }.toSet()
         } else {
             getStringSet(PREF_HOSTERS_KEY, DEFAULT_ENABLED_HOSTERS).orEmpty()
