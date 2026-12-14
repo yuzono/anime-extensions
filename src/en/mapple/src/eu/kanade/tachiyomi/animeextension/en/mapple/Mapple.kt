@@ -1650,7 +1650,7 @@ abstract class Mapple :
         }) {
             currentCoroutineContext().ensureActive()
             val url = entry.url?.takeIf(String::isNotBlank) ?: continue
-            if (entry.requiresProxy == true || stream.requiresProxy == true == true) {
+            if (entry.requiresProxy == true || stream.requiresProxy == true) {
                 mappleLog("vidlink: quality-skipped quality=$quality reason=upstream-proxy-required")
                 continue
             }
