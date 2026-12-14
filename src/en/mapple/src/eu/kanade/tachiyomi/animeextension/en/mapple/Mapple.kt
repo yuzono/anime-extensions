@@ -1696,7 +1696,7 @@ abstract class Mapple :
         return videos.filter { video ->
             val videoUrl = runCatching { video.videoUrl.toHttpUrl() }.getOrNull()
             isSafePublicHttpUrl(video.videoUrl) &&
-                (video.headers["Cookie"] == null || videoUrl?.host == VIDLINK_DASH_HOST)
+                (video.headers?.get("Cookie") == null || videoUrl?.host == VIDLINK_DASH_HOST)
         }.distinctBy { it.videoUrl }
     }
 
