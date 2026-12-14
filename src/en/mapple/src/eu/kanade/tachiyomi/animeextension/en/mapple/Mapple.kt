@@ -1392,6 +1392,7 @@ abstract class Mapple :
         cachedSessionToken?.takeIf { System.currentTimeMillis() < cachedSessionExpiry }?.also {
             mappleLog("session: cache-hit expiresInMs=${(cachedSessionExpiry - System.currentTimeMillis()).coerceAtLeast(0L)}")
         } ?: createSession().also {
+            require(it.token.isNotBlank()) { "Mapple returned an empty request token" }
             cachedSessionToken = it.token
             // Mapple's API has returned both seconds and milliseconds across deployments;
             // the WebView fallback already supplies milliseconds.
@@ -1439,9 +1440,12 @@ abstract class Mapple :
         }
         if (response.code == 200) {
             val parsed = response.parseAs<RequestTokenResponse>()
-            val expiryUnit = if (parsed.expiresIn in 1..604_800L) "seconds" else "milliseconds"
-            mappleLog("session: api-token-parsed tokenPresent=${parsed.token.isNotBlank()} expiresIn=${parsed.expiresIn} unit=$expiryUnit elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
-            return parsed
+            if (parsed.token.isNotBlank()) {
+                val expiryUnit = if (parsed.expiresIn in 1..604_800L) "seconds" else "milliseconds"
+                mappleLog("session: api-token-parsed tokenPresent=true expiresIn=${parsed.expiresIn} unit=$expiryUnit elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
+                return parsed
+            }
+            mappleLog("session: API returned HTTP 200 with a blank token; falling back to WebView")
         }
         response.close()
         diagStep = "page session (WebView)"
@@ -1514,15 +1518,30 @@ abstract class Mapple :
     private val SharedPreferences.wyzieKeyPref by preferences.delegate(PREF_WYZIE_KEY_KEY, PREF_WYZIE_KEY_DEFAULT)
 
     private fun SharedPreferences.clearOldPrefs(): SharedPreferences {
-        val hostToggle = getStringSet(PREF_HOSTERS_KEY, DEFAULT_ENABLED_HOSTERS)!!
-        val invalidHosters = hostToggle.any { it !in ALL_HOSTER_NAMES }
         val savedServer = getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
         val migratedServer = HOSTERS.firstOrNull {
             savedServer == it.name.removePrefix("Server 1 - ")
         }?.name ?: savedServer.takeIf { it in ALL_HOSTER_NAMES } ?: PREF_SERVER_DEFAULT
 
+        val hasCurrentHosterSet = contains(PREF_HOSTERS_KEY)
+        val oldHosterSet = getStringSet(LEGACY_PREF_HOSTERS_KEY, null)
+        val sourceHosters = if (!hasCurrentHosterSet && oldHosterSet != null) {
+            oldHosterSet.mapNotNull { oldName ->
+                HOSTERS.firstOrNull { it.name.removePrefix("Server 1 - ") == oldName }?.name
+                    ?: oldName.takeIf { it in ALL_HOSTER_NAMES }
+            }.toSet()
+        } else {
+            getStringSet(PREF_HOSTERS_KEY, DEFAULT_ENABLED_HOSTERS).orEmpty()
+        }
+        val invalidHosters = sourceHosters.any { it !in ALL_HOSTER_NAMES }
+        val migratedHosters = if (invalidHosters) DEFAULT_ENABLED_HOSTERS else sourceHosters
+
         edit().apply {
-            if (invalidHosters) putStringSet(PREF_HOSTERS_KEY, DEFAULT_ENABLED_HOSTERS)
+            if (!hasCurrentHosterSet && oldHosterSet != null) {
+                putStringSet(PREF_HOSTERS_KEY, migratedHosters)
+            } else if (invalidHosters) {
+                putStringSet(PREF_HOSTERS_KEY, DEFAULT_ENABLED_HOSTERS)
+            }
             if (savedServer != migratedServer) putString(PREF_SERVER_KEY, migratedServer)
         }.apply()
         return this
@@ -1721,6 +1740,7 @@ abstract class Mapple :
         private val PREF_SERVER_DEFAULT = HOSTERS.first().name
 
         private const val PREF_HOSTERS_KEY = "hoster_selection_v3"
+        private const val LEGACY_PREF_HOSTERS_KEY = "hoster_selection"
 
         private val SUB_LANGS = listOf(
             Pair("ar", "Arabic"),
