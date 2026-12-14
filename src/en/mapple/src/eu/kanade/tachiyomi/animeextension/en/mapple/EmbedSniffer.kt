@@ -171,12 +171,6 @@ class EmbedSniffer(
                 val url = request.url.toString()
                 val lower = url.lowercase()
                 diagnostics.requestCount.incrementAndGet()
-                // POST bodies are not exposed by WebResourceRequest and cannot be replayed safely.
-                if (request.method.equals("GET", ignoreCase = true) &&
-                    request.url.scheme in listOf("http", "https")
-                ) {
-                    return interceptRedirectSafeGet(request)
-                }
                 if (request.url.scheme in listOf("http", "https") && !isSafePublicHttpUrl(url)) {
                     diagnostics.blockedNavigation.incrementAndGet()
                     diagnostics.lastError.set("blocked non-public resource destination")
@@ -229,6 +223,13 @@ class EmbedSniffer(
                             }
                         }
                     }
+                }
+                // Keep candidate detection above this point, then proxy GET resources so every
+                // redirect destination is checked before WebView can follow it.
+                if (request.method.equals("GET", ignoreCase = true) &&
+                    request.url.scheme in listOf("http", "https")
+                ) {
+                    return interceptRedirectSafeGet(request)
                 }
                 return null
             }
