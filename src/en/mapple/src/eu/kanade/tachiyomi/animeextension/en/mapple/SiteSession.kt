@@ -69,7 +69,7 @@ internal fun diagnosticUrl(rawUrl: String?): String {
 
 internal fun diagnosticError(message: String?): String = message.orEmpty()
     .replace(Regex("https?://[^\\s]+")) { diagnosticUrl(it.value) }
-    .replace(Regex("(?i)(authorization\\s*[:=]\\s*)(?:basic|bearer)\\s+[^\\s,;&\\"'}]+"), "$1<redacted>")
+    .replace(Regex("(?i)(authorization\\s*[:=]\\s*)(?:\\"[^\\"]*\\"|'[^']*'|[^\\r\\n,;]+)"), "$1<redacted>")
     .replace(Regex("(?i)(authorization|cookie|set-cookie|token|api[_-]?key|secret|signature|seed)=([^\\s,;&]+)"), "$1=<redacted>")
     .replace(Regex("(?i)([\"']?(?:authorization|cookie|set-cookie|token|api[_-]?key|secret|signature|seed)[\"']?\\s*[:=]\\s*[\"']?)[^\"',}\\s]+"), "$1<redacted>")
     .replace(Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+=*"), "$1<redacted>")
@@ -281,12 +281,13 @@ class SiteSessionLoader(
  */
 internal fun isSafePublicHttpUrl(rawUrl: String): Boolean = runCatching {
     val uri = URI(rawUrl)
-    if (uri.scheme !in listOf("http", "https") || uri.host.isNullOrBlank() ||
+    val uriHost = uri.host?.takeIf { it.isNotBlank() } ?: return@runCatching false
+    if (uri.scheme !in listOf("http", "https") ||
         uri.userInfo != null || uri.port > 65535
     ) {
         return@runCatching false
     }
-    val host = uri.host.removePrefix("[").removeSuffix("]")
+    val host = uriHost.removePrefix("[").removeSuffix("]")
     val addresses = InetAddress.getAllByName(host)
     addresses.isNotEmpty() && addresses.all(::isPublicNetworkAddress)
 }.getOrDefault(false)
