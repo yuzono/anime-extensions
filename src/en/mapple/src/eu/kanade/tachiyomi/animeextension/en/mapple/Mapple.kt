@@ -131,12 +131,14 @@ abstract class Mapple :
         val requestToken: String,
         val playbackToken: String,
         val episodeData: EpisodeData,
+        val preferenceKey: String = "",
     )
 
     @Serializable
     private data class EmbedInternalData(
         val url: String,
         val episodeData: EpisodeData,
+        val preferenceKey: String = "",
     )
 
     private data class ServerOnePreparation(
@@ -721,6 +723,11 @@ abstract class Mapple :
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
         val episodeData = jsonInstance.decodeFromString<EpisodeData>(episode.url.substringAfter('#', ""))
         val enabled = preferences.hostersPref
+        val playbackPreferenceKey = listOf(
+            preferences.qualityPref,
+            preferences.subLangPref,
+            preferences.subLimitPref,
+        ).joinToString("|")
         mappleLog("config: enabledServers=${enabled.sorted()} preferredServer=${preferences.serverPref} quality=${preferences.qualityPref} subtitleLanguage=${preferences.subLangPref} subtitleLimit=${preferences.subLimitPref}")
         mappleLog("hosters: request episode=${episodeData.tmdbId} type=${episodeData.type} season=${episodeData.season ?: "-"} episodeNumber=${episodeData.episode ?: "-"} enabledCount=${enabled.size} enabled=${enabled.sorted()}")
         val orderedHosters = buildList {
@@ -729,7 +736,7 @@ abstract class Mapple :
                     Hoster(
                         hosterName = entry.name,
                         internalData = jsonInstance.encodeToString(
-                            HosterInternalData(entry.key, "", "", episodeData),
+                            HosterInternalData(entry.key, "", "", episodeData, playbackPreferenceKey),
                         ),
                     ),
                 )
@@ -739,7 +746,7 @@ abstract class Mapple :
                     Hoster(
                         hosterName = server.name,
                         internalData = EMBED_PREFIX + customJson.encodeToString(
-                            EmbedInternalData(embedUrl(server.baseUrl, episodeData), episodeData),
+                            EmbedInternalData(embedUrl(server.baseUrl, episodeData), episodeData, playbackPreferenceKey),
                         ),
                     ),
                 )
@@ -757,6 +764,7 @@ abstract class Mapple :
             preferences.qualityPref,
             preferences.subLangPref,
             preferences.subLimitPref,
+            preferences.serverPref,
         ).joinToString("|")
 
         synchronized(preloadLock) {
