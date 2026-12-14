@@ -1928,10 +1928,10 @@ abstract class Mapple :
             .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .build()
 
-        // Server 5 is configured with /v3/embed/. Keep that exact URL as the
-        // primary request; older /v2/embed/ is only a fallback for retired v3 routes.
+        // The native VidSrc CC API flow is documented against /v2/embed/.
+        // Prefer that known page shape, then retry the configured /v3/embed/ URL
+        // if the legacy page is unavailable or no longer exposes its metadata.
         val embedCandidates = buildList {
-            add(requestedEmbedUrl)
             if (requestedEmbedUrl.encodedPath.startsWith("/v3/embed/")) {
                 add(
                     requestedEmbedUrl.newBuilder()
@@ -1939,6 +1939,7 @@ abstract class Mapple :
                         .build(),
                 )
             }
+            add(requestedEmbedUrl)
         }.distinct()
         var dataId: String? = null
         var metadataValue: String? = null
