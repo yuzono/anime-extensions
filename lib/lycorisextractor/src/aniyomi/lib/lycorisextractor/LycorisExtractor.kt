@@ -4,11 +4,11 @@ import android.util.Base64
 import aniyomi.lib.rumbleextractor.RumbleExtractor
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.utils.bodyString
+import keiyoushi.utils.get
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.post
 import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
@@ -135,8 +135,7 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
             .addQueryParameter("id", episodeId)
             .build()
 
-        val encryptedText = client.newCall(GET(url))
-            .awaitSuccess().bodyString()
+        val encryptedText = client.get(url).bodyString()
 
         val textByte = encryptedText.toByteArray(Charsets.ISO_8859_1)
 
@@ -144,9 +143,7 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
 
         val payload = EncodedPayload(base64Data)
 
-        return client.newCall(POST(DECRYPTURL, headers = decryptHeaders, body = payload.toJsonRequestBody()))
-            .awaitSuccess()
-            .parseAs<VideoLinksApi>()
+        return client.post(DECRYPTURL, headers = decryptHeaders, body = payload.toJsonRequestBody()).parseAs<VideoLinksApi>()
     }
 
     private fun extractUrls(raw: String): List<String> = raw.split(URL_SEPARATOR_REGEX)
@@ -157,7 +154,7 @@ class LycorisExtractor(private val client: OkHttpClient, private val headers: He
         if (!link.contains("https://")) return false
 
         return try {
-            client.newCall(GET(link)).await().use { response ->
+            client.get(link).use { response ->
                 response.code == 200
             }
         } catch (e: CancellationException) {
