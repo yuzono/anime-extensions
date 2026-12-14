@@ -358,8 +358,7 @@ class EmbedSniffer(
     private fun interceptRedirectSafeGet(request: WebResourceRequest): WebResourceResponse {
         val cookieManager = CookieManager.getInstance()
         var currentUrl = request.url.toString()
-        val originalScheme = request.url.scheme.orEmpty()
-        val originalHost = request.url.host.orEmpty()
+        val originalUrl = request.url
         val forwardedHeaders = request.requestHeaders.filterKeys { name ->
             name.lowercase() !in setOf("host", "connection", "content-length", "accept-encoding", "cookie", "proxy-authorization", "proxy-connection", "upgrade")
         }
@@ -371,9 +370,13 @@ class EmbedSniffer(
             }
             val builder = Request.Builder().url(currentUrl).get()
             forwardedHeaders.forEach { (name, value) ->
-                // Never carry origin credentials across a redirect to a different host.
+                // Authorization is scoped to the original origin, not merely its hostname.
+                // A scheme or port change is a different origin even when the host is unchanged.
+                val destination = currentUrl.toHttpUrl()
                 if (name.equals("Authorization", ignoreCase = true) &&
-                    !currentUrl.toHttpUrl().host.equals(originalHost, ignoreCase = true)
+                    (destination.scheme != originalUrl.scheme ||
+                        !destination.host.equals(originalUrl.host, ignoreCase = true) ||
+                        destination.port != originalUrl.port)
                 ) return@forEach
                 runCatching { builder.header(name, value) }
             }
@@ -396,7 +399,7 @@ class EmbedSniffer(
                 val nextUrl = response.request.url.resolve(location)?.toString()
                 response.close()
                 if (nextUrl == null || redirectCount >= MAX_SAFE_REDIRECTS ||
-                    (originalScheme == "https" && nextUrl.startsWith("http://", ignoreCase = true))
+                    (originalUrl.scheme == "https" && nextUrl.startsWith("http://", ignoreCase = true))
                 ) {
                     mappleLog("embed: GET proxy BLOCKED redirect-limit-or-downgrade from=${diagnosticUrl(currentUrl)} to=${diagnosticUrl(nextUrl)}")
                     return blockedResourceResponse()
