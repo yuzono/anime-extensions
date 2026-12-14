@@ -103,6 +103,15 @@ abstract class Mapple :
 
     private val mediaClient by lazy {
         client.newBuilder()
+            // Resolve and reject private destinations before OkHttp opens a socket. This runs
+            // again for every redirect hop; the socket check below remains a second guard.
+            .dns { hostname ->
+                val addresses = okhttp3.Dns.SYSTEM.lookup(hostname)
+                if (addresses.isEmpty() || addresses.any { !isPublicNetworkAddress(it) }) {
+                    throw java.net.UnknownHostException("Blocked non-public media destination")
+                }
+                addresses
+            }
             .addNetworkInterceptor { chain ->
                 val url = chain.request().url
                 if (url.scheme != "http" && url.scheme != "https") {
@@ -678,7 +687,11 @@ abstract class Mapple :
                 return null
             }
 
-            val resolvedStreamUrl = siteOrigin.resolve(streamResponse.data.streamUrl) ?: return null
+            val rawStreamUrl = streamResponse.data.streamUrl.takeIf(String::isNotBlank) ?: run {
+                mappleLog("api: stream-url-rejected reason=blank")
+                return null
+            }
+            val resolvedStreamUrl = siteOrigin.resolve(rawStreamUrl) ?: return null
             if (!isSafePublicHttpUrl(resolvedStreamUrl.toString())) {
                 mappleLog("api: stream-url-rejected reason=non-public-or-invalid url=${diagnosticUrl(resolvedStreamUrl.toString())}")
                 return null
@@ -1073,8 +1086,12 @@ abstract class Mapple :
                 }
                 val validatedVideos = directVideos.filter { video ->
                     val candidatePath = video.videoUrl.substringBefore('?').lowercase()
-                    candidatePath.endsWith(".mp4") || candidatePath.endsWith(".m4v") ||
-                        readManifestType(video.videoUrl, headers, hoster.hosterName) != null
+                    val playbackHeaders = video.headers ?: headers
+                    if (candidatePath.endsWith(".mp4") || candidatePath.endsWith(".m4v")) {
+                        probeDirectMedia(video.videoUrl, playbackHeaders, hoster.hosterName)
+                    } else {
+                        readManifestType(video.videoUrl, playbackHeaders, hoster.hosterName) != null
+                    }
                 }
                 if (validatedVideos.isNotEmpty()) {
                     mappleLog("vidsrc: direct-extractor-success videos=${validatedVideos.size} elapsedMs=${(System.nanoTime() - directStarted) / 1_000_000} qualities=${validatedVideos.map { it.videoTitle }}")
@@ -1191,55 +1208,79 @@ abstract class Mapple :
     }
 
     private suspend fun readManifestType(url: String, requestHeaders: Headers, hosterName: String): ManifestType? {
-        if (!isSafePublicHttpUrl(url)) {
-            mappleLog("manifest: blocked non-public destination url=${diagnosticUrl(url)}")
-            return null
-        }
-        val request = Request.Builder()
-            .url(url)
-            .headers(requestHeaders)
-            .get()
-            .build()
-
         val startedAt = System.nanoTime()
-        mappleLog("manifest: request-start server=$hosterName url=${diagnosticUrl(url)}")
         return try {
+            if (!isSafePublicHttpUrl(url)) {
+                mappleLog("manifest: blocked non-public destination url=${diagnosticUrl(url)}")
+                return null
+            }
+            val request = Request.Builder()
+                .url(url)
+                .headers(requestHeaders)
+                .get()
+                .build()
+            mappleLog("manifest: request-start server=$hosterName url=${diagnosticUrl(url)}")
             mediaClient.newCall(request).await().use { response ->
                 mappleLog("manifest: response server=$hosterName status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
                 if (!response.isSuccessful) {
-                    mappleLog(
-                        "embed manifest HTTP ${response.code} server=$hosterName url=${diagnosticUrl(url)}",
-                    )
+                    mappleLog("embed manifest HTTP ${response.code} server=$hosterName url=${diagnosticUrl(url)}")
                     return null
                 }
 
-                // Read only a bounded prefix. A hostile or malformed endpoint must not be able
-                // to force the extension to buffer an arbitrarily large manifest in memory.
+                // Read a bounded prefix, tolerating short reads until the signature is known.
+                // The cap prevents a hostile endpoint from forcing an unbounded manifest buffer.
                 val prefix = Buffer()
-                response.body?.source()?.read(prefix, MPD_SNIFF_BYTES.toLong())
-                val bodyStart = prefix.readUtf8()
-                val manifestStart = bodyStart.removePrefix("\uFEFF").trimStart()
-                when {
-                    manifestStart.startsWith("#EXTM3U") -> ManifestType.HLS.also { mappleLog("manifest: detected server=$hosterName type=HLS sniffBytes=${bodyStart.length}") }
-                    MPD_ROOT_REGEX.containsMatchIn(bodyStart) -> ManifestType.DASH.also { mappleLog("manifest: detected server=$hosterName type=DASH sniffBytes=${bodyStart.length}") }
-                    else -> {
-                        mappleLog(
-                            "embed response is not a manifest server=$hosterName " +
-                                "type=${response.header("Content-Type").orEmpty()} url=${diagnosticUrl(url)}",
-                        )
-                        null
+                val source = response.body?.source() ?: return null
+                var manifestType: ManifestType? = null
+                while (prefix.size < MPD_SNIFF_BYTES) {
+                    val remaining = MPD_SNIFF_BYTES.toLong() - prefix.size
+                    val read = source.read(prefix, minOf(4_096L, remaining))
+                    if (read == -1L) break
+                    val sample = prefix.clone().readUtf8()
+                    val normalized = sample.removePrefix("\uFEFF").trimStart()
+                    manifestType = when {
+                        normalized.startsWith("#EXTM3U") -> ManifestType.HLS
+                        MPD_ROOT_REGEX.containsMatchIn(normalized) -> ManifestType.DASH
+                        else -> null
                     }
+                    if (manifestType != null) break
                 }
+                if (manifestType == null) {
+                    mappleLog("embed response is not a manifest server=$hosterName type=${response.header("Content-Type").orEmpty()} url=${diagnosticUrl(url)}")
+                } else {
+                    mappleLog("manifest: detected server=$hosterName type=$manifestType sniffBytes=${prefix.size}")
+                }
+                manifestType
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            mappleLog(
-                "manifest: request-failed server=$hosterName " +
-                    "type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}",
-            )
+            mappleLog("manifest: request-failed server=$hosterName type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
             mappleLogError("manifest: request-stack server=$hosterName", e)
             null
+        }
+    }
+
+    private suspend fun probeDirectMedia(url: String, requestHeaders: Headers, hosterName: String): Boolean {
+        if (!isSafePublicHttpUrl(url)) return false
+        return try {
+            val request = Request.Builder()
+                .url(url)
+                .headers(requestHeaders.newBuilder().set("Range", "bytes=0-0").build())
+                .get()
+                .build()
+            mediaClient.newCall(request).await().use { response ->
+                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                val valid = response.isSuccessful &&
+                    (contentType.startsWith("video/") || contentType == "application/octet-stream")
+                mappleLog("media: direct-probe server=$hosterName status=${response.code} contentType=$contentType valid=$valid url=${diagnosticUrl(url)}")
+                valid
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mappleLog("media: direct-probe-failed server=$hosterName type=${e::class.simpleName} message=${diagnosticError(e.message)}")
+            false
         }
     }
 
