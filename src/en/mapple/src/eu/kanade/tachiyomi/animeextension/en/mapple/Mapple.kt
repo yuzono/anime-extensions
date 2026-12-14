@@ -1210,6 +1210,7 @@ abstract class Mapple :
             .setQueryParameter("token", token)
             .setQueryParameter("expires", expires)
             .setQueryParameter("h", "1")
+            .setQueryParameter("lang", "en")
             .build()
             .toString()
 
