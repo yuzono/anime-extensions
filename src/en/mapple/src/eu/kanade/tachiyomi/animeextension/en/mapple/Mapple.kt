@@ -1786,12 +1786,15 @@ abstract class Mapple :
         }
 
         val playlistBase = rawPlaylist?.let { originUrl.resolve(it) }
-        if (playlistBase != null &&
-            (playlistBase.scheme != "https" ||
-                playlistBase.host !in VIXSRC_PLAYLIST_HOSTS ||
-                !isSafePublicHttpUrl(playlistBase.toString()))
-        ) {
-            throw IOException("VixSrc returned an untrusted or non-public playlist URL")
+        if (playlistBase != null) {
+            val trustedHost = playlistBase.host in VIXSRC_PLAYLIST_HOSTS
+            val publicDestination = isSafePublicHttpUrl(playlistBase.toString())
+            if (playlistBase.scheme != "https" || !trustedHost || !publicDestination) {
+                throw IOException(
+                    "VixSrc rejected playlist destination scheme=${playlistBase.scheme} " +
+                        "host=${playlistBase.host} trustedHost=$trustedHost public=$publicDestination",
+                )
+            }
         }
         // VixSrc only permits the FHD rendition set when the embed session
         // explicitly advertises it. Sending h=1 unconditionally can make the
@@ -2942,7 +2945,7 @@ abstract class Mapple :
         )
 
         private const val EMBED_PREFIX = "embed|"
-        private val VIXSRC_PLAYLIST_HOSTS = setOf("vixsrc.to", "vixcloud.co", "vixcloud.cc")
+        private val VIXSRC_PLAYLIST_HOSTS = setOf("vixsrc.to", "vixcloud.co", "www.vixcloud.co", "vixcloud.cc", "www.vixcloud.cc")
         private val VIXSRC_CAN_PLAY_FHD_REGEX = Regex("""window\.canPlayFHD\s*=\s*(\w+)""")
         private val VIXSRC_SERVERS_REGEX = Regex("""\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"active"\s*:\s*([^,]+)\s*,\s*"url"\s*:\s*"([^"]+)"\s*\}""")
         private const val VIDLINK_BASE_URL = "https://vidlink.pro"
