@@ -51,7 +51,7 @@ class EmbedSniffer(private val siteReferer: String) {
     ): SniffedEmbed {
         val startedAt = SystemClock.elapsedRealtime()
         val diagnostics = EmbedDiagnostics()
-        if (!isSafePublicHttpUrl(embedUrl)) {
+        if (!withContext(Dispatchers.IO) { isSafePublicHttpUrl(embedUrl) }) {
             throw IllegalArgumentException("Embed URL is not a safe public HTTP(S) destination")
         }
         mappleLog("embed: start url=${diagnosticUrl(embedUrl)} timeout=${TIMEOUT_MS}ms thread=${Thread.currentThread().name}")
@@ -59,6 +59,7 @@ class EmbedSniffer(private val siteReferer: String) {
         val subtitles = CopyOnWriteArrayList<String>()
         val streams = CopyOnWriteArrayList<String>()
         val validating = ConcurrentHashMap.newKeySet<String>()
+        val validationAttempts = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
         val validationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val webViewRef = AtomicReference<WebView?>()
         val token = Any()
@@ -66,7 +67,7 @@ class EmbedSniffer(private val siteReferer: String) {
         handler.postAtTime(
             {
                 try {
-                    webViewRef.set(createWebView(embedUrl, result, streams, subtitles, validating, validationScope, validateCandidate, token, diagnostics))
+                    webViewRef.set(createWebView(embedUrl, result, streams, subtitles, validating, validationAttempts, validationScope, validateCandidate, token, diagnostics))
                 } catch (e: Throwable) {
                     result.completeExceptionally(e)
                 }
@@ -119,6 +120,7 @@ class EmbedSniffer(private val siteReferer: String) {
         streams: CopyOnWriteArrayList<String>,
         subtitles: CopyOnWriteArrayList<String>,
         validating: MutableSet<String>,
+        validationAttempts: ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>,
         validationScope: CoroutineScope,
         validateCandidate: suspend (String) -> Boolean,
         token: Any,
@@ -126,6 +128,8 @@ class EmbedSniffer(private val siteReferer: String) {
     ): WebView {
         val webView = WebView(applicationContext)
         val embedHost = embedUrl.toHttpUrl().host
+        val validatedMainFrameHosts = ConcurrentHashMap.newKeySet<String>().apply { add(embedHost) }
+        val validatingMainFrameHosts = ConcurrentHashMap.newKeySet<String>()
         val tapsScheduled = AtomicBoolean(false)
 
         with(webView.settings) {
@@ -172,26 +176,33 @@ class EmbedSniffer(private val siteReferer: String) {
                             mappleLog("embed: subtitle-ignored reason=${if (url in subtitles) "duplicate" else "limit"} url=${diagnosticUrl(url)}")
                         }
                     }
-                    isStreamUrl(lower) && addStreamCandidate(streams, url) -> {
+                    isStreamUrl(lower) && (addStreamCandidate(streams, url) || url in streams) -> {
                         diagnostics.manifestCount.incrementAndGet()
                         mappleLog("embed: manifest-candidate index=${streams.size} type=${if (lower.contains(".mpd")) "DASH" else "HLS-or-extensionless"} url=${diagnosticUrl(url)}")
-                        // Do not stop the player for a URL match alone: many embeds request
-                        // placeholder/error pages before the real playlist. Validate candidates
-                        // asynchronously and keep the WebView's later play nudges alive meanwhile.
+                        // Retry a candidate once after a transient probe failure. Keep it in the
+                        // stream list for ordering/deduplication, but don't permanently blacklist it.
                         if (validating.add(url)) {
-                            validationScope.launch {
-                                try {
-                                    if (validateCandidate(url)) {
-                                        mappleLog("embed: candidate-validated url=${diagnosticUrl(url)}")
-                                        result.complete(SniffedEmbed(streams.toList(), subtitles.toList()))
-                                    } else {
-                                        mappleLog("embed: candidate-rejected url=${diagnosticUrl(url)}")
+                            val attempt = validationAttempts.computeIfAbsent(url) {
+                                java.util.concurrent.atomic.AtomicInteger(0)
+                            }.incrementAndGet()
+                            if (attempt <= MAX_VALIDATION_ATTEMPTS) {
+                                validationScope.launch {
+                                    try {
+                                        if (validateCandidate(url)) {
+                                            mappleLog("embed: candidate-validated attempt=$attempt url=${diagnosticUrl(url)}")
+                                            result.complete(SniffedEmbed(streams.toList(), subtitles.toList()))
+                                        } else {
+                                            mappleLog("embed: candidate-rejected attempt=$attempt url=${diagnosticUrl(url)}")
+                                        }
+                                    } catch (e: Exception) {
+                                        mappleLog("embed: candidate-validation-failed attempt=$attempt type=${e::class.simpleName} message=${diagnosticError(e.message)} url=${diagnosticUrl(url)}")
+                                    } finally {
+                                        validating.remove(url)
                                     }
-                                } catch (e: Exception) {
-                                    mappleLog("embed: candidate-validation-failed type=${e::class.simpleName} message=${diagnosticError(e.message)} url=${diagnosticUrl(url)}")
-                                } finally {
-                                    validating.remove(url)
                                 }
+                            } else {
+                                validating.remove(url)
+                                mappleLog("embed: candidate-retry-limit url=${diagnosticUrl(url)}")
                             }
                         }
                     }
@@ -208,16 +219,36 @@ class EmbedSniffer(private val siteReferer: String) {
                 if (!request.isForMainFrame) return false
                 val targetHost = request.url.host.orEmpty().lowercase()
                 val targetUrl = request.url.toString()
-                val allowed = request.url.scheme in listOf("http", "https") &&
-                    isSafePublicHttpUrl(targetUrl) &&
-                    (sameSite(targetHost, embedHost) || isTrustedHostAlias(embedHost, targetHost))
+                val allowedHost = sameSite(targetHost, embedHost) || isTrustedHostAlias(embedHost, targetHost)
+                val validScheme = request.url.scheme in listOf("http", "https")
+                val allowed = validScheme && allowedHost && targetHost in validatedMainFrameHosts
                 if (allowed) {
-                    diagnostics.lastMainFrame.set(request.url.toString())
-                    mappleLog("embed: main-frame navigation allowed source=$embedHost target=$targetHost url=${diagnosticUrl(request.url.toString())}")
+                    diagnostics.lastMainFrame.set(targetUrl)
+                    mappleLog("embed: main-frame navigation allowed source=$embedHost target=$targetHost url=${diagnosticUrl(targetUrl)}")
+                } else if (validScheme && allowedHost) {
+                    // DNS resolution must not run inside this UI-thread callback. Cancel this
+                    // navigation, resolve on IO, then retry it once the host has been validated.
+                    diagnostics.blockedNavigation.incrementAndGet()
+                    if (validatingMainFrameHosts.add(targetHost)) {
+                        validationScope.launch {
+                            val safe = isSafePublicHttpUrl(targetUrl)
+                            validatingMainFrameHosts.remove(targetHost)
+                            if (safe) {
+                                validatedMainFrameHosts.add(targetHost)
+                                withContext(Dispatchers.Main.immediate) {
+                                    webView.loadUrl(targetUrl)
+                                }
+                            } else {
+                                diagnostics.lastError.set("blocked non-public main-frame destination")
+                                mappleLog("embed: main-frame DNS validation BLOCKED target=$targetHost url=${diagnosticUrl(targetUrl)}")
+                            }
+                        }
+                    }
+                    mappleLog("embed: main-frame navigation deferred for DNS validation target=$targetHost url=${diagnosticUrl(targetUrl)}")
                 } else {
                     diagnostics.blockedNavigation.incrementAndGet()
                     diagnostics.lastError.set("blocked main-frame navigation to $targetHost")
-                    mappleLog("embed: main-frame navigation BLOCKED source=$embedHost target=$targetHost url=${diagnosticUrl(request.url.toString())}")
+                    mappleLog("embed: main-frame navigation BLOCKED source=$embedHost target=$targetHost url=${diagnosticUrl(targetUrl)}")
                 }
                 return !allowed
             }
@@ -359,6 +390,7 @@ class EmbedSniffer(private val siteReferer: String) {
         const val TIMEOUT_MS = 35_000L
         const val MAX_SUBTITLES = 20
         const val MAX_STREAM_CANDIDATES = 8
+        const val MAX_VALIDATION_ATTEMPTS = 2
         val NUDGE_DELAYS_MS = listOf(1_500L, 3_500L, 6_000L, 9_000L, 13_000L, 18_000L)
         val SUBTITLE_EXTENSIONS = listOf(".vtt", ".srt")
         val SUBTITLE_SKIP = listOf("thumb", "sprite", "storyboard", "preview")
