@@ -1806,6 +1806,7 @@ abstract class Mapple :
 
         fun buildPlaylistUrl(baseUrl: HttpUrl): String {
             val builder = baseUrl.newBuilder()
+                .removeAllQueryParameters("h")
                 .setQueryParameter("token", token)
                 .setQueryParameter("expires", expires)
                 .setQueryParameter("lang", "en")
@@ -2927,8 +2928,8 @@ abstract class Mapple :
 
         private const val EMBED_PREFIX = "embed|"
         private val VIXSRC_PLAYLIST_HOSTS = setOf("vixsrc.to", "vixcloud.co")
-        private val VIXSRC_CAN_PLAY_FHD_REGEX = Regex("""window\\.canPlayFHD\\s*=\\s*(\\w+)""")
-        private val VIXSRC_SERVERS_REGEX = Regex("""\\{"name":"([^"]+)","active":([^,]+),"url":"([^"]+)"\\}""")
+        private val VIXSRC_CAN_PLAY_FHD_REGEX = Regex("""window\.canPlayFHD\s*=\s*(\w+)""")
+        private val VIXSRC_SERVERS_REGEX = Regex("""\{"name":"([^"]+)","active":([^,]+),"url":"([^"]+)"\}""")
         private const val VIDLINK_BASE_URL = "https://vidlink.pro"
         private const val VIDLINK_ENCRYPTION_URL = "https://enc-dec.app/api/enc-vidlink"
         private const val VIDLINK_DASH_HOST = "sacdn.hakunaymatata.com"
