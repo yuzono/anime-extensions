@@ -220,10 +220,10 @@ abstract class Mapple :
     @Serializable
     private data class VidLinkStreamDto(
         val playlist: String? = null,
-        val playlistHeaders: Map<String, String> = emptyMap(),
-        val qualities: Map<String, VidLinkQualityDto> = emptyMap(),
-        val captions: List<VidLinkCaptionDto> = emptyList(),
-        val requiresProxy: Boolean = false,
+        val playlistHeaders: Map<String, String>? = null,
+        val qualities: Map<String, VidLinkQualityDto>? = null,
+        val captions: List<VidLinkCaptionDto>? = null,
+        val requiresProxy: Boolean? = null,
         val deliveryType: String? = null,
     )
 
@@ -233,8 +233,8 @@ abstract class Mapple :
         val type: String? = null,
         val se: Int? = null,
         val ep: Int? = null,
-        val headers: Map<String, String> = emptyMap(),
-        val requiresProxy: Boolean = false,
+        val headers: Map<String, String>? = null,
+        val requiresProxy: Boolean? = null,
     )
 
     @Serializable
@@ -288,8 +288,8 @@ abstract class Mapple :
     @Serializable
     private data class VidFastStreamDto(
         val url: String? = null,
-        val tracks: List<VidFastTrackDto> = emptyList(),
-        val noReferrer: Boolean = false,
+        val tracks: List<VidFastTrackDto>? = null,
+        val noReferrer: Boolean? = null,
     )
 
     @Serializable
@@ -1409,14 +1409,14 @@ abstract class Mapple :
                     .set("User-Agent", DEFAULT_USER_AGENT)
                     .set("Accept", "*/*")
                     .apply {
-                        if (!stream.noReferrer) {
+                        if (stream.noReferrer != true) {
                             set("Referer", "$VIDFAST_BASE_URL/")
                             set("Origin", VIDFAST_BASE_URL)
                         }
                     }
                     .build()
-                val streamReferer = if (stream.noReferrer) "" else "$VIDFAST_BASE_URL/"
-                val subtitles = stream.tracks.mapNotNull { track ->
+                val streamReferer = if (stream.noReferrer == true) "" else "$VIDFAST_BASE_URL/"
+                val subtitles = stream.tracks.orEmpty().mapNotNull { track ->
                     val subtitleUrl = track.file?.takeIf(String::isNotBlank) ?: return@mapNotNull null
                     if (!isSafePublicHttpUrl(subtitleUrl)) return@mapNotNull null
                     Track(subtitleUrl, track.label?.takeIf(String::isNotBlank) ?: "Unknown")
@@ -1572,7 +1572,7 @@ abstract class Mapple :
                 }
             }.build()
 
-        val subtitles = stream.captions.mapNotNull { caption ->
+        val subtitles = stream.captions.orEmpty().mapNotNull { caption ->
             val url = caption.url?.takeIf(String::isNotBlank) ?: return@mapNotNull null
             if (!isSafePublicHttpUrl(url)) return@mapNotNull null
             Track(url, caption.language?.takeIf(String::isNotBlank) ?: "Subtitles")
@@ -1583,9 +1583,9 @@ abstract class Mapple :
         // A cookie-bearing manifest is restricted to the known VidLink media CDN so it
         // cannot be forwarded to an unrelated public host.
         val playlist = stream.playlist?.takeIf(String::isNotBlank)
-        if (playlist != null && !stream.requiresProxy && isSafePublicHttpUrl(playlist)) {
+        if (playlist != null && stream.requiresProxy != true && isSafePublicHttpUrl(playlist)) {
             val playlistUrl = playlist.toHttpUrl()
-            val playlistHeaders = withProviderHeaders(baseStreamHeaders, stream.playlistHeaders)
+            val playlistHeaders = withProviderHeaders(baseStreamHeaders, stream.playlistHeaders.orEmpty())
             val hasCookie = playlistHeaders["Cookie"] != null
             if (!hasCookie || playlistUrl.host == VIDLINK_DASH_HOST) {
                 when (readManifestType(playlist, playlistHeaders, hoster.hosterName)) {
@@ -1639,18 +1639,18 @@ abstract class Mapple :
                 mappleLog("vidlink: playlist-rejected reason=unexpected-cookie-host host=${playlistUrl.host}")
             }
         } else if (playlist != null) {
-            mappleLog("vidlink: playlist-rejected reason=${if (stream.requiresProxy) "upstream-proxy-required" else "unsafe-url"}")
+            mappleLog("vidlink: playlist-rejected reason=${if (stream.requiresProxy == true) "upstream-proxy-required" else "unsafe-url"}")
         }
 
         // Retain direct quality URLs only when VidLink explicitly marks them as
         // directly deliverable. Some current file-lane URLs require a relay and
         // return 429 when opened directly, so those must not be offered as playable.
-        for ((quality, entry) in stream.qualities.entries.sortedByDescending {
+        for ((quality, entry) in stream.qualities.orEmpty().entries.sortedByDescending {
             Regex("\\d+").find(it.key)?.value?.toIntOrNull() ?: 0
         }) {
             currentCoroutineContext().ensureActive()
             val url = entry.url?.takeIf(String::isNotBlank) ?: continue
-            if (entry.requiresProxy || stream.requiresProxy) {
+            if (entry.requiresProxy == true || stream.requiresProxy == true == true) {
                 mappleLog("vidlink: quality-skipped quality=$quality reason=upstream-proxy-required")
                 continue
             }
@@ -1662,7 +1662,7 @@ abstract class Mapple :
                 continue
             }
             if (!isSafePublicHttpUrl(url)) continue
-            val qualityHeaders = withProviderHeaders(baseStreamHeaders, entry.headers)
+            val qualityHeaders = withProviderHeaders(baseStreamHeaders, entry.headers.orEmpty())
             val path = url.substringBefore('?').lowercase()
             if (path.endsWith(".mp4") || path.endsWith(".m4v")) {
                 if (!probeDirectMedia(url, qualityHeaders, hoster.hosterName)) continue
