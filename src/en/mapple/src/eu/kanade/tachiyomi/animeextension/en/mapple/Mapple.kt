@@ -1126,7 +1126,7 @@ abstract class Mapple :
     ): List<Video> {
         val originUrl = embedUrl.toHttpUrl()
         val origin = "${originUrl.scheme}://${originUrl.host}"
-        val apiUrl = originUrl.newBuilder().apply {
+        val apiUrl = origin.toHttpUrl().newBuilder().apply {
             addPathSegment("api")
             addPathSegment(episodeData.type)
             addPathSegment(episodeData.tmdbId)
@@ -1178,12 +1178,12 @@ abstract class Mapple :
         }
 
         val playlistObject = Regex(
-            """(?:window\\.)?masterPlaylist\\s*=\\s*(\\{[\\s\\S]*?\\})""",
+            """(?:window\.)?masterPlaylist\s*=\s*(\{[\s\S]*?\})""",
         ).find(html)?.groupValues?.get(1)
         fun property(name: String): String? {
-            val pattern = Regex("""["']?$name["']?\\s*:\\s*["']([^"']+)["']""")
+            val pattern = Regex("""["']?$name["']?\s*:\s*["']([^"']+)["']""")
             return listOfNotNull(playlistObject, html).firstNotNullOfOrNull { scope ->
-                pattern.find(scope)?.groupValues?.get(1)?.replace("\\\\/", "/")
+                pattern.find(scope)?.groupValues?.get(1)?.replace("\\/", "/")
             }
         }
 
@@ -1191,7 +1191,7 @@ abstract class Mapple :
             ?: throw IOException("VixSrc embed page did not expose its playlist URL")
         val token = property("token")
             ?: throw IOException("VixSrc embed page did not expose its playlist token")
-        val expires = Regex("""["']?expires["']?\\s*:\\s*["']?(\\d{9,13})""")
+        val expires = Regex("""["']?expires["']?\s*:\s*["']?(\d{9,13})""")
             .find(playlistObject ?: html)?.groupValues?.get(1)
             ?: throw IOException("VixSrc embed page did not expose token expiry")
         val expiresValue = expires.toLongOrNull()
