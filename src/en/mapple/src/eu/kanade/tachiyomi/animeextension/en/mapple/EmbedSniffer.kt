@@ -469,7 +469,8 @@ class EmbedSniffer(
         val source = sourceHost.lowercase().removePrefix("www.")
         val target = targetHost.lowercase().removePrefix("www.")
         return (source in VIDFAST_HOST_ALIASES && target in VIDFAST_HOST_ALIASES) ||
-            (source in VIDEASY_HOST_ALIASES && target in VIDEASY_HOST_ALIASES)
+            (source in VIDEASY_HOST_ALIASES && target in VIDEASY_HOST_ALIASES) ||
+            (source in VID_SRC_HOST_ALIASES && target in VID_SRC_HOST_ALIASES)
     }
 
     private class EmbedDiagnostics {
@@ -516,6 +517,9 @@ class EmbedSniffer(
             "player.videasy.net",
             "player.videasy.to",
         )
+        // VidSrc publishes a rotating set of official embed mirrors. Only allow
+        // navigation between these exact domains; unrelated ad redirects remain blocked.
+        val VID_SRC_HOST_ALIASES = setOf("vidsrc.sh", "vidsrc2.ru", "vidsrc.ir")
 
         const val PLAY_JS =
             "(function(){try{var v=document.querySelector('video');if(v){v.muted=true;if(v.play)v.play();}" +
