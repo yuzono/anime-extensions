@@ -2165,11 +2165,18 @@ abstract class Mapple :
         // sources and enc-dec endpoints. Resolve its 4K-capable backends directly first;
         // keep the player WebView as a fallback if the API changes or is unavailable.
         if (hoster.hosterName.startsWith("Server 4")) {
-            mappleLog("embed: direct-extractor-start server=${hoster.hosterName} url=${diagnosticUrl(embedUrl)}")
-            val directVideos = getVideasyVideos(hoster, embedUrl, embedData.episodeData)
-            mappleLog("embed: direct-extractor-finish server=${hoster.hosterName} videos=${directVideos.size}")
-            if (directVideos.isNotEmpty()) return directVideos
-            mappleLog("embed: direct-extractor-fallback server=${hoster.hosterName} target=WebView")
+            try {
+                mappleLog("videasy: direct-api-start server=${hoster.hosterName} url=${diagnosticUrl(embedUrl)}")
+                val directVideos = getVideasyVideos(hoster, embedUrl, embedData.episodeData)
+                mappleLog("videasy: direct-api-finish server=${hoster.hosterName} videos=${directVideos.size}")
+                if (directVideos.isNotEmpty()) return directVideos
+                mappleLog("videasy: direct-api-empty; falling back to WebView")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mappleLog("videasy: direct-api-failed type=${e::class.simpleName} message=${diagnosticError(e.message)}; falling back to WebView")
+                mappleLogError("videasy: direct-api-stack", e)
+            }
         }
 
         // Use VidSrc CC's own server-list/source API for both movies and TV episodes.
