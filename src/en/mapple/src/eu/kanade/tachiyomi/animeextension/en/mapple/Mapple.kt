@@ -1039,6 +1039,7 @@ abstract class Mapple :
         val embedOrigin = embedUrl.toHttpUrl().let { "${it.scheme}://${it.host}" }
         val profiles = VIDEASY_BACKEND_PROFILES
         val results = mutableListOf<Video>()
+        val seedByApi = mutableMapOf<String, String?>()
 
         for (profile in profiles) {
             currentCoroutineContext().ensureActive()
@@ -1053,28 +1054,33 @@ abstract class Mapple :
                 .set("Sec-Fetch-Site", "cross-site")
                 .build()
 
-            val seedStarted = System.nanoTime()
-            mappleLog("videasy: seed-start backend=${profile.backend} api=${profile.apiBase} mediaId=${episodeData.tmdbId}")
-            val seed = try {
-                protectedApiClient.get(
-                    "${profile.apiBase}/seed?mediaId=${episodeData.tmdbId}",
-                    apiHeaders,
-                ).use { response ->
-                    mappleLog("videasy: seed-response backend=${profile.backend} status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
-                    if (!response.isSuccessful) {
-                        throw IOException("Videasy seed endpoint returned HTTP ${response.code}")
+            val seed = if (seedByApi.containsKey(profile.apiBase)) {
+                seedByApi[profile.apiBase]
+            } else {
+                val seedStarted = System.nanoTime()
+                val fetchedSeed = try {
+                    protectedApiClient.get(
+                        "${profile.apiBase}/seed?mediaId=${episodeData.tmdbId}",
+                        apiHeaders,
+                    ).use { response ->
+                        mappleLog("videasy: seed-response backend=${profile.backend} status=${response.code} contentType=${response.header("Content-Type")} contentLength=${response.body?.contentLength()}")
+                        if (!response.isSuccessful) {
+                            throw IOException("Videasy seed endpoint returned HTTP ${response.code}")
+                        }
+                        response.parseAs<VideasySeedDto>().seed.takeIf(String::isNotBlank)
+                            ?: throw IOException("Videasy seed endpoint returned an empty seed")
+                    }.also {
+                        mappleLog("videasy: seed-success backend=${profile.backend} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
                     }
-                    response.parseAs<VideasySeedDto>().seed.takeIf(String::isNotBlank)
-                        ?: throw IOException("Videasy seed endpoint returned an empty seed")
-                }.also {
-                    mappleLog("videasy: seed-success backend=${profile.backend} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    mappleLog("videasy: seed-failed backend=${profile.backend} api=${profile.apiBase} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
+                    null
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                mappleLog("videasy: seed-failed backend=${profile.backend} api=${profile.apiBase} type=${e::class.simpleName} message=${diagnosticError(e.message)} elapsedMs=${(System.nanoTime() - seedStarted) / 1_000_000}")
-                continue
-            }
+                seedByApi[profile.apiBase] = fetchedSeed
+                fetchedSeed
+            } ?: continue
 
             val backendStarted = System.nanoTime()
             mappleLog("videasy: backend-start backend=${profile.backend} api=${profile.apiBase} mediaId=${episodeData.tmdbId}")
