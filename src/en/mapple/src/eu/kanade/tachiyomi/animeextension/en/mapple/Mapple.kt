@@ -1490,12 +1490,16 @@ abstract class Mapple :
         } ?: createSession().also {
             require(!it.token.isNullOrBlank()) { "Mapple returned an empty request token" }
             cachedSessionToken = it.token
-            // Normalize small API expiry values as seconds and larger values as milliseconds.
-            // The WebView fallback is explicitly marked as milliseconds.
-            // the WebView fallback already supplies milliseconds.
-            val expiresInMs = if (it.expiresInIsMilliseconds || it.expiresIn > 604_800L) it.expiresIn else it.expiresIn * 1_000L
+            // WebView supplies an absolute millisecond-derived duration. The API's raw value
+            // is normalized by magnitude so either seconds or milliseconds is handled safely.
+            val rawExpiresIn = it.expiresIn ?: 21_600_000L
+            val expiresInMs = if (it.expiresInIsMilliseconds || rawExpiresIn > 604_800L) {
+                rawExpiresIn
+            } else {
+                rawExpiresIn * 1_000L
+            }
             cachedSessionExpiry = System.currentTimeMillis() + (expiresInMs - SESSION_MARGIN_MS).coerceAtLeast(0L)
-            mappleLog("session: cache-store expiresInMs=$expiresInMs effectiveLifetimeMs=${(cachedSessionExpiry - System.currentTimeMillis()).coerceAtLeast(0L)}")
+            mappleLog("session: cache-store rawExpiresIn=$rawExpiresIn normalizedExpiresInMs=$expiresInMs effectiveLifetimeMs=${(cachedSessionExpiry - System.currentTimeMillis()).coerceAtLeast(0L)}")
         }.token!!
     }
 
@@ -1545,9 +1549,8 @@ abstract class Mapple :
                 mappleLog("session: API response could not be decoded; falling back to WebView type=${e::class.simpleName}")
                 null
             }
-            if (!parsed?.token.isNullOrBlank()) {
-                val expiryUnit = if (parsed!!.expiresIn in 1..604_800L) "seconds" else "milliseconds"
-                mappleLog("session: api-token-parsed tokenPresent=true expiresIn=${parsed.expiresIn} unit=$expiryUnit elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
+            if (parsed != null && !parsed.token.isNullOrBlank()) {
+                mappleLog("session: api-token-parsed tokenPresent=true rawExpiresIn=${parsed.expiresIn ?: "default"} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
                 return parsed
             }
             mappleLog("session: API returned no usable token; falling back to WebView")
