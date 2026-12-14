@@ -190,7 +190,7 @@ class EpisodeDto(
 
 @Serializable
 class RequestTokenResponse(
-    val token: String,
+    val token: String? = null,
     val expiresIn: Long = 21_600_000L,
     @kotlinx.serialization.Transient val expiresInIsMilliseconds: Boolean = false,
 )
