@@ -138,6 +138,7 @@ abstract class Mapple :
             .followSslRedirects(false)
             .build()
     }
+
     override val supportsLatest = true
 
     private val customJson by lazy { Json { explicitNulls = false; ignoreUnknownKeys = true } }
@@ -1318,9 +1319,11 @@ abstract class Mapple :
 
         val origin = embedUrl.toHttpUrl().let { "${it.scheme}://${it.host}" }
         val streamHeaders = headers.newBuilder()
+            .set("User-Agent", DEFAULT_USER_AGENT)
             .set("Referer", "$origin/")
             .set("Origin", origin)
             .set("Accept", "*/*")
+            .set("Accept-Language", "en-US,en;q=0.9")
             .build()
 
         mappleLog("embed: sniff-start server=${hoster.hosterName} url=${diagnosticUrl(embedUrl)}")
