@@ -1,0 +1,419 @@
+package eu.kanade.tachiyomi.animeextension.en.mapple
+
+import android.annotation.SuppressLint
+import android.net.http.SslError
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import keiyoushi.utils.applicationContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+data class SniffedEmbed(val streamUrls: List<String>, val subtitleUrls: List<String>)
+
+/**
+ * Opens a third-party embed player (the site's Servers 2-6) in a hidden WebView, nudges it to start
+ * playing, and records HLS or DASH manifest candidates and subtitle files requested by the player.
+ * Best effort: players that need a real interaction or add extra protection may need a dedicated
+ * extractor instead.
+ */
+class EmbedSniffer(private val siteReferer: String) {
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    // Each call owns its WebView and teardown token. Mapple already bounds concurrent hoster
+    // resolution, so serializing here would unnecessarily make all eager embed loads sequential.
+    suspend fun sniff(
+        embedUrl: String,
+        validateCandidate: suspend (String) -> Boolean,
+    ): SniffedEmbed {
+        val startedAt = SystemClock.elapsedRealtime()
+        val diagnostics = EmbedDiagnostics()
+        if (!withContext(Dispatchers.IO) { isSafePublicHttpUrl(embedUrl) }) {
+            throw IllegalArgumentException("Embed URL is not a safe public HTTP(S) destination")
+        }
+        mappleLog("embed: start url=${diagnosticUrl(embedUrl)} timeout=${TIMEOUT_MS}ms thread=${Thread.currentThread().name}")
+        val result = CompletableDeferred<SniffedEmbed>()
+        val subtitles = CopyOnWriteArrayList<String>()
+        val streams = CopyOnWriteArrayList<String>()
+        val validating = ConcurrentHashMap.newKeySet<String>()
+        val validationAttempts = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        val validationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val webViewRef = AtomicReference<WebView?>()
+        val token = Any()
+
+        handler.postAtTime(
+            {
+                try {
+                    webViewRef.set(createWebView(embedUrl, result, streams, subtitles, validating, validationAttempts, validationScope, validateCandidate, token, diagnostics))
+                } catch (e: Throwable) {
+                    result.completeExceptionally(e)
+                }
+            },
+            token,
+            SystemClock.uptimeMillis(),
+        )
+
+        try {
+            return withTimeoutOrNull(TIMEOUT_MS) { result.await() }
+                ?.also { mappleLog("embed: result-ready elapsed=${SystemClock.elapsedRealtime() - startedAt}ms streams=${it.streamUrls.size} subtitles=${it.subtitleUrls.size} streamUrls=${it.streamUrls.map(::diagnosticUrl)}") }
+                ?: run {
+                    mappleLog(
+                        "embed: TIMEOUT elapsed=${SystemClock.elapsedRealtime() - startedAt}ms " +
+                            "page=${diagnosticUrl(diagnostics.lastMainFrame.get())} " +
+                            "requests=${diagnostics.requestCount.get()} loaded=${diagnostics.loadedResourceCount.get()} " +
+                            "manifests=${diagnostics.manifestCount.get()} subtitles=${subtitles.size} " +
+                            "blocked=${diagnostics.blockedNavigation.get()} webErrors=${diagnostics.webErrorCount.get()} " +
+                            "sslErrors=${diagnostics.sslErrorCount.get()} lastError=${diagnostics.lastError.get()}",
+                    )
+                    throw Exception(
+                        "No video stream found after ${TIMEOUT_MS}ms. " +
+                            "Page=${diagnosticUrl(diagnostics.lastMainFrame.get())}; " +
+                            "requests=${diagnostics.requestCount.get()}; " +
+                            "blocked redirects=${diagnostics.blockedNavigation.get()}; " +
+                            "last error=${diagnostics.lastError.get()}",
+                    )
+                }
+        } finally {
+            validationScope.cancel()
+            handler.removeCallbacksAndMessages(token)
+            // Finish teardown on the UI thread before releasing the resolver slot, otherwise
+            // the next server can start while the previous hidden WebView is still alive.
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                webViewRef.getAndSet(null)?.apply {
+                    val cleanupUrl = url
+                    mappleLog("embed: webview-cleanup begin url=${diagnosticUrl(cleanupUrl)}")
+                    stopLoading()
+                    destroy()
+                    mappleLog("embed: webview-cleanup complete url=${diagnosticUrl(cleanupUrl)}")
+                } ?: mappleLog("embed: webview-cleanup skipped reason=webview-not-created")
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createWebView(
+        embedUrl: String,
+        result: CompletableDeferred<SniffedEmbed>,
+        streams: CopyOnWriteArrayList<String>,
+        subtitles: CopyOnWriteArrayList<String>,
+        validating: MutableSet<String>,
+        validationAttempts: ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>,
+        validationScope: CoroutineScope,
+        validateCandidate: suspend (String) -> Boolean,
+        token: Any,
+        diagnostics: EmbedDiagnostics,
+    ): WebView {
+        val webView = WebView(applicationContext)
+        val embedHost = embedUrl.toHttpUrl().host
+        val validatedMainFrameHosts = ConcurrentHashMap.newKeySet<String>().apply { add(embedHost) }
+        val validatingMainFrameHosts = ConcurrentHashMap.newKeySet<String>()
+        val tapsScheduled = AtomicBoolean(false)
+
+        with(webView.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+
+        val metrics = applicationContext.resources.displayMetrics
+        webView.measure(
+            View.MeasureSpec.makeMeasureSpec(metrics.widthPixels, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, View.MeasureSpec.EXACTLY),
+        )
+        webView.layout(0, 0, metrics.widthPixels, metrics.heightPixels)
+        mappleLog("embed: webview-created host=$embedHost js=true domStorage=true thirdPartyCookies=true viewport=${metricsSafeSize(webView)} density=${metrics.density}")
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val url = request.url.toString()
+                val lower = url.lowercase()
+                diagnostics.requestCount.incrementAndGet()
+                if (request.url.scheme in listOf("http", "https") && !isSafePublicHttpUrl(url)) {
+                    diagnostics.blockedNavigation.incrementAndGet()
+                    diagnostics.lastError.set("blocked non-public resource destination")
+                    mappleLog("embed: resource BLOCKED reason=non-public-destination url=${diagnosticUrl(url)}")
+                    return WebResourceResponse(
+                        "text/plain",
+                        "UTF-8",
+                        403,
+                        "Blocked",
+                        emptyMap(),
+                        java.io.ByteArrayInputStream(ByteArray(0)),
+                    )
+                }
+                when {
+                    SUBTITLE_EXTENSIONS.any { lower.contains(it) } && SUBTITLE_SKIP.none { lower.contains(it) } -> {
+                        if (subtitles.size < MAX_SUBTITLES && url !in subtitles) {
+                            subtitles.add(url)
+                            mappleLog("embed: subtitle-candidate count=${subtitles.size} url=${diagnosticUrl(url)}")
+                        } else {
+                            mappleLog("embed: subtitle-ignored reason=${if (url in subtitles) "duplicate" else "limit"} url=${diagnosticUrl(url)}")
+                        }
+                    }
+                    isStreamUrl(lower) && (addStreamCandidate(streams, url) || url in streams) -> {
+                        diagnostics.manifestCount.incrementAndGet()
+                        mappleLog("embed: manifest-candidate index=${streams.size} type=${if (lower.contains(".mpd")) "DASH" else "HLS-or-extensionless"} url=${diagnosticUrl(url)}")
+                        // Retry a candidate once after a transient probe failure. Keep it in the
+                        // stream list for ordering/deduplication, but don't permanently blacklist it.
+                        if (validating.add(url)) {
+                            val attempt = validationAttempts.computeIfAbsent(url) {
+                                java.util.concurrent.atomic.AtomicInteger(0)
+                            }.incrementAndGet()
+                            if (attempt <= MAX_VALIDATION_ATTEMPTS) {
+                                validationScope.launch {
+                                    try {
+                                        if (validateCandidate(url)) {
+                                            mappleLog("embed: candidate-validated attempt=$attempt url=${diagnosticUrl(url)}")
+                                            result.complete(SniffedEmbed(streams.toList(), subtitles.toList()))
+                                        } else {
+                                            mappleLog("embed: candidate-rejected attempt=$attempt url=${diagnosticUrl(url)}")
+                                        }
+                                    } catch (e: Exception) {
+                                        mappleLog("embed: candidate-validation-failed attempt=$attempt type=${e::class.simpleName} message=${diagnosticError(e.message)} url=${diagnosticUrl(url)}")
+                                    } finally {
+                                        validating.remove(url)
+                                    }
+                                }
+                            } else {
+                                validating.remove(url)
+                                mappleLog("embed: candidate-retry-limit url=${diagnosticUrl(url)}")
+                            }
+                        }
+                    }
+                }
+                return null
+            }
+
+            override fun onLoadResource(view: WebView?, url: String?) {
+                diagnostics.loadedResourceCount.incrementAndGet()
+            }
+
+            // Ad redirects away from the player are not wanted.
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (!request.isForMainFrame) return false
+                val targetHost = request.url.host.orEmpty().lowercase()
+                val targetUrl = request.url.toString()
+                val allowedHost = sameSite(targetHost, embedHost) || isTrustedHostAlias(embedHost, targetHost)
+                val validScheme = request.url.scheme in listOf("http", "https")
+                val allowed = validScheme && allowedHost && targetHost in validatedMainFrameHosts
+                if (allowed) {
+                    diagnostics.lastMainFrame.set(targetUrl)
+                    mappleLog("embed: main-frame navigation allowed source=$embedHost target=$targetHost url=${diagnosticUrl(targetUrl)}")
+                } else if (validScheme && allowedHost) {
+                    // DNS resolution must not run inside this UI-thread callback. Cancel this
+                    // navigation, resolve on IO, then retry it once the host has been validated.
+                    diagnostics.blockedNavigation.incrementAndGet()
+                    if (validatingMainFrameHosts.add(targetHost)) {
+                        validationScope.launch {
+                            val safe = isSafePublicHttpUrl(targetUrl)
+                            validatingMainFrameHosts.remove(targetHost)
+                            if (safe) {
+                                validatedMainFrameHosts.add(targetHost)
+                                withContext(Dispatchers.Main.immediate) {
+                                    webView.loadUrl(targetUrl)
+                                }
+                            } else {
+                                diagnostics.lastError.set("blocked non-public main-frame destination")
+                                mappleLog("embed: main-frame DNS validation BLOCKED target=$targetHost url=${diagnosticUrl(targetUrl)}")
+                            }
+                        }
+                    }
+                    mappleLog("embed: main-frame navigation deferred for DNS validation target=$targetHost url=${diagnosticUrl(targetUrl)}")
+                } else {
+                    diagnostics.blockedNavigation.incrementAndGet()
+                    diagnostics.lastError.set("blocked main-frame navigation to $targetHost")
+                    mappleLog("embed: main-frame navigation BLOCKED source=$embedHost target=$targetHost url=${diagnosticUrl(targetUrl)}")
+                }
+                return !allowed
+            }
+
+            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                val status = errorResponse?.statusCode
+                if (request?.isForMainFrame == true || (status != null && status in 400..599)) {
+                    val message = "HTTP $status at ${diagnosticUrl(request?.url?.toString())}"
+                    diagnostics.lastError.set(message)
+                    mappleLog("embed: HTTP-error status=$status reason=${errorResponse?.reasonPhrase} main=${request?.isForMainFrame} mime=${errorResponse?.mimeType} encoding=${errorResponse?.encoding} url=${diagnosticUrl(request?.url?.toString())}")
+                    // A failed main document (notably Vidsrc's observed HTTP 522) cannot produce
+                    // player requests. Fail immediately instead of occupying a preload slot for 35s.
+                    if (request?.isForMainFrame == true && status != null && status >= 400) {
+                        result.completeExceptionally(Exception(message))
+                    }
+                }
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                diagnostics.lastMainFrame.set(url)
+                mappleLog("embed: page-start url=${diagnosticUrl(url)} elapsed=${SystemClock.elapsedRealtime() - diagnostics.startedAt}ms")
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                diagnostics.lastMainFrame.set(url)
+                mappleLog("embed: page-finished url=${diagnosticUrl(url)} elapsed=${SystemClock.elapsedRealtime() - diagnostics.startedAt}ms requests=${diagnostics.requestCount.get()} loaded=${diagnostics.loadedResourceCount.get()} manifests=${diagnostics.manifestCount.get()} subtitles=${subtitles.size} blocked=${diagnostics.blockedNavigation.get()}")
+                if (tapsScheduled.compareAndSet(false, true)) {
+                    mappleLog("embed: schedule-play-nudges count=${NUDGE_DELAYS_MS.size} delays=${NUDGE_DELAYS_MS}")
+                    scheduleNudges(view, token)
+                }
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                diagnostics.webErrorCount.incrementAndGet()
+                diagnostics.lastError.set("WebView ${error?.errorCode}: ${error?.description}")
+                mappleLog(
+                    "embed: web-error main=${request?.isForMainFrame} code=${error?.errorCode} " +
+                        "description=${diagnosticError(error?.description?.toString())} " +
+                        "url=${diagnosticUrl(request?.url?.toString())}",
+                )
+                if (request?.isForMainFrame == true) {
+                    result.completeExceptionally(
+                        Exception(
+                            "Embed page failed to load (WebView ${error?.errorCode}): " +
+                                diagnosticError(error?.description?.toString()),
+                        ),
+                    )
+                }
+            }
+
+            override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                diagnostics.lastError.set("TLS error ${error?.primaryError} at ${diagnosticUrl(error?.url)}")
+                diagnostics.sslErrorCount.incrementAndGet()
+                mappleLog("embed: TLS-error count=${diagnostics.sslErrorCount.get()} primary=${error?.primaryError} url=${diagnosticUrl(error?.url)}")
+                handler?.cancel()
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                diagnostics.lastError.set("WebView renderer crashed")
+                mappleLog("embed: renderer-gone crashed=${detail?.didCrash()} priority=${detail?.rendererPriorityAtExit()}")
+                result.completeExceptionally(Exception("Embed WebView process crashed"))
+                return true
+            }
+        }
+
+        diagnostics.lastMainFrame.set(embedUrl)
+        webView.loadUrl(embedUrl, mapOf("Referer" to siteReferer))
+        return webView
+    }
+
+    private fun scheduleNudges(webView: WebView, token: Any) {
+        NUDGE_DELAYS_MS.forEach { delay ->
+            handler.postAtTime(
+                {
+                    webView.evaluateJavascript(PLAY_JS, null)
+                    tapCenter(webView)
+                },
+                token,
+                SystemClock.uptimeMillis() + delay,
+            )
+        }
+    }
+
+    private fun tapCenter(webView: WebView) {
+        val x = webView.width / 2f
+        val y = webView.height / 2f
+        val now = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, x, y, 0)
+        webView.dispatchTouchEvent(down)
+        webView.dispatchTouchEvent(up)
+        down.recycle()
+        up.recycle()
+    }
+
+    private fun addStreamCandidate(streams: CopyOnWriteArrayList<String>, url: String): Boolean =
+        synchronized(streams) {
+            if (streams.size >= MAX_STREAM_CANDIDATES || url in streams) {
+                false
+            } else {
+                streams.add(url)
+            }
+        }
+
+    private fun sameSite(host: String?, embedHost: String): Boolean {
+        val target = host?.lowercase()?.removePrefix("www.") ?: return false
+        val source = embedHost.lowercase().removePrefix("www.")
+        return target == source || target.endsWith(".$source")
+    }
+
+    private fun isTrustedHostAlias(sourceHost: String, targetHost: String): Boolean {
+        val source = sourceHost.lowercase().removePrefix("www.")
+        val target = targetHost.lowercase().removePrefix("www.")
+        return (source in VIDFAST_HOST_ALIASES && target in VIDFAST_HOST_ALIASES) ||
+            (source in VIDEASY_HOST_ALIASES && target in VIDEASY_HOST_ALIASES)
+    }
+
+    private class EmbedDiagnostics {
+        val startedAt = SystemClock.elapsedRealtime()
+        val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val loadedResourceCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val manifestCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val blockedNavigation = java.util.concurrent.atomic.AtomicInteger(0)
+        val webErrorCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val sslErrorCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val lastMainFrame = AtomicReference<String?>(null)
+        val lastError = AtomicReference("none")
+    }
+
+    private fun metricsSafeSize(webView: WebView): String = "${webView.width}x${webView.height}"
+
+    private companion object {
+        // vixsrc.to serves its HLS master playlist from /playlist/<id>?token=... (no .m3u8 in the
+        // URL); its variant playlists carry a type= parameter.
+        fun isStreamUrl(lower: String): Boolean =
+            listOf(".m3u8", ".mpd", ".mp4", ".m4v").any(lower::contains) ||
+                (lower.contains("/playlist/") && !lower.contains("type="))
+
+        const val TIMEOUT_MS = 35_000L
+        const val MAX_SUBTITLES = 20
+        const val MAX_STREAM_CANDIDATES = 8
+        const val MAX_VALIDATION_ATTEMPTS = 2
+        val NUDGE_DELAYS_MS = listOf(1_500L, 3_500L, 6_000L, 9_000L, 13_000L, 18_000L)
+        val SUBTITLE_EXTENSIONS = listOf(".vtt", ".srt")
+        val SUBTITLE_SKIP = listOf("thumb", "sprite", "storyboard", "preview")
+        val VIDFAST_HOST_ALIASES = setOf(
+            "www.vidfast.pro",
+            "vidfast.pro",
+            "vidfast.vc",
+            "player.vidfast.vc",
+            "player.vidfast.pro",
+        )
+        val VIDEASY_HOST_ALIASES = setOf(
+            "www.videasy.net",
+            "videasy.net",
+            "www.videasy.to",
+            "videasy.to",
+            "player.videasy.net",
+            "player.videasy.to",
+        )
+
+        const val PLAY_JS =
+            "(function(){try{var v=document.querySelector('video');if(v){v.muted=true;if(v.play)v.play();}" +
+                "['.jw-icon-display','.vjs-big-play-button','.plyr__control--overlaid','.play-button'," +
+                "'[aria-label*=\"lay\" i]','#play','.fp-play'].forEach(function(s){" +
+                "var e=document.querySelector(s);if(e)e.click();});}catch(e){}})();"
+    }
+}
