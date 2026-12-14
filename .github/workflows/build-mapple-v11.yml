@@ -1,0 +1,118 @@
+name: Build and sync Mapple v11
+
+on:
+  push:
+    branches:
+      - mapple-fixes
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mapple-v11-mapple-fixes
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Verify and build the exact PR branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout the exact pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Prepare the patch for the build branch
+        id: prepare
+        env:
+          BASE_SHA: 19fc125fbc867615e34ce09b7c82f4444d704c87
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git cat-file -e "$BASE_SHA^{commit}"
+          grep -q 'versionCode = 11' src/en/mapple/build.gradle.kts
+          grep -q 'implementation(project(":lib:vidsrcextractor"))' src/en/mapple/build.gradle.kts
+          test -d lib/vidsrcextractor
+          mkdir -p out
+          git diff --binary "$BASE_SHA" -- src/en/mapple > out/mapple-v11-pr1472.patch
+          test -s out/mapple-v11-pr1472.patch
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Load only the Mapple module
+        run: |
+          set -euo pipefail
+          grep -q '^loadAllIndividualExtensions()$' settings.gradle.kts
+          sed -i 's|^loadAllIndividualExtensions()|loadIndividualExtension("en", "mapple")|' settings.gradle.kts
+          grep -q '^loadIndividualExtension("en", "mapple")$' settings.gradle.kts
+
+      - name: Apply Mapple formatting
+        run: ./gradlew :src:en:mapple:spotlessApply --no-daemon --stacktrace
+
+      - name: Refresh the synchronized patch after formatting
+        env:
+          BASE_SHA: 19fc125fbc867615e34ce09b7c82f4444d704c87
+        run: |
+          set -euo pipefail
+          git diff --binary "$BASE_SHA" -- src/en/mapple > out/mapple-v11-pr1472.patch
+          test -s out/mapple-v11-pr1472.patch
+          git diff --check "$BASE_SHA"
+
+      - name: Verify formatting
+        run: ./gradlew :src:en:mapple:spotlessCheck --no-daemon --stacktrace
+
+      - name: Build Mapple debug APK
+        run: ./gradlew :src:en:mapple:assembleDebug --no-daemon --stacktrace
+
+      - name: Collect APK
+        if: success()
+        run: |
+          set -euo pipefail
+          APK_PATH="$(find src/en/mapple/build -type f -path '*/outputs/apk/debug/*.apk' -print -quit)"
+          test -n "$APK_PATH" || { echo '::error::No Mapple debug APK was produced.'; exit 1; }
+          cp "$APK_PATH" out/mapple-v11.apk
+          ls -lh out/
+
+      - name: Upload build outputs
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mapple-v11-build-${{ github.sha }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Sync the exact source patch and build status to the artifact branch
+        if: always() && steps.prepare.outputs.ready == 'true'
+        env:
+          BUILD_STATUS: ${{ job.status }}
+          SOURCE_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin mapple-v11-build-artifacts
+          SYNC_DIR="$RUNNER_TEMP/mapple-v11-build-artifacts"
+          git worktree add --detach "$SYNC_DIR" origin/mapple-v11-build-artifacts
+          cp out/mapple-v11-pr1472.patch "$SYNC_DIR/mapple-v11-pr1472.patch"
+          printf '{\n  "sourceBranch": "mapple-fixes",\n  "sourceCommit": "%s",\n  "buildStatus": "%s",\n  "workflowRun": "%s"\n}\n' \
+            "$SOURCE_SHA" "$BUILD_STATUS" "$RUN_URL" > "$SYNC_DIR/mapple-v11-build-status.json"
+          git -C "$SYNC_DIR" config user.name "github-actions[bot]"
+          git -C "$SYNC_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$SYNC_DIR" add mapple-v11-pr1472.patch mapple-v11-build-status.json
+          if git -C "$SYNC_DIR" diff --cached --quiet; then
+            echo "Artifact branch already matches source commit $SOURCE_SHA."
+          else
+            git -C "$SYNC_DIR" commit -m "Sync Mapple v11 from $SOURCE_SHA"
+            git -C "$SYNC_DIR" push origin HEAD:mapple-v11-build-artifacts
+          fi
