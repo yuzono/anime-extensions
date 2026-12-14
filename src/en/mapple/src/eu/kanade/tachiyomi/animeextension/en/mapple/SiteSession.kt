@@ -285,8 +285,8 @@ internal fun isSafePublicHttpUrl(rawUrl: String): Boolean = runCatching {
     ) {
         return@runCatching false
     }
-    InetAddress.getAllByName(uri.host).isNotEmpty() &&
-        InetAddress.getAllByName(uri.host).all(::isPublicNetworkAddress)
+    val addresses = InetAddress.getAllByName(uri.host)
+    addresses.isNotEmpty() && addresses.all(::isPublicNetworkAddress)
 }.getOrDefault(false)
 
 internal fun isPublicNetworkAddress(address: InetAddress): Boolean {
@@ -313,7 +313,7 @@ internal fun isPublicNetworkAddress(address: InetAddress): Boolean {
     } else {
         // IPv6 unique-local fc00::/7 and IPv4-mapped/compatible forms.
         val first = bytes.firstOrNull() ?: return false
-        if (first and 0xFE == 0xFC) return false
+        if ((first and 0xFE) == 0xFC) return false
         val mappedV4 = bytes.size == 16 && bytes.take(10).all { it == 0 } &&
             bytes[10] == 0xFF && bytes[11] == 0xFF
         if (mappedV4) {
