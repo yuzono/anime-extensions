@@ -1478,8 +1478,11 @@ abstract class Mapple :
 
         val playlistBase = originUrl.resolve(rawPlaylist)
             ?: throw IOException("VixSrc returned an invalid playlist URL")
-        if (!isSafePublicHttpUrl(playlistBase.toString())) {
-            throw IOException("VixSrc returned a non-public playlist URL")
+        if (playlistBase.scheme != "https" ||
+            playlistBase.host !in VIXSRC_PLAYLIST_HOSTS ||
+            !isSafePublicHttpUrl(playlistBase.toString())
+        ) {
+            throw IOException("VixSrc returned an untrusted or non-public playlist URL")
         }
         val playlistUrl = playlistBase.newBuilder()
             .setQueryParameter("token", token)
@@ -2561,6 +2564,7 @@ abstract class Mapple :
         )
 
         private const val EMBED_PREFIX = "embed|"
+        private val VIXSRC_PLAYLIST_HOSTS = setOf("vixsrc.to", "vixcloud.co")
         private const val VIDFAST_BASE_URL = "https://vidfast.vc"
         private const val VIDFAST_DECRYPTION_BASE = "https://enc-dec.app/api"
         private const val VIDEASY_API_BASE = "https://api.wecollege.net"
