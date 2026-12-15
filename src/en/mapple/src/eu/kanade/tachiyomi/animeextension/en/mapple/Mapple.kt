@@ -83,6 +83,7 @@ abstract class Mapple :
 
     // Keep episode-wide hoster resolution bounded while avoiding bursts against upstreams.
     private val hosterResolveSemaphore = Semaphore(3)
+
     // Keep native source resolution bounded while allowing a second Server 1 source to progress.
     private val serverOneResolveSemaphore = Semaphore(2)
 
