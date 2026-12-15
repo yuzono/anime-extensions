@@ -359,6 +359,8 @@ class EmbedSniffer(
         val cookieManager = CookieManager.getInstance()
         var currentUrl = request.url.toString()
         val originalUrl = request.url
+        val originalHttpUrl = originalUrl.toString().toHttpUrl()
+        val originalHost = originalHttpUrl.host
         val forwardedHeaders = request.requestHeaders.filterKeys { name ->
             name.lowercase() !in setOf("host", "connection", "content-length", "accept-encoding", "cookie", "proxy-authorization", "proxy-connection", "upgrade", "if-none-match", "if-modified-since")
         }
@@ -370,10 +372,10 @@ class EmbedSniffer(
             }
             if (request.isForMainFrame) {
                 val destinationHost = currentUrl.toHttpUrl().host
-                if (!sameSite(destinationHost, originalUrl.host) &&
-                    !isTrustedHostAlias(originalUrl.host, destinationHost)
+                if (!sameSite(destinationHost, originalHost) &&
+                    !isTrustedHostAlias(originalHost, destinationHost)
                 ) {
-                    mappleLog("embed: GET proxy BLOCKED main-frame redirect source=${originalUrl.host} target=$destinationHost")
+                    mappleLog("embed: GET proxy BLOCKED main-frame redirect source=${originalHost} target=$destinationHost")
                     return blockedResourceResponse()
                 }
             }
@@ -384,7 +386,7 @@ class EmbedSniffer(
                 val destination = currentUrl.toHttpUrl()
                 if (name.equals("Authorization", ignoreCase = true) &&
                     (destination.scheme != originalUrl.scheme ||
-                        !destination.host.equals(originalUrl.host, ignoreCase = true) ||
+                        !destination.host.equals(originalHost, ignoreCase = true) ||
                         destination.port != originalUrl.port)
                 ) return@forEach
                 runCatching { builder.header(name, value) }
