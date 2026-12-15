@@ -83,7 +83,8 @@ abstract class Mapple :
 
     // Keep episode-wide hoster resolution bounded while avoiding bursts against upstreams.
     private val hosterResolveSemaphore = Semaphore(3)
-    private val serverOneResolveSemaphore = Semaphore(1)
+    // Keep native source resolution bounded while allowing a second Server 1 source to progress.
+    private val serverOneResolveSemaphore = Semaphore(2)
 
     // Resolution runs independently of getHosterList(), so the hoster screen can render at once.
     private val preloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -631,40 +632,82 @@ abstract class Mapple :
 
     // ============================ Video Links =============================
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        hoster.videoList?.let {
+        hoster.videoList?.takeIf { it.isNotEmpty() }?.let {
             mappleLog("video-list: model-cache-hit server=${hoster.hosterName} videos=${it.size}")
             return it.sortVideos()
         }
         val preload = synchronized(preloadLock) { hosterPreloads[hoster.internalData] }
-        if (preload == null) {
-            mappleLog("video-list: preload-missing server=${hoster.hosterName}; resolving on demand")
-            return resolveHosterVideos(hoster)
-        }
-        mappleLog("video-list: awaiting-preload server=${hoster.hosterName} completed=${preload.isCompleted} cancelled=${preload.isCancelled}")
         val startedAt = System.nanoTime()
-        return try {
-            preload.await().also { videos ->
-                mappleLog("video-list: preload-return server=${hoster.hosterName} videos=${videos.size} waitMs=${(System.nanoTime() - startedAt) / 1_000_000}")
-                if (videos.isEmpty()) {
-                    synchronized(preloadLock) {
-                        if (hosterPreloads[hoster.internalData] === preload) {
-                            hosterPreloads.remove(hoster.internalData)
-                        }
-                    }
-                }
-            }.sortVideos()
+        val primaryVideos = try {
+            if (preload == null) {
+                mappleLog("video-list: preload-missing server=${hoster.hosterName}; resolving on demand")
+                resolveHosterVideos(hoster)
+            } else {
+                mappleLog("video-list: awaiting-preload server=${hoster.hosterName} completed=${preload.isCompleted} cancelled=${preload.isCancelled}")
+                preload.await()
+            }
         } catch (e: CancellationException) {
             mappleLog("video-list: await-cancelled server=${hoster.hosterName} waitMs=${(System.nanoTime() - startedAt) / 1_000_000}")
             throw e
         } catch (e: Exception) {
-            synchronized(preloadLock) {
-                if (hosterPreloads[hoster.internalData] === preload) {
-                    hosterPreloads.remove(hoster.internalData)
-                }
-            }
-            mappleLogError("video-list: preload-await-failed server=${hoster.hosterName}; removed failed preload for on-demand retry", e)
-            throw e
+            mappleLog("video-list: primary-failed server=${hoster.hosterName} type=${e::class.simpleName} message=${diagnosticError(e.message)}")
+            emptyList()
         }
+        if (primaryVideos.isNotEmpty()) return primaryVideos.sortVideos()
+
+        val episodeData = if (hoster.internalData.startsWith(EMBED_PREFIX)) {
+            customJson.decodeFromString<EmbedInternalData>(hoster.internalData.removePrefix(EMBED_PREFIX)).episodeData
+        } else {
+            jsonInstance.decodeFromString<HosterInternalData>(hoster.internalData).episodeData
+        }
+        val alternatives = buildFallbackHosters(episodeData)
+        if (alternatives.firstOrNull()?.internalData != hoster.internalData) {
+            mappleLog("video-list: failover-skipped server=${hoster.hosterName} reason=not-first-choice")
+            return emptyList()
+        }
+
+        val remaining = alternatives.drop(1)
+        val orderedFallbacks = if (serverNumber(hoster.hosterName) == 1) {
+            remaining.filter { serverNumber(it.hosterName) == 1 }.take(2) +
+                remaining.filter { serverNumber(it.hosterName) != 1 }
+        } else {
+            remaining.filter { serverNumber(it.hosterName) != 1 } +
+                remaining.filter { serverNumber(it.hosterName) == 1 }
+        }
+        for (fallback in orderedFallbacks.take(MAX_AUTO_FALLBACKS)) {
+            currentCoroutineContext().ensureActive()
+            mappleLog("video-list: failover-attempt from=${hoster.hosterName} to=${fallback.hosterName}")
+            val videos = try {
+                resolveHosterVideos(fallback)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mappleLog("video-list: failover-failed server=${fallback.hosterName} type=${e::class.simpleName} message=${diagnosticError(e.message)}")
+                emptyList()
+            }
+            if (videos.isNotEmpty()) {
+                mappleLog("video-list: failover-success selected=${fallback.hosterName} videos=${videos.size}")
+                return videos.sortVideos()
+            }
+        }
+        mappleLog("video-list: failover-exhausted firstChoice=${hoster.hosterName} attempted=${orderedFallbacks.take(MAX_AUTO_FALLBACKS).map { it.hosterName }}")
+        return emptyList()
+    }
+
+    private fun buildFallbackHosters(episodeData: EpisodeData): List<Hoster> {
+        val enabled = preferences.hostersPref
+        val playbackPreferenceKey = listOf(preferences.qualityPref, preferences.subLangPref, preferences.subLimitPref).joinToString("|")
+        return buildList {
+            HOSTERS.filter { it.name in enabled }.forEach { entry ->
+                add(Hoster(entry.name, jsonInstance.encodeToString(HosterInternalData(entry.key, "", "", episodeData, playbackPreferenceKey))))
+            }
+            EMBED_SERVERS.filter { it.name in enabled }.forEach { server ->
+                add(Hoster(server.name, EMBED_PREFIX + customJson.encodeToString(EmbedInternalData(embedUrl(server.baseUrl, episodeData), episodeData, playbackPreferenceKey))))
+            }
+        }.sortedWith(
+            compareBy<Hoster> { it.hosterName != preferences.serverPref }
+                .thenBy { serverNumber(it.hosterName) },
+        )
     }
 
     private suspend fun resolveHosterVideos(
@@ -2127,21 +2170,8 @@ abstract class Mapple :
         val embedData = customJson.decodeFromString<EmbedInternalData>(hoster.internalData.removePrefix(EMBED_PREFIX))
         val embedUrl = embedData.url
 
-        // VidFast's player now exposes a server-side encrypted handshake. Resolve its
-        // stream endpoints natively to avoid ad redirects and WebView POST interception gaps.
-        if (hoster.hosterName.startsWith("Server 2")) {
-            try {
-                mappleLog("vidfast: direct-api-start type=${embedData.episodeData.type} mediaId=${embedData.episodeData.tmdbId}")
-                val directVideos = getVidFastVideos(hoster, embedData.episodeData)
-                if (directVideos.isNotEmpty()) return directVideos
-                mappleLog("vidfast: direct-api-empty; falling back to WebView")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                mappleLog("vidfast: direct-api-failed type=${e::class.simpleName} message=${diagnosticError(e.message)}; falling back to WebView")
-                mappleLogError("vidfast: direct-api-stack", e)
-            }
-        }
+        // Mapple's current Server 2 is www.vidfast.pro. The older vidfast.vc
+        // EncDec resolver targets a different player contract; sniff the current embed directly.
 
         // VidLink's current API returns either a playlist or per-quality direct URLs.
         // Resolve it natively to avoid relying on WebView interception for media requests.
@@ -2159,6 +2189,24 @@ abstract class Mapple :
             } catch (e: Exception) {
                 mappleLog("vidlink: direct-api-failed type=${e::class.simpleName} message=${diagnosticError(e.message)}; falling back to WebView")
                 mappleLogError("vidlink: direct-api-stack", e)
+            }
+        }
+
+        // Server 4 is Mapple's Videasy player. Prefer the native source API, with WebView fallback.
+        if (hoster.hosterName.startsWith("Server 4")) {
+            try {
+                mappleLog("videasy: direct-api-start type=${embedData.episodeData.type} mediaId=${embedData.episodeData.tmdbId}")
+                val directVideos = getVideasyVideos(hoster, embedUrl, embedData.episodeData)
+                if (directVideos.isNotEmpty()) {
+                    mappleLog("videasy: direct-api-success videos=${directVideos.size}")
+                    return directVideos
+                }
+                mappleLog("videasy: direct-api-empty; falling back to WebView")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mappleLog("videasy: direct-api-failed type=${e::class.simpleName} message=${diagnosticError(e.message)}; falling back to WebView")
+                mappleLogError("videasy: direct-api-stack", e)
             }
         }
 
@@ -2399,16 +2447,32 @@ abstract class Mapple :
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.qualityPref
         mappleLog("videos: sort-start count=$size qualityPreference=$quality")
-        // Keep the adaptive stream first in Auto mode; quality-specific variants remain selectable.
-        val sorted = if (quality == "auto") {
+        // Auto prefers an adaptive master. Fixed preferences choose an exact match,
+        // then the closest lower rendition, and only then a higher-than-requested rendition.
+        val target = quality.toIntOrNull()
+        val sorted = if (quality == "auto" || target == null) {
             sortedWith(
                 compareByDescending<Video> { it.videoTitle.contains("Auto (adaptive)", ignoreCase = true) }
                     .thenByDescending { videoResolution(it) ?: 0 },
             )
         } else {
             sortedWith(
-                compareByDescending<Video> { videoResolution(it) == quality.toIntOrNull() }
-                    .thenByDescending { videoResolution(it) ?: 0 },
+                compareBy<Video> { video ->
+                    val resolution = videoResolution(video)
+                    when {
+                        resolution == target -> 0
+                        resolution != null && resolution < target -> 1
+                        resolution != null -> 2
+                        else -> 3
+                    }
+                }.thenBy { video ->
+                    val resolution = videoResolution(video)
+                    when {
+                        resolution == null -> Int.MAX_VALUE
+                        resolution < target -> -resolution
+                        else -> resolution
+                    }
+                },
             )
         }
         mappleLog("videos: sort-result count=${sorted.size} order=${sorted.map { it.videoTitle }.take(20)}")
@@ -2938,6 +3002,7 @@ abstract class Mapple :
         private val QUALITY_VALUES = listOf("auto", "2160", "1080", "720", "480", "360")
         private val RESOLUTION_REGEX = Regex("(2160|1440|1080|720|576|480|360|240)\\s*p?", RegexOption.IGNORE_CASE)
         private val SERVER_NUMBER_REGEX = Regex("Server\\s*(\\d+)", RegexOption.IGNORE_CASE)
+        private const val MAX_AUTO_FALLBACKS = 6
 
         private const val PREF_SUB_KEY = "pref_sub"
         private const val PREF_SUB_DEFAULT = "en"
@@ -2984,10 +3049,10 @@ abstract class Mapple :
         }
 
         private val EMBED_SERVERS = listOf(
-            EmbedServer(2, "Most reliable", "https://vidfast.vc/"),
+            EmbedServer(2, "Most reliable", "https://www.vidfast.pro/"),
             EmbedServer(3, "Fast", "https://vidlink.pro/"),
-
-            EmbedServer(5, "Backup", "https://vidsrc.sh/embed/"),
+            EmbedServer(4, "May have 4k", "https://player.videasy.net/"),
+            EmbedServer(5, "Backup", "https://vidsrc.cc/v3/embed/"),
             EmbedServer(6, "Multi-audio", "https://vixsrc.to/"),
         )
 
@@ -3007,9 +3072,9 @@ abstract class Mapple :
         private val VIDEASY_BACKEND_PROFILES = listOf(
             // Current Videasy routes. CDN is the Yoru/4K-capable lane; the other
             // providers are independent fallbacks on the same seed/API host.
-            VideasyBackendProfile(VIDEASY_API_BASE, "cdn", "sources-with-title", "https://player.videasy.to"),
-            VideasyBackendProfile(VIDEASY_API_BASE, "m4uhd", "sources-with-title", "https://player.videasy.to"),
-            VideasyBackendProfile(VIDEASY_API_BASE, "vsrc", "sources-with-title", "https://player.videasy.to"),
+            VideasyBackendProfile(VIDEASY_API_BASE, "cdn", "sources-with-title", "https://player.videasy.net"),
+            VideasyBackendProfile(VIDEASY_API_BASE, "m4uhd", "sources-with-title", "https://player.videasy.net"),
+            VideasyBackendProfile(VIDEASY_API_BASE, "vsrc", "sources-with-title", "https://player.videasy.net"),
         )
 
         private val ALL_HOSTER_NAMES = HOSTERS.map { it.name } + EMBED_SERVERS.map { it.name }
