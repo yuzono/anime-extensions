@@ -1083,10 +1083,22 @@ abstract class Mapple :
         return orderedHosters
     }
 
-    private fun embedUrl(playerBase: String, data: EpisodeData): String = if (data.type == "movie") {
-        "${playerBase}movie/${data.tmdbId}"
-    } else {
-        "${playerBase}tv/${data.tmdbId}/${data.season ?: "1"}/${data.episode ?: "1"}"
+    private fun embedUrl(playerBase: String, data: EpisodeData): String {
+        val url = if (data.type == "movie") {
+            "${playerBase}movie/${data.tmdbId}"
+        } else {
+            "${playerBase}tv/${data.tmdbId}/${data.season ?: "1"}/${data.episode ?: "1"}"
+        }
+        // Match Mapple's current Server 2 iframe configuration, including its selected Alfa lane.
+        if (playerBase.toHttpUrl().host != "www.vidfast.pro") return url
+        return url.toHttpUrl().newBuilder()
+            .addQueryParameter("autoplay", "true")
+            .addQueryParameter("autoNext", "true")
+            .addQueryParameter("theme", "4f46e5")
+            .addQueryParameter("server", "alfa")
+            .addQueryParameter("progress", "0")
+            .build()
+            .toString()
     }
 
     private suspend fun getVideasyVideos(
@@ -3002,7 +3014,7 @@ abstract class Mapple :
         private val QUALITY_VALUES = listOf("auto", "2160", "1080", "720", "480", "360")
         private val RESOLUTION_REGEX = Regex("(2160|1440|1080|720|576|480|360|240)\\s*p?", RegexOption.IGNORE_CASE)
         private val SERVER_NUMBER_REGEX = Regex("Server\\s*(\\d+)", RegexOption.IGNORE_CASE)
-        private const val MAX_AUTO_FALLBACKS = 6
+        private const val MAX_AUTO_FALLBACKS = 7
 
         private const val PREF_SUB_KEY = "pref_sub"
         private const val PREF_SUB_DEFAULT = "en"
