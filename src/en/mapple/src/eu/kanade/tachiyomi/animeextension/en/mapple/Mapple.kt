@@ -1722,7 +1722,7 @@ abstract class Mapple :
                 (video.headers?.get("Cookie") == null || videoUrl?.let(::isVidLinkCookieOrigin) == true)
         }.map { video ->
             // This marker is consumed by mediaClient and must never reach the external player.
-            video.copy(headers = video.headers?.newBuilder()?.removeHeader(VIDLINK_COOKIE_SCOPE_HEADER)?.build())
+            video.copy(headers = video.headers?.newBuilder()?.removeAll(VIDLINK_COOKIE_SCOPE_HEADER)?.build())
         }.distinctBy { it.videoUrl }
     }
 
