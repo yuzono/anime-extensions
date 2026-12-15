@@ -384,10 +384,22 @@ class EmbedSniffer(
                 // Authorization is scoped to the original origin, not merely its hostname.
                 // A scheme or port change is a different origin even when the host is unchanged.
                 val destination = currentUrl.toHttpUrl()
-                if (name.equals("Authorization", ignoreCase = true) &&
-                    (destination.scheme != originalUrl.scheme ||
+                val lowerName = name.lowercase()
+                val credentialHeader = lowerName in setOf(
+                    "authorization",
+                    "proxy-authorization",
+                    "x-api-key",
+                    "api-key",
+                    "x-auth-token",
+                    "x-access-token",
+                    "x-request-token",
+                    "x-csrf-token",
+                    "x-xsrf-token",
+                )
+                if (credentialHeader &&
+                    (destination.scheme != originalHttpUrl.scheme ||
                         !destination.host.equals(originalHost, ignoreCase = true) ||
-                        destination.port != originalUrl.port)
+                        destination.port != originalHttpUrl.port)
                 ) return@forEach
                 runCatching { builder.header(name, value) }
             }
