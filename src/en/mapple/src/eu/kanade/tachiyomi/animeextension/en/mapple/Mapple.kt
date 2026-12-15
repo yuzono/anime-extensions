@@ -2614,13 +2614,17 @@ abstract class Mapple :
             // thousands of hours. Keep a hard upper bound so malformed values cannot pin a
             // rejected token in the cache for an unreasonable period.
             val rawExpiresIn = it.expiresIn ?: 21_600_000L
-            val expiresInMs = when {
-                it.expiresInIsMilliseconds -> rawExpiresIn
-                rawExpiresIn > 86_400L -> rawExpiresIn
+            val interpretedUnit = when {
+                it.expiresInIsMilliseconds -> "milliseconds-webview"
+                rawExpiresIn > 86_400L -> "milliseconds-api"
+                else -> "seconds-api"
+            }
+            val expiresInMs = when (interpretedUnit) {
+                "milliseconds-webview", "milliseconds-api" -> rawExpiresIn
                 else -> rawExpiresIn * 1_000L
             }.coerceIn(0L, MAX_SESSION_LIFETIME_MS)
             cachedSessionExpiry = System.currentTimeMillis() + (expiresInMs - SESSION_MARGIN_MS).coerceAtLeast(0L)
-            mappleLog("session: cache-store rawExpiresIn=$rawExpiresIn normalizedExpiresInMs=$expiresInMs effectiveLifetimeMs=${(cachedSessionExpiry - System.currentTimeMillis()).coerceAtLeast(0L)}")
+            mappleLog("session: cache-store unit=$interpretedUnit rawExpiresIn=$rawExpiresIn normalizedExpiresInMs=$expiresInMs effectiveLifetimeMs=${(cachedSessionExpiry - System.currentTimeMillis()).coerceAtLeast(0L)}")
         }.token!!
     }
 
