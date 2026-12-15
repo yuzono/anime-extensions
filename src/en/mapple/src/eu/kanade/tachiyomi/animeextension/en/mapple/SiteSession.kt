@@ -74,11 +74,11 @@ internal fun diagnosticError(message: String?): String = message.orEmpty()
         "$1<redacted>",
     )
     .replace(
-        Regex("(?im)((?:authorization|proxy-authorization|cookie|set-cookie|x-[a-z0-9-]*(?:token|key)|api[_-]?key)(?:\\s+value)?\\s*[:=]\\s*)(?:basic|bearer)\\s+[^\\r\\n,;]+"),
+        Regex("(?im)((?:authorization|proxy-authorization|cookie|set-cookie|x-[a-z0-9-]*(?:token|key)|api[_-]?key)(?:\\s+value)?\\s*[:=]\\s*)(?:basic|bearer)\\s+[^\\r\\n]+"),
         "$1<redacted>",
     )
     .replace(
-        Regex("(?im)((?:authorization|proxy-authorization|cookie|set-cookie|x-[a-z0-9-]*(?:token|key)|api[_-]?key)(?:\\s+value)?\\s*[:=]\\s*)[^\\r\\n,;]+"),
+        Regex("(?im)((?:authorization|proxy-authorization|cookie|set-cookie|x-[a-z0-9-]*(?:token|key)|api[_-]?key)(?:\\s+value)?\\s*[:=]\\s*)[^\\r\\n]+"),
         "$1<redacted>",
     )
     .replace(Regex("(?i)(authorization|cookie|set-cookie|token|api[_-]?key|secret|signature|seed)=([^\\s,;&]+)"), "$1=<redacted>")
