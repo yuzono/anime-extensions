@@ -179,8 +179,9 @@ abstract class AnimeQ : DooPlay() {
 
         if (!iframeUrl.isNullOrBlank()) return iframeUrl
 
-        val source = player.selectFirst("video source[src], source[src], video[src]") ?: return ""
+        val source = player.selectFirst("video source[src], source[src], video[src], div.animeq-player__videojs-host") ?: return ""
         return source.attr("abs:src")
+            .ifBlank { source.attr("data-video-src") }
             .ifBlank { source.attr("src") }
             .replace("&amp;", "&")
     }
