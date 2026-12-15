@@ -360,13 +360,22 @@ class EmbedSniffer(
         var currentUrl = request.url.toString()
         val originalUrl = request.url
         val forwardedHeaders = request.requestHeaders.filterKeys { name ->
-            name.lowercase() !in setOf("host", "connection", "content-length", "accept-encoding", "cookie", "proxy-authorization", "proxy-connection", "upgrade")
+            name.lowercase() !in setOf("host", "connection", "content-length", "accept-encoding", "cookie", "proxy-authorization", "proxy-connection", "upgrade", "if-none-match", "if-modified-since")
         }
         var redirectCount = 0
         while (true) {
             if (!isSafePublicHttpUrl(currentUrl)) {
                 mappleLog("embed: GET proxy BLOCKED unsafe destination url=${diagnosticUrl(currentUrl)}")
                 return blockedResourceResponse()
+            }
+            if (request.isForMainFrame) {
+                val destinationHost = currentUrl.toHttpUrl().host
+                if (!sameSite(destinationHost, originalUrl.host) &&
+                    !isTrustedHostAlias(originalUrl.host, destinationHost)
+                ) {
+                    mappleLog("embed: GET proxy BLOCKED main-frame redirect source=${originalUrl.host} target=$destinationHost")
+                    return blockedResourceResponse()
+                }
             }
             val builder = Request.Builder().url(currentUrl).get()
             forwardedHeaders.forEach { (name, value) ->
@@ -407,6 +416,14 @@ class EmbedSniffer(
                 currentUrl = nextUrl
                 redirectCount++
                 continue
+            }
+            if (response.code in 300..399) {
+                response.close()
+                mappleLog("embed: GET proxy rejected unsupported 3xx status=${response.code} url=${diagnosticUrl(currentUrl)}")
+                return WebResourceResponse(
+                    "text/plain", "UTF-8", 502, "Unsupported upstream redirect",
+                    emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)),
+                )
             }
             val responseHeaders = linkedMapOf<String, String>()
             response.headers.names().forEach { name ->
