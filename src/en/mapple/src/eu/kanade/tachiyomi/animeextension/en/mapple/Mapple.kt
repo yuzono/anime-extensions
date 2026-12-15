@@ -641,7 +641,12 @@ abstract class Mapple :
         val primaryVideos = try {
             if (preload == null) {
                 mappleLog("video-list: preload-missing server=${hoster.hosterName}; resolving on demand")
-                resolveHosterVideos(hoster)
+                if (hoster.internalData.startsWith(EMBED_PREFIX)) {
+                    resolveHosterVideos(hoster)
+                } else {
+                    val preparation = getOrCreateServerOnePreparation(episodeData)
+                    resolveHosterVideos(hoster, preparation.subtitles, preparation.tokens)
+                }
             } else {
                 mappleLog("video-list: awaiting-preload server=${hoster.hosterName} completed=${preload.isCompleted} cancelled=${preload.isCancelled}")
                 preload.await()
@@ -678,7 +683,12 @@ abstract class Mapple :
             currentCoroutineContext().ensureActive()
             mappleLog("video-list: failover-attempt from=${hoster.hosterName} to=${fallback.hosterName}")
             val videos = try {
-                resolveHosterVideos(fallback)
+                if (fallback.internalData.startsWith(EMBED_PREFIX)) {
+                    resolveHosterVideos(fallback)
+                } else {
+                    val preparation = getOrCreateServerOnePreparation(episodeData)
+                    resolveHosterVideos(fallback, preparation.subtitles, preparation.tokens)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -692,6 +702,27 @@ abstract class Mapple :
         }
         mappleLog("video-list: failover-exhausted firstChoice=${hoster.hosterName} attempted=${orderedFallbacks.take(MAX_AUTO_FALLBACKS).map { it.hosterName }}")
         return emptyList()
+    }
+
+    private suspend fun getOrCreateServerOnePreparation(episodeData: EpisodeData): ServerOnePreparation {
+        val deferred = synchronized(preloadLock) {
+            serverOnePreparation ?: preloadScope.async {
+                val startedAt = System.nanoTime()
+                mappleLog("preload: shared-server1-preparation-start episode=${episodeData.tmdbId}")
+                val tokens = try {
+                    getPlaybackToken(episodeData, getRequestToken())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    mappleLog("preload: shared-server1-token-failed type=${e::class.simpleName} message=${diagnosticError(e.message)}")
+                    null
+                }
+                val subtitles = getSubtitles(episodeData)
+                mappleLog("preload: shared-server1-preparation-finish episode=${episodeData.tmdbId} tokensReady=${tokens != null} subtitles=${subtitles.size} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
+                ServerOnePreparation(tokens, subtitles)
+            }.also { serverOnePreparation = it }
+        }
+        return deferred.await()
     }
 
     private fun buildFallbackHosters(episodeData: EpisodeData): List<Hoster> {
