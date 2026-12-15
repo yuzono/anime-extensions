@@ -637,6 +637,11 @@ abstract class Mapple :
             mappleLog("video-list: model-cache-hit server=${hoster.hosterName} videos=${it.size}")
             return it.sortVideos()
         }
+        val episodeData = if (hoster.internalData.startsWith(EMBED_PREFIX)) {
+            customJson.decodeFromString<EmbedInternalData>(hoster.internalData.removePrefix(EMBED_PREFIX)).episodeData
+        } else {
+            jsonInstance.decodeFromString<HosterInternalData>(hoster.internalData).episodeData
+        }
         val preload = synchronized(preloadLock) { hosterPreloads[hoster.internalData] }
         val startedAt = System.nanoTime()
         val primaryVideos = try {
@@ -661,11 +666,6 @@ abstract class Mapple :
         }
         if (primaryVideos.isNotEmpty()) return primaryVideos.sortVideos()
 
-        val episodeData = if (hoster.internalData.startsWith(EMBED_PREFIX)) {
-            customJson.decodeFromString<EmbedInternalData>(hoster.internalData.removePrefix(EMBED_PREFIX)).episodeData
-        } else {
-            jsonInstance.decodeFromString<HosterInternalData>(hoster.internalData).episodeData
-        }
         val alternatives = buildFallbackHosters(episodeData)
         if (alternatives.firstOrNull()?.internalData != hoster.internalData) {
             mappleLog("video-list: failover-skipped server=${hoster.hosterName} reason=not-first-choice")
@@ -2908,14 +2908,19 @@ abstract class Mapple :
             getStringSet(PREF_HOSTERS_KEY, DEFAULT_ENABLED_HOSTERS).orEmpty()
         }
         val invalidHosters = sourceHosters.any { it !in ALL_HOSTER_NAMES }
-        val migratedHosters = if (invalidHosters) DEFAULT_ENABLED_HOSTERS else sourceHosters
+        val serverFourName = EMBED_SERVERS.firstOrNull { it.number == 4 }?.name
+        val serverFourMigrationApplied = getBoolean(PREF_SERVER_FOUR_MIGRATED_KEY, false)
+        val migratedHosters = when {
+            invalidHosters -> DEFAULT_ENABLED_HOSTERS
+            !serverFourMigrationApplied && serverFourName != null -> sourceHosters + serverFourName
+            else -> sourceHosters
+        }
 
         edit().apply {
-            if (!hasCurrentHosterSet && oldHosterSet != null) {
+            if ((!hasCurrentHosterSet && oldHosterSet != null) || invalidHosters || migratedHosters != sourceHosters) {
                 putStringSet(PREF_HOSTERS_KEY, migratedHosters)
-            } else if (invalidHosters) {
-                putStringSet(PREF_HOSTERS_KEY, DEFAULT_ENABLED_HOSTERS)
             }
+            putBoolean(PREF_SERVER_FOUR_MIGRATED_KEY, true)
             if (savedServer != migratedServer) putString(PREF_SERVER_KEY, migratedServer)
         }.apply()
         return this
@@ -3133,6 +3138,7 @@ abstract class Mapple :
 
         private const val PREF_HOSTERS_KEY = "hoster_selection_v3"
         private const val LEGACY_PREF_HOSTERS_KEY = "hoster_selection"
+        private const val PREF_SERVER_FOUR_MIGRATED_KEY = "pref_server_four_migrated_v1"
 
         private val SUB_LANGS = listOf(
             Pair("ar", "Arabic"),
