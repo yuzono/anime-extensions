@@ -418,7 +418,7 @@ class EmbedSniffer(
             cookieManager.flush()
 
             val location = response.header("Location")
-            if (response.code in 300..399 && !location.isNullOrBlank()) {
+            if (response.code in setOf(301, 302, 303, 307, 308) && !location.isNullOrBlank()) {
                 val nextUrl = response.request.url.resolve(location)?.toString()
                 response.close()
                 if (nextUrl == null || redirectCount >= MAX_SAFE_REDIRECTS ||
