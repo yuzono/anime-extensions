@@ -70,7 +70,8 @@ internal fun diagnosticUrl(rawUrl: String?): String {
 internal fun diagnosticError(message: String?): String = message.orEmpty()
     .replace(Regex("https?://[^\\s]+")) { diagnosticUrl(it.value) }
     .replace(Regex("(?im)(authorization\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*')"), "$1<redacted>")
-    .replace(Regex("(?im)(authorization\\s*[:=]\\s*)(?:basic|bearer)?\\s*[^\\r\\n,;]+"), "$1<redacted>")
+    .replace(Regex("(?im)(authorization\\s*[:=]\\s*)(?:basic|bearer)\\s+[^\\r\\n,;]+"), "$1<redacted>")
+    .replace(Regex("(?im)(authorization\\s*[:=]\\s*)[^\\r\\n,;]+"), "$1<redacted>")
     .replace(Regex("(?i)(authorization|cookie|set-cookie|token|api[_-]?key|secret|signature|seed)=([^\\s,;&]+)"), "$1=<redacted>")
     .replace(Regex("(?i)([\"']?(?:authorization|cookie|set-cookie|token|api[_-]?key|secret|signature|seed)[\"']?\\s*[:=]\\s*[\"']?)[^\"',}\\s]+"), "$1<redacted>")
     .replace(Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+=*"), "$1<redacted>")
