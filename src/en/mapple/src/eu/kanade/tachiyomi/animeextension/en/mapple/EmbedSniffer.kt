@@ -490,9 +490,12 @@ class EmbedSniffer(
         val prefix = prefixBuffer.toByteArray()
         val prefixText = String(prefix, Charsets.ISO_8859_1)
         val headMatch = Regex("(?i)<head(?:\\s[^>]*)?>").find(prefixText)
+        val doctypeMatch = Regex("(?i)<!doctype[^>]*>").find(prefixText)
         val escapedUrl = finalUrl.replace("&", "&amp;").replace("'", "&#39;").replace("<", "&lt;")
         val baseTag = "<base href='$escapedUrl'>".toByteArray(Charsets.UTF_8)
-        val insertion = headMatch?.range?.last?.plus(1) ?: 0
+        // If the document omits an explicit <head>, keep an existing doctype first so
+        // injecting the base element does not accidentally switch the page into quirks mode.
+        val insertion = headMatch?.range?.last?.plus(1) ?: doctypeMatch?.range?.last?.plus(1) ?: 0
         val parts = listOf(
             java.io.ByteArrayInputStream(prefix.copyOfRange(0, insertion)),
             java.io.ByteArrayInputStream(baseTag),
