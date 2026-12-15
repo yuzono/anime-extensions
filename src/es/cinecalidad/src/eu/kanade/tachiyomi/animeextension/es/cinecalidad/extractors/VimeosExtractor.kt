@@ -31,9 +31,9 @@ class VimeosExtractor(
 ) {
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    suspend fun videosFromUrl(url: String, prefix: String): List<Video> = withContext(Dispatchers.IO) { videosFromUrlIo(url, prefix) }
+    suspend fun videosFromUrl(url: String, prefix: String, pageReferer: String? = null): List<Video> = withContext(Dispatchers.IO) { videosFromUrlIo(url, prefix, pageReferer) }
 
-    private suspend fun videosFromUrlIo(url: String, prefix: String): List<Video> {
+    private suspend fun videosFromUrlIo(url: String, prefix: String, pageReferer: String?): List<Video> {
         val parsedUrl = url.toHttpUrlOrNull()
         val origin = parsedUrl?.let { "${it.scheme}://${it.host}" } ?: DEFAULT_ORIGIN
         val referer = "$origin/"
@@ -43,7 +43,8 @@ class VimeosExtractor(
             set("Referer", referer)
         }.build()
 
-        var body = client.newCall(GET(url, embedHeaders)).awaitSuccess().bodyString()
+        val firstHeaders = if (pageReferer == null) embedHeaders else embedHeaders.newBuilder().removeAll("Origin").set("Referer", pageReferer).build()
+        var body = client.newCall(GET(url, firstHeaders)).awaitSuccess().bodyString()
 
         // vimeos makes the browser post a form before it serves the player
         Jsoup.parse(body, url).selectFirst("form#playback")?.let { form ->
@@ -108,6 +109,8 @@ class VimeosExtractor(
         val subtitleList = playlistUtils.fixSubtitles(
             subtitleAccumulator.map { (label, subUrl) -> Track(subUrl, label) },
         )
+
+        if (playlistUrl.isNullOrBlank()) android.util.Log.d("VimeosExtractor", "no playlist for $url body=${body.take(400)}")
 
         val resolvedPlaylistUrl = playlistUrl ?: return emptyList()
 

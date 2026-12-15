@@ -140,7 +140,7 @@ abstract class CineCalidad :
             embedUrl.contains("videoapp") -> {
                 val frameUrl = client.newCall(GET(url, headers)).awaitSuccess().useAsJsoup()
                     .selectFirst("iframe#frame")?.attr("src")
-                if (frameUrl.isNullOrBlank()) emptyList() else vimeosExtractor.videosFromUrl(frameUrl, "Videoapp")
+                if (frameUrl.isNullOrBlank()) emptyList() else vimeosExtractor.videosFromUrl(frameUrl, "Videoapp", "https://videoapp.zip/")
             }
 
             embedUrl.contains("vimeos") ->
