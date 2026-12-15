@@ -125,8 +125,6 @@ abstract class CineCalidad :
 
     private val vimeosExtractor by lazy { VimeosExtractor(client, headers) }
 
-    override val streamInterceptors = listOf(VimeosExtractor.VimeosStream)
-
     private fun decodeZopass(link: String): String {
         val encoded = Regex("zopass=([^&]+)").find(link)?.groupValues?.get(1) ?: return link
         val clean = java.net.URLDecoder.decode(encoded, "UTF-8")
