@@ -1871,16 +1871,20 @@ abstract class Mapple :
                     null -> emptyList()
                 }.filter { isSafePublicHttpUrl(it.videoUrl) }
 
+                // readManifestType already validated this MPD/HLS response. Keep the
+                // master URL even when the helper cannot expand SegmentTemplate-based DASH
+                // representations into standalone rendition URLs.
                 if (variants.isNotEmpty()) {
                     mappleLog("vixsrc: playlist-selected candidate=${index + 1} mirrors=${playlistUrls.size} canPlayFhd=$canPlayFhd variants=${variants.size}")
-                    val adaptive = Video(
-                        videoUrl = playlistUrl,
-                        videoTitle = "${hoster.hosterName} - Auto (adaptive)",
-                        headers = streamHeaders,
-                    )
-                    return if (variants.any { it.videoUrl == playlistUrl }) variants else listOf(adaptive) + variants
+                } else {
+                    mappleLog("vixsrc: playlist-master-retained candidate=${index + 1} reason=no-standalone-variants canPlayFhd=$canPlayFhd")
                 }
-                mappleLog("vixsrc: playlist-empty candidate=${index + 1} canPlayFhd=$canPlayFhd")
+                val adaptive = Video(
+                    videoUrl = playlistUrl,
+                    videoTitle = "${hoster.hosterName} - Auto (adaptive)",
+                    headers = streamHeaders,
+                )
+                return if (variants.any { it.videoUrl == playlistUrl }) variants else listOf(adaptive) + variants
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2599,6 +2603,15 @@ abstract class Mapple :
     @Volatile
     private var diagStep = ""
 
+    private suspend fun postSessionOrNull(): Response? = try {
+        postSession()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: IOException) {
+        mappleLog("session: native POST transport-failed; falling back after retry type=${e::class.simpleName} message=${diagnosticError(e.message)}")
+        null
+    }
+
     private suspend fun postSession(): Response {
         diagStep = "POST /api/ui/session"
         val startedAt = System.nanoTime()
@@ -2622,12 +2635,14 @@ abstract class Mapple :
     private suspend fun createSession(): RequestTokenResponse {
         val startedAt = System.nanoTime()
         mappleLog("session: create-start step=$diagStep")
-        var response = postSession()
-        mappleLog("session: first call -> HTTP ${response.code}")
+        var response = postSessionOrNull()
+        mappleLog("session: first call -> HTTP ${response?.code ?: "transport-failure"}")
 
-        // 401 "Site session required": no site cookie yet.
-        if (response.code == 401) {
-            response.close()
+        // A missing site cookie, or a transport failure before response headers, gets one
+        // best-effort warm-up and one native retry. If either request still fails, WebView
+        // recovery remains available instead of letting IOException escape this method.
+        if (response == null || response.code == 401) {
+            response?.close()
             try {
                 warmUpSiteCookie()
             } catch (e: CancellationException) {
@@ -2635,11 +2650,11 @@ abstract class Mapple :
             } catch (e: Exception) {
                 mappleLog("session: cookie warm-up failed; continuing to WebView recovery type=${e::class.simpleName} message=${diagnosticError(e.message)}")
             }
-            response = postSession()
-            mappleLog("session: after warm-up -> HTTP ${response.code}")
+            response = postSessionOrNull()
+            mappleLog("session: after warm-up -> HTTP ${response?.code ?: "transport-failure"}")
         }
-        val responseCode = response.code
-        val parsed = if (responseCode == 200) {
+        val responseCode = response?.code
+        val parsed = if (responseCode == 200 && response != null) {
             try {
                 response.use { it.parseAs<RequestTokenResponse>() }
             } catch (e: CancellationException) {
@@ -2649,7 +2664,7 @@ abstract class Mapple :
                 null
             }
         } else {
-            response.close()
+            response?.close()
             null
         }
         if (parsed != null && !parsed.token.isNullOrBlank()) {
