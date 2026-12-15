@@ -1294,7 +1294,7 @@ abstract class Mapple :
             val stage1Endpoint = stage1Data.stage1?.let(::validatedVidFastEndpoint)
                 ?: throw IOException("VidFast returned an invalid stage-1 endpoint")
             val stage1Csrf = stage1Data.token?.takeIf { token ->
-                token.isNotBlank() && token.all { it.code in 0x20..0x7E }
+                token.isNotBlank() && token.all { it.code in 0x21..0x7E }
             }
                 ?: throw IOException("VidFast stage 1 returned no valid CSRF token")
 
@@ -1345,7 +1345,7 @@ abstract class Mapple :
         val streamBase = handshake.stream?.let(::validatedVidFastEndpoint)
             ?: throw IOException("VidFast returned an invalid stream endpoint")
         val csrfToken = handshake.token?.takeIf { token ->
-                token.isNotBlank() && token.all { it.code in 0x20..0x7E }
+                token.isNotBlank() && token.all { it.code in 0x21..0x7E }
             }
             ?: throw IOException("VidFast returned no valid CSRF token")
 
