@@ -1282,7 +1282,9 @@ abstract class Mapple :
             val stage1Data = stage1.result ?: throw IOException("VidFast stage 1 returned no data")
             val stage1Endpoint = stage1Data.stage1?.let(::validatedVidFastEndpoint)
                 ?: throw IOException("VidFast returned an invalid stage-1 endpoint")
-            val stage1Csrf = stage1Data.token?.takeIf { it.isNotBlank() && '\r' !in it && '\n' !in it }
+            val stage1Csrf = stage1Data.token?.takeIf { token ->
+                token.isNotBlank() && token.all { it.code in 0x20..0x7E }
+            }
                 ?: throw IOException("VidFast stage 1 returned no valid CSRF token")
 
             val stage1Headers = headers.newBuilder()
@@ -1331,7 +1333,9 @@ abstract class Mapple :
             ?: throw IOException("VidFast returned an invalid servers endpoint")
         val streamBase = handshake.stream?.let(::validatedVidFastEndpoint)
             ?: throw IOException("VidFast returned an invalid stream endpoint")
-        val csrfToken = handshake.token?.takeIf { it.isNotBlank() && '\r' !in it && '\n' !in it }
+        val csrfToken = handshake.token?.takeIf { token ->
+                token.isNotBlank() && token.all { it.code in 0x20..0x7E }
+            }
             ?: throw IOException("VidFast returned no valid CSRF token")
 
         val playerHeaders = headers.newBuilder()
@@ -1447,7 +1451,7 @@ abstract class Mapple :
                                 videos.add(
                                     Video(
                                         videoUrl = url,
-                                        videoTitle = "${hoster.hosterName} - $label - Auto",
+                                        videoTitle = "${hoster.hosterName} - $label - Auto (adaptive)",
                                         headers = streamHeaders,
                                         subtitleTracks = subtitles,
                                     ),
@@ -1468,7 +1472,7 @@ abstract class Mapple :
                                 videos.add(
                                     Video(
                                         videoUrl = url,
-                                        videoTitle = "${hoster.hosterName} - $label - Auto",
+                                        videoTitle = "${hoster.hosterName} - $label - Auto (adaptive)",
                                         headers = streamHeaders,
                                         subtitleTracks = subtitles,
                                     ),
@@ -1561,7 +1565,7 @@ abstract class Mapple :
         fun withProviderHeaders(base: Headers, values: Map<String, String>): Headers =
             base.newBuilder().apply {
                 values.forEach { (name, value) ->
-                    if (name.lowercase() in setOf("cookie", "referer", "origin", "user-agent", "accept") &&
+                    if (name.lowercase() in setOf("referer", "origin", "user-agent", "accept") &&
                         value.isNotBlank() && '\r' !in value && '\n' !in value
                     ) {
                         set(name, value)
@@ -1785,16 +1789,10 @@ abstract class Mapple :
             throw IOException("VixSrc playlist token is expired or too close to expiry")
         }
 
-        val playlistBase = rawPlaylist?.let { originUrl.resolve(it) }
-        if (playlistBase != null) {
-            val trustedHost = playlistBase.host in VIXSRC_PLAYLIST_HOSTS
-            val publicDestination = isSafePublicHttpUrl(playlistBase.toString())
-            if (playlistBase.scheme != "https" || !trustedHost || !publicDestination) {
-                throw IOException(
-                    "VixSrc rejected playlist destination scheme=${playlistBase.scheme} " +
-                        "host=${playlistBase.host} trustedHost=$trustedHost public=$publicDestination",
-                )
-            }
+        val playlistBase = rawPlaylist?.let { originUrl.resolve(it) }?.takeIf { candidate ->
+            candidate.scheme == "https" &&
+                candidate.host in VIXSRC_PLAYLIST_HOSTS &&
+                isSafePublicHttpUrl(candidate.toString())
         }
         // VixSrc only permits the FHD rendition set when the embed session
         // explicitly advertises it. Sending h=1 unconditionally can make the
