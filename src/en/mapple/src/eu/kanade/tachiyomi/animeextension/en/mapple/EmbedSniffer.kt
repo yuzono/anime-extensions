@@ -19,10 +19,10 @@ import keiyoushi.utils.applicationContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -375,7 +375,7 @@ class EmbedSniffer(
                 if (!sameSite(destinationHost, originalHost) &&
                     !isTrustedHostAlias(originalHost, destinationHost)
                 ) {
-                    mappleLog("embed: GET proxy BLOCKED main-frame redirect source=${originalHost} target=$destinationHost")
+                    mappleLog("embed: GET proxy BLOCKED main-frame redirect source=$originalHost target=$destinationHost")
                     return blockedResourceResponse()
                 }
             }
@@ -397,10 +397,14 @@ class EmbedSniffer(
                     "x-xsrf-token",
                 )
                 if (credentialHeader &&
-                    (destination.scheme != originalHttpUrl.scheme ||
-                        !destination.host.equals(originalHost, ignoreCase = true) ||
-                        destination.port != originalHttpUrl.port)
-                ) return@forEach
+                    (
+                        destination.scheme != originalHttpUrl.scheme ||
+                            !destination.host.equals(originalHost, ignoreCase = true) ||
+                            destination.port != originalHttpUrl.port
+                        )
+                ) {
+                    return@forEach
+                }
                 runCatching { builder.header(name, value) }
             }
             cookieManager.getCookie(currentUrl)?.takeIf { it.isNotBlank() }?.let { builder.header("Cookie", it) }
@@ -435,8 +439,12 @@ class EmbedSniffer(
                 response.close()
                 mappleLog("embed: GET proxy rejected unsupported 3xx status=${response.code} url=${diagnosticUrl(currentUrl)}")
                 return WebResourceResponse(
-                    "text/plain", "UTF-8", 502, "Unsupported upstream redirect",
-                    emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)),
+                    "text/plain",
+                    "UTF-8",
+                    502,
+                    "Unsupported upstream redirect",
+                    emptyMap(),
+                    java.io.ByteArrayInputStream(ByteArray(0)),
                 )
             }
             val responseHeaders = linkedMapOf<String, String>()
@@ -449,8 +457,10 @@ class EmbedSniffer(
             val mimeType = contentType?.let { "${it.type}/${it.subtype}" } ?: "application/octet-stream"
             val encoding = contentType?.charset()?.name() ?: if (mimeType.startsWith("text/") || mimeType.contains("json") || mimeType.contains("javascript")) "UTF-8" else null
             var body: java.io.InputStream = response.body?.byteStream() ?: java.io.ByteArrayInputStream(ByteArray(0))
-            if (request.isForMainFrame && (mimeType.equals("text/html", ignoreCase = true) ||
-                    mimeType.equals("application/xhtml+xml", ignoreCase = true))
+            if (request.isForMainFrame && (
+                    mimeType.equals("text/html", ignoreCase = true) ||
+                        mimeType.equals("application/xhtml+xml", ignoreCase = true)
+                    )
             ) {
                 body = withDocumentBase(body, currentUrl)
                 responseHeaders.remove("Content-Length")
@@ -493,7 +503,12 @@ class EmbedSniffer(
     }
 
     private fun blockedResourceResponse() = WebResourceResponse(
-        "text/plain", "UTF-8", 403, "Blocked", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)),
+        "text/plain",
+        "UTF-8",
+        403,
+        "Blocked",
+        emptyMap(),
+        java.io.ByteArrayInputStream(ByteArray(0)),
     )
     private fun scheduleNudges(webView: WebView, token: Any) {
         NUDGE_DELAYS_MS.forEach { delay ->
@@ -520,14 +535,13 @@ class EmbedSniffer(
         up.recycle()
     }
 
-    private fun addStreamCandidate(streams: CopyOnWriteArrayList<String>, url: String): Boolean =
-        synchronized(streams) {
-            if (streams.size >= MAX_STREAM_CANDIDATES || url in streams) {
-                false
-            } else {
-                streams.add(url)
-            }
+    private fun addStreamCandidate(streams: CopyOnWriteArrayList<String>, url: String): Boolean = synchronized(streams) {
+        if (streams.size >= MAX_STREAM_CANDIDATES || url in streams) {
+            false
+        } else {
+            streams.add(url)
         }
+    }
 
     private fun sameSite(host: String?, embedHost: String): Boolean {
         val target = host?.lowercase()?.removePrefix("www.") ?: return false
@@ -560,9 +574,8 @@ class EmbedSniffer(
     private companion object {
         // vixsrc.to serves its HLS master playlist from /playlist/<id>?token=... (no .m3u8 in the
         // URL); its variant playlists carry a type= parameter.
-        fun isStreamUrl(lower: String): Boolean =
-            listOf(".m3u8", ".mpd", ".mp4", ".m4v").any(lower::contains) ||
-                (lower.contains("/playlist/") && !lower.contains("type="))
+        fun isStreamUrl(lower: String): Boolean = listOf(".m3u8", ".mpd", ".mp4", ".m4v").any(lower::contains) ||
+            (lower.contains("/playlist/") && !lower.contains("type="))
 
         const val TIMEOUT_MS = 35_000L
         const val MAX_SUBTITLES = 20
@@ -587,6 +600,7 @@ class EmbedSniffer(
             "player.videasy.net",
             "player.videasy.to",
         )
+
         // VidSrc publishes a rotating set of official embed mirrors. Only allow
         // navigation between these exact domains; unrelated ad redirects remain blocked.
         val VID_SRC_HOST_ALIASES = setOf("vidsrc.sh", "vidsrc2.ru", "vidsrc.ir")

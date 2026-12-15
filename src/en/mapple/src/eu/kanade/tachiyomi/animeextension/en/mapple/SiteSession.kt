@@ -23,11 +23,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 private val diagnosticSequence = java.util.concurrent.atomic.AtomicLong(0)
@@ -279,7 +279,6 @@ class SiteSessionLoader(
     }
 }
 
-
 /**
  * Rejects non-public destinations before a URL is handed to a WebView or media parser.
  * The media OkHttp client also checks the connected socket address, which closes the
@@ -302,7 +301,9 @@ internal fun isPublicNetworkAddress(address: InetAddress): Boolean {
     if (address.isAnyLocalAddress || address.isLoopbackAddress ||
         address.isLinkLocalAddress || address.isSiteLocalAddress ||
         address.isMulticastAddress
-    ) return false
+    ) {
+        return false
+    }
 
     val bytes = address.address.map { it.toInt() and 0xFF }
     return if (address is Inet4Address) {

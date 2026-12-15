@@ -49,22 +49,22 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNames
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
-import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okio.Buffer
 import java.io.IOException
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.comparisons.thenByDescending
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -140,7 +140,6 @@ abstract class Mapple :
             .build()
     }
 
-
     // External API calls carrying seeds or API keys must not forward credentials through redirects.
     // Keep the same DNS/socket destination checks as mediaClient, but require the API to respond
     // directly instead of following a cross-origin redirect.
@@ -153,7 +152,12 @@ abstract class Mapple :
 
     override val supportsLatest = true
 
-    private val customJson by lazy { Json { explicitNulls = false; ignoreUnknownKeys = true } }
+    private val customJson by lazy {
+        Json {
+            explicitNulls = false
+            ignoreUnknownKeys = true
+        }
+    }
 
     private val EpisodeData.tvSlug: String
         get() = if (type == "tv") "$season-$episode" else ""
@@ -1345,8 +1349,8 @@ abstract class Mapple :
         val streamBase = handshake.stream?.let(::validatedVidFastEndpoint)
             ?: throw IOException("VidFast returned an invalid stream endpoint")
         val csrfToken = handshake.token?.takeIf { token ->
-                token.isNotBlank() && token.all { it.code in 0x21..0x7E }
-            }
+            token.isNotBlank() && token.all { it.code in 0x21..0x7E }
+        }
             ?: throw IOException("VidFast returned no valid CSRF token")
 
         val playerHeaders = headers.newBuilder()
@@ -1573,19 +1577,21 @@ abstract class Mapple :
         // Only forward provider-supplied playback headers that are relevant to media
         // delivery. In particular, the signed CloudFront cookie is needed for VidLink's
         // WebKit/DASH lane; do not let arbitrary response fields become request headers.
-        fun withProviderHeaders(base: Headers, values: Map<String, String>): Headers =
-            base.newBuilder().apply {
-                values.forEach { (name, value) ->
-                    if (name.lowercase() in setOf("referer", "origin", "user-agent", "accept", "cookie") &&
-                        value.isNotBlank() && '\r' !in value && '\n' !in value
-                    ) {
-                        set(name, value)
-                    }
+        fun withProviderHeaders(base: Headers, values: Map<String, String>): Headers = base.newBuilder().apply {
+            values.forEach { (name, value) ->
+                if (name.lowercase() in setOf("referer", "origin", "user-agent", "accept", "cookie") &&
+                    value.isNotBlank() && '\r' !in value && '\n' !in value
+                ) {
+                    set(name, value)
                 }
-            }.build().let { providerHeaders ->
-                if (providerHeaders["Cookie"] == null) providerHeaders
-                else providerHeaders.newBuilder().set(VIDLINK_COOKIE_SCOPE_HEADER, "1").build()
             }
+        }.build().let { providerHeaders ->
+            if (providerHeaders["Cookie"] == null) {
+                providerHeaders
+            } else {
+                providerHeaders.newBuilder().set(VIDLINK_COOKIE_SCOPE_HEADER, "1").build()
+            }
+        }
 
         val subtitles = stream.captions.orEmpty().mapNotNull { caption ->
             val url = caption.url?.takeIf(String::isNotBlank) ?: return@mapNotNull null
@@ -1670,8 +1676,10 @@ abstract class Mapple :
                 continue
             }
             if (mediaType == "tv" &&
-                ((entry.se != null && entry.se != episodeData.season?.toIntOrNull()) ||
-                    (entry.ep != null && entry.ep != episodeData.episode?.toIntOrNull()))
+                (
+                    (entry.se != null && entry.se != episodeData.season?.toIntOrNull()) ||
+                        (entry.ep != null && entry.ep != episodeData.episode?.toIntOrNull())
+                    )
             ) {
                 mappleLog("vidlink: quality-skipped quality=$quality reason=episode-identity-mismatch")
                 continue
@@ -1853,7 +1861,7 @@ abstract class Mapple :
         }.sortedByDescending { it.second }.toList()
         val playlistUrls = (
             mirrorPlaylists.map { it.third } + listOfNotNull(playlistBase?.let(::buildPlaylistUrl))
-        ).distinct()
+            ).distinct()
         if (playlistUrls.isEmpty()) {
             throw IOException("VixSrc embed page did not expose any trusted playlist URLs")
         }
@@ -2390,7 +2398,7 @@ abstract class Mapple :
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.qualityPref
-        mappleLog("videos: sort-start count=${size} qualityPreference=$quality")
+        mappleLog("videos: sort-start count=$size qualityPreference=$quality")
         // Keep the adaptive stream first in Auto mode; quality-specific variants remain selectable.
         val sorted = if (quality == "auto") {
             sortedWith(
@@ -2473,26 +2481,23 @@ abstract class Mapple :
         }
     }
 
-    private class PlaybackSessionRejectedException(endpoint: String, status: Int) :
-        IOException("$endpoint rejected the cached request token (HTTP $status)")
+    private class PlaybackSessionRejectedException(endpoint: String, status: Int) : IOException("$endpoint rejected the cached request token (HTTP $status)")
 
     private suspend fun getPlaybackToken(
         episodeData: EpisodeData,
         requestToken: String,
-    ): Pair<String, String> {
-        return try {
-            requestToken to getPlaybackTokenOnce(episodeData, requestToken)
-        } catch (e: PlaybackSessionRejectedException) {
-            mappleLog("playback-session: rejected-request-token; invalidating and retrying once")
-            invalidateSessionToken(requestToken)
-            val refreshedToken = getRequestToken()
-            if (refreshedToken == requestToken) throw e
-            try {
-                refreshedToken to getPlaybackTokenOnce(episodeData, refreshedToken)
-            } catch (retryError: PlaybackSessionRejectedException) {
-                invalidateSessionToken(refreshedToken)
-                throw retryError
-            }
+    ): Pair<String, String> = try {
+        requestToken to getPlaybackTokenOnce(episodeData, requestToken)
+    } catch (e: PlaybackSessionRejectedException) {
+        mappleLog("playback-session: rejected-request-token; invalidating and retrying once")
+        invalidateSessionToken(requestToken)
+        val refreshedToken = getRequestToken()
+        if (refreshedToken == requestToken) throw e
+        try {
+            refreshedToken to getPlaybackTokenOnce(episodeData, refreshedToken)
+        } catch (retryError: PlaybackSessionRejectedException) {
+            invalidateSessionToken(refreshedToken)
+            throw retryError
         }
     }
 
@@ -2980,7 +2985,7 @@ abstract class Mapple :
         private val EMBED_SERVERS = listOf(
             EmbedServer(2, "Most reliable", "https://vidfast.vc/"),
             EmbedServer(3, "Fast", "https://vidlink.pro/"),
-            
+
             EmbedServer(5, "Backup", "https://vidsrc.sh/embed/"),
             EmbedServer(6, "Multi-audio", "https://vixsrc.to/"),
         )
@@ -2993,8 +2998,7 @@ abstract class Mapple :
         private const val VIDLINK_ENCRYPTION_URL = "https://enc-dec.app/api/enc-vidlink"
         private const val VIDLINK_DASH_HOST = "sacdn.hakunaymatata.com"
         private const val VIDLINK_COOKIE_SCOPE_HEADER = "X-Mapple-VidLink-Cookie-Scope"
-        private fun isVidLinkCookieOrigin(url: HttpUrl): Boolean =
-            url.isHttps && url.host == VIDLINK_DASH_HOST && url.port == 443
+        private fun isVidLinkCookieOrigin(url: HttpUrl): Boolean = url.isHttps && url.host == VIDLINK_DASH_HOST && url.port == 443
         private const val VIDFAST_BASE_URL = "https://vidfast.vc"
         private const val VIDFAST_DECRYPTION_BASE = "https://enc-dec.app/api"
         private const val VIDEASY_API_BASE = "https://api.speedracelight.com"
