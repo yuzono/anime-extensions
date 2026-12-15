@@ -80,12 +80,12 @@ class VimeosExtractor(
         }
 
         // Its media requests need the grant's credential in a header
-        if (playlistUrl.isNullOrBlank()) {
-            PLAYBACK_GRANT_REGEX.find(body)?.groupValues?.getOrNull(1)?.let { grantText ->
-                val grantJson = runCatching { grantText.parseAs<JsonElement>().jsonObject }.getOrNull()
+        PLAYBACK_GRANT_REGEX.find(body)?.groupValues?.getOrNull(1)?.let { grantText ->
+            val grantJson = runCatching { grantText.parseAs<JsonElement>().jsonObject }.getOrNull()
+            playbackCredential = grantJson?.get("credential")?.jsonPrimitive?.contentOrNull
+            if (playlistUrl.isNullOrBlank()) {
                 grantJson?.get("url")?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)?.let {
                     playlistUrl = it.unescapeUrl()
-                    playbackCredential = grantJson["credential"]?.jsonPrimitive?.contentOrNull
                 }
             }
         }
@@ -159,17 +159,10 @@ class VimeosExtractor(
             val dictionaryRaw = match.groupValues.getOrNull(4) ?: return@repeat
             val dictionary = if (dictionaryRaw.isEmpty()) emptyList() else dictionaryRaw.split("|")
 
-            var result = payload
-            for (index in count - 1 downTo 0) {
-                val replacement = dictionary.getOrNull(index) ?: continue
-                if (replacement.isEmpty()) continue
-
-                val token = index.toPackerToken(base)
-                if (token.isEmpty()) continue
-
-                val regex = Regex("\\b" + Regex.escape(token) + "\\b")
-                result = result.replace(regex, replacement)
-            }
+            val tokens = dictionary.take(minOf(count, dictionary.size)).withIndex()
+                .filter { it.value.isNotEmpty() }
+                .associate { it.index.toPackerToken(base) to it.value }
+            val result = PACKER_WORD_REGEX.replace(payload) { tokens[it.value] ?: it.value }
 
             current = result
             decoded = true
@@ -218,9 +211,10 @@ class VimeosExtractor(
             pattern = """<script\s+id=['"]config['"][^>]*>(\{[\s\S]*?\})</script>""",
             options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
         )
-        private val SCRIPT_REGEX = Regex("""eval\(function\(p,a,c,k,e,d\)[\s\S]*?\.split('\|')\)\)""")
+        private val SCRIPT_REGEX = Regex("""eval\(function\(p,a,c,k,e,d\)[\s\S]*?\.split\('\|'\)[\s\S]*?\)\)""")
+        private val PACKER_WORD_REGEX = Regex("""\b\w+\b""")
         private val PACKER_REGEX = Regex(
-            pattern = """eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([^']*)',(\\d+),(\\d+),'([^']*)'\.split\('\|'\)\)""",
+            pattern = """eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([^']*)',(\d+),(\d+),'([^']*)'\.split\('\|'\)\)""",
             options = setOf(RegexOption.DOT_MATCHES_ALL),
         )
         private const val PLAYBACK_HEADER = "X-XVS-Playback"

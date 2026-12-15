@@ -125,9 +125,11 @@ abstract class CineCalidad :
 
     private val vimeosExtractor by lazy { VimeosExtractor(client, headers) }
 
+    private val zopassRegex = Regex("zopass=([^&]+)")
+
     private fun decodeZopass(link: String): String {
-        val encoded = Regex("zopass=([^&]+)").find(link)?.groupValues?.get(1) ?: return link
-        val clean = java.net.URLDecoder.decode(encoded, "UTF-8")
+        val encoded = zopassRegex.find(link)?.groupValues?.get(1) ?: return link
+        val clean = java.net.URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8")
         return runCatching {
             String(android.util.Base64.decode(clean, android.util.Base64.DEFAULT)).trim()
         }.getOrDefault(link)
@@ -139,7 +141,7 @@ abstract class CineCalidad :
         return when {
             embedUrl.contains("videoapp") -> {
                 val frameUrl = client.newCall(GET(url, headers)).awaitSuccess().useAsJsoup()
-                    .selectFirst("iframe#frame")?.attr("src")
+                    .selectFirst("iframe#frame")?.absUrl("src")
                 if (frameUrl.isNullOrBlank()) emptyList() else vimeosExtractor.videosFromUrl(frameUrl, "Videoapp", "https://videoapp.zip/")
             }
 
