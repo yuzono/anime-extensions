@@ -226,7 +226,7 @@ class VimeosExtractor(
             options = setOf(RegexOption.DOT_MATCHES_ALL),
         )
         private const val PLAYBACK_HEADER = "X-XVS-Playback"
-        private val PLAYBACK_GRANT_REGEX = Regex("""XVSPlaybackGuard\.create\((\{[^\}]*\})\)""")
+        private val PLAYBACK_GRANT_REGEX = Regex("""(?:XVSPlaybackGuard\.create\(|"pgRuntimeGrant"\s*:\s*)(\{[^\}]*\})""")
         private val M3U8_REGEX = Regex("""https?://[^\s'"]+\.m3u8[^\s'"]*""")
         private val SUBTITLE_REGEX = Regex("""\[(.+?)](https?://[^\s'"]+)""")
     }
