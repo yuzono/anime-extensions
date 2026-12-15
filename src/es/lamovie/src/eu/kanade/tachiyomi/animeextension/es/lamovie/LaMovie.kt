@@ -14,16 +14,19 @@ import eu.kanade.tachiyomi.animeextension.BuildConfig
 import eu.kanade.tachiyomi.animeextension.es.lamovie.extractors.LaMovieEmbedExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dopeflix.DopeFlix
-import eu.kanade.tachiyomi.network.GET
-import keiyoushi.utils.bodyString
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -32,25 +35,30 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.CacheControl
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
-class LaMovie :
-    DopeFlix(
-        "LaMovie",
-        "es",
-        BuildConfig.MEGACLOUD_API,
-        listOf(
-            "la.movie",
-        ),
-    ) {
-    override val id: Long = 5419283741928374105
+@Source
+abstract class LaMovie : DopeFlix(BuildConfig.MEGACLOUD_API) {
+
+    // Library entries saved before the move keep absolute la.movie cover urls
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(::redirectLegacyHost)
+
+    private fun redirectLegacyHost(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        if (request.url.host !in LEGACY_HOSTS) return chain.proceed(request)
+
+        val url = request.url.newBuilder().host(baseUrl.toHttpUrl().host).build()
+        return chain.proceed(request.newBuilder().url(url).build())
+    }
 
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
@@ -62,43 +70,42 @@ class LaMovie :
     private val goodStreamExtractor by lazy { GoodStreamExtractor(client, headers) }
     private val lamovieEmbedExtractor by lazy { LaMovieEmbedExtractor(client, headers) }
 
+    override val streamInterceptors = listOf(LaMovieEmbedExtractor.VimeosStream)
+
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
         val type = preferredListingType()
         val url = listingBuilder(type, page)
             .addQueryParameter("orderBy", "views")
             .addQueryParameter("order", "DESC")
             .build()
-        return GET(url, headers)
+        return client.get(url).parseListing()
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage = response.parseListing()
-
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request {
-        val type = preferredListingType()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        val type = preferredLatestListingType()
         val url = listingBuilder(type, page)
             .addQueryParameter("orderBy", "latest")
             .addQueryParameter("order", "DESC")
             .build()
-        return GET(url, headers)
+        return client.get(url).parseListing()
     }
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = response.parseListing()
 
     // =============================== Search ===============================
     override fun getFilterList(): AnimeFilterList = LaMovieFilters.createFilterList()
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val trimmedQuery = query.trim()
         if (trimmedQuery.isNotEmpty()) {
-            val builder = apiUrlBuilder("search")
+            val url = apiUrlBuilder("search")
                 .addQueryParameter("postType", "any")
                 .addQueryParameter("q", trimmedQuery)
                 .addQueryParameter("postsPerPage", DEFAULT_POSTS_PER_PAGE.toString())
                 .addQueryParameter("page", page.toString())
+                .build()
 
-            return GET(builder.build(), headers)
+            return client.get(url).parseListing(allowShortQueryFallback = true)
         }
 
         val params = LaMovieFilters.getSearchParameters(filters)
@@ -112,10 +119,8 @@ class LaMovie :
             builder.addQueryParameter("filter", filterJson)
         }
 
-        return GET(builder.build(), headers)
+        return client.get(builder.build()).parseListing(allowShortQueryFallback = true)
     }
-
-    override fun searchAnimeParse(response: Response): AnimesPage = response.parseListing(allowShortQueryFallback = true)
 
     private fun buildFilterQuery(params: LaMovieFilters.FilterSearchParams): String? {
         val payload = buildMap<String, JsonElement> {
@@ -137,28 +142,45 @@ class LaMovie :
     }
 
     // =========================== Anime Details ============================
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    override fun getAnimeUrl(anime: SAnime): String {
         val context = parseAnimeContext(anime.url)
+        return webPageUrl(context.type, context.slug)
+    }
 
+    // Details and episodes come from the same post
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+
+        val context = parseAnimeContext(anime.url)
         val builder = apiUrlBuilder("single", context.type)
             .addQueryParameter("slug", context.slug)
             .addQueryParameter("postType", context.type)
 
         context.id?.let { builder.addQueryParameter("_id", it.toString()) }
 
-        return GET(builder.build(), headers)
-    }
+        val data = client.get(builder.build(), CacheControl.FORCE_NETWORK).parseData<PostDto>()
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val data = response.parseData<PostDto>()
-        return data.toSAnime()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) data.toSAnime().apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodeList(data) else episodes,
+        )
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
+    override fun getEpisodeUrl(episode: SEpisode): String {
+        val url = (baseUrl + episode.url).toHttpUrlOrNull()
+        val type = url?.queryParameter("type")
+        val slug = url?.queryParameter("slug")
+        if (type.isNullOrBlank() || slug.isNullOrBlank()) return super.getEpisodeUrl(episode)
+        return webPageUrl(type, slug)
+    }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val data = response.parseData<PostDto>()
+    private suspend fun episodeList(data: PostDto): List<SEpisode> {
         val context = AnimeContext(
             type = data.postType,
             slug = data.slug.ifBlank { data.id.toString() },
@@ -181,35 +203,50 @@ class LaMovie :
     }
 
     // ============================ Video Links =============================
-    override fun videoListRequest(episode: SEpisode): Request {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val episodeUrl = parseEpisodeUrl(episode.url)
-        val builder = apiUrlBuilder("player")
+        val url = apiUrlBuilder("player")
             .addQueryParameter("postId", episodeUrl.postId.toString())
             .addQueryParameter("demo", "0")
+            .build()
 
-        return GET(builder.build(), headers)
+        val data = client.get(url, CacheControl.FORCE_NETWORK).parseData<PlayerDataDto>()
+
+        return data.parseEmbeds().map { embed ->
+            Hoster(
+                hosterUrl = embed.url,
+                hosterName = listOfNotNull(embed.serverLabel(), embed.language, embed.quality)
+                    .filter(String::isNotBlank)
+                    .joinToString(" | "),
+                internalData = embed.toJsonString(),
+            )
+        }
     }
 
-    override fun videoListParse(response: Response): List<Video> {
-        val data = response.parseData<PlayerDataDto>()
+    // Most extractors make blocking calls
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        resolveEmbedVideos(hoster.internalData.parseAs<EmbedItem>())
+    }
 
-        val embeds = data.parseEmbeds()
-        if (embeds.isEmpty()) return emptyList()
-
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
         val preferredLanguage = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)
             ?.let(::normalizeLanguagePreference)
             ?: PREF_LANGUAGE_DEFAULT
         val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
-        val prioritizedEmbeds = if (preferredLanguage == PREF_LANGUAGE_DEFAULT && preferredServer == PREF_SERVER_DEFAULT) {
-            embeds
-        } else {
-            embeds.sortedWith(
-                compareByDescending<EmbedItem> { it.matchesLanguage(preferredLanguage) }
-                    .thenByDescending { it.matchesServer(preferredServer) },
-            )
-        }
+        if (preferredLanguage == PREF_LANGUAGE_DEFAULT && preferredServer == PREF_SERVER_DEFAULT) return this
 
-        return prioritizedEmbeds.parallelCatchingFlatMapBlocking(::resolveEmbedVideos)
+        return sortedWith(
+            compareByDescending<Hoster> { it.embed().matchesLanguage(preferredLanguage) }
+                .thenByDescending { it.embed().matchesServer(preferredServer) },
+        )
+    }
+
+    private fun Hoster.embed(): EmbedItem = internalData.parseAs()
+
+    // Several embeds can share a server name, the host tells them apart
+    private fun EmbedItem.serverLabel(): String {
+        val host = url.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: return server
+        return if (host.contains(server, true)) server else "$server ($host)"
     }
 
     private suspend fun resolveEmbedVideos(embed: EmbedItem): List<Video> {
@@ -363,6 +400,8 @@ class LaMovie :
         val root = parseAs<JsonElement>().jsonObject
         if (root["error"]?.jsonPrimitive?.booleanOrNull == true) {
             val message = root["message"]?.jsonPrimitive?.contentOrNull ?: "Error desconocido"
+            // A search without results answers "empty"
+            if (message.equals("empty", ignoreCase = true)) return AnimesPage(emptyList(), false)
             if (allowShortQueryFallback && message.contains("muy corta", ignoreCase = true)) {
                 return AnimesPage(emptyList(), false)
             }
@@ -376,7 +415,7 @@ class LaMovie :
         return AnimesPage(entries, hasNext)
     }
 
-    private fun fetchAllEpisodes(seriesId: Long): List<EpisodeDto> {
+    private suspend fun fetchAllEpisodes(seriesId: Long): List<EpisodeDto> {
         val seasons = linkedSetOf<String>()
         val initialSeasons = listOf("1", "0")
         var firstResponse: EpisodesListDto? = null
@@ -413,16 +452,14 @@ class LaMovie :
         return episodes
     }
 
-    private fun fetchEpisodesPage(seriesId: Long, season: String, page: Int): EpisodesListDto {
+    private suspend fun fetchEpisodesPage(seriesId: Long, season: String, page: Int): EpisodesListDto {
         val builder = apiUrlBuilder("single", "episodes", "list")
             .addQueryParameter("_id", seriesId.toString())
             .addQueryParameter("season", season)
             .addQueryParameter("page", page.toString())
             .addQueryParameter("postsPerPage", EPISODES_PER_PAGE.toString())
 
-        val request = GET(builder.build(), headers)
-
-        return client.newCall(request).execute()
+        return client.get(builder.build(), CacheControl.FORCE_NETWORK)
             .parseData<EpisodesListDto>()
     }
 
@@ -438,7 +475,7 @@ class LaMovie :
     }
 
     private fun Response.parseDataElement(): JsonElement {
-        val root = bodyString().parseAs<JsonElement>().jsonObject
+        val root = parseAs<JsonElement>().jsonObject
         if (root["error"]?.jsonPrimitive?.booleanOrNull == true) {
             val message = root["message"]?.jsonPrimitive?.contentOrNull ?: "Error desconocido"
             throw Exception(message)
@@ -538,7 +575,7 @@ class LaMovie :
         }
     }
 
-    private fun primaryImageHosts(): List<String> = (STATIC_IMAGE_HOSTS + baseUrl)
+    private fun primaryImageHosts(): List<String> = listOf("$baseUrl/wp-content/uploads/", baseUrl)
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .map { it.trimEnd('/') }
@@ -547,6 +584,15 @@ class LaMovie :
     private fun buildAnimeUrl(post: PostDto): String {
         val slug = post.slug.ifBlank { post.id.toString() }
         return "/${post.postType}/$slug?postId=${post.id}"
+    }
+
+    private fun webPageUrl(type: String, slug: String): String {
+        val section = when (val normalized = normalizeListingType(type)) {
+            "movies" -> "peliculas"
+            "tvshows" -> "series"
+            else -> normalized
+        }
+        return "$baseUrl/$section/$slug/"
     }
 
     private fun parseAnimeContext(url: String): AnimeContext {
@@ -604,14 +650,12 @@ class LaMovie :
 
     companion object {
         private const val API_PATH = "wp-api/v1"
+        private val LEGACY_HOSTS = setOf("la.movie", "www.la.movie")
         const val DEFAULT_LISTING_TYPE = "movies"
         private val SERIES_POST_TYPES = setOf("tvshows", "animes")
         private const val DEFAULT_POSTS_PER_PAGE = 24
         private const val EPISODES_PER_PAGE = 3000
 
-        private val STATIC_IMAGE_HOSTS = listOf(
-            "https://la.movie/wp-content/uploads/",
-        )
         private const val TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p"
         private val TMDB_POSTER_HOSTS = listOf(
             "$TMDB_IMAGE_BASE/w342",
@@ -731,6 +775,11 @@ class LaMovie :
 
     private fun preferredListingType(): String {
         val stored = preferences.getString(PREF_POPULAR_KEY, PREF_POPULAR_DEFAULT) ?: PREF_POPULAR_DEFAULT
+        return normalizeListingType(stored)
+    }
+
+    private fun preferredLatestListingType(): String {
+        val stored = preferences.getString(BASE_PREF_LATEST_KEY, PREF_POPULAR_DEFAULT) ?: PREF_POPULAR_DEFAULT
         return normalizeListingType(stored)
     }
 

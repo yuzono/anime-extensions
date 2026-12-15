@@ -1,12 +1,8 @@
 package eu.kanade.tachiyomi.animeextension.all.streamingcommunity
 
-import android.content.SharedPreferences
 import android.util.Log
-import android.webkit.URLUtil
-import android.widget.Toast
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.playlistutils.PlaylistUtils
-import eu.kanade.tachiyomi.animeextension.BuildConfig
 import eu.kanade.tachiyomi.animeextension.all.streamingcommunity.Filters.AgeFilter
 import eu.kanade.tachiyomi.animeextension.all.streamingcommunity.Filters.FeaturedFilter
 import eu.kanade.tachiyomi.animeextension.all.streamingcommunity.Filters.GenresFilter
@@ -19,49 +15,57 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.annotation.Source
 import keiyoushi.lib.i18n.Intl
-import keiyoushi.utils.AnimeHttpLegacySource
-import keiyoushi.utils.LazyMutable
-import keiyoushi.utils.addEditTextPreference
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.CustomUrlPreferences
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
-import keiyoushi.utils.delegate
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonString
+import keiyoushi.utils.tryParse
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.Response
-import uy.kohesive.injekt.injectLazy
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicReference
+import java.util.TimeZone
 
-class StreamingCommunity(override val lang: String, private val showType: String) :
-    AnimeHttpLegacySource(),
+@Source
+abstract class StreamingCommunity :
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val name = "StreamingUnity (${showType.replaceFirstChar { it.uppercaseChar() }})"
+    private val showType
+        get() = when {
+            name.endsWith("(Movie)") -> "movie"
+            name.endsWith("(Tv)") -> "tv"
+            else -> error("No show type in source name: $name")
+        }
 
     private val preferences by getPreferencesLazy()
 
-    private var SharedPreferences.customDomain by preferences.delegate(PREF_CUSTOM_DOMAIN_KEY, DOMAIN_DEFAULT)
-
-    private var homepage by LazyMutable { preferences.customDomain.ifBlank { DOMAIN_DEFAULT }.sanitizeDomain() }
-
-    override val client: OkHttpClient = super.client.newBuilder()
-        .followRedirects(false)
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = followRedirects(false)
         .addInterceptor { chain ->
             val maxRedirects = 5
             var request = chain.request()
@@ -71,9 +75,11 @@ class StreamingCommunity(override val lang: String, private val showType: String
             while (response.isRedirect && redirectCount < maxRedirects) {
                 val newUrl = response.header("Location") ?: break
                 val newUrlHttp = request.url.resolve(newUrl) ?: break
-                val redirectedDomain = newUrlHttp.run { "$scheme://$host" }
-                if (redirectedDomain != homepage) {
-                    updateDomain(redirectedDomain)
+                // Only the site's own redirects move it, not those of the video and image hosts; a new
+                // scheme or port counts too, so an http-to-https redirect is followed only once
+                val newOrigin = newUrlHttp.resolve("/")?.toString()?.trimEnd('/')
+                if (request.url.host == baseUrl.toHttpUrl().host && newOrigin != null && newOrigin != baseUrl) {
+                    updateDomain(newOrigin)
                 }
                 response.close()
                 request = request.newBuilder()
@@ -86,15 +92,19 @@ class StreamingCommunity(override val lang: String, private val showType: String
                 response = chain.proceed(request)
                 redirectCount++
             }
-            if (redirectCount >= maxRedirects) {
+            if (response.isRedirect && redirectCount >= maxRedirects) {
                 response.close()
                 throw java.io.IOException("Too many redirects: $maxRedirects")
             }
             response
-        }.build()
+        }
 
-    override val baseUrl: String
-        get() = "$homepage/$lang"
+    private val subtitleInterceptor = SubtitleInterceptor()
+
+    override val streamInterceptors: List<StreamInterceptor> = listOf(subtitleInterceptor)
+
+    // The custom URL setting holds the site's origin; its pages live under the language
+    private val siteUrl get() = "$baseUrl/$lang"
 
     override val supportsLatest = true
 
@@ -105,57 +115,49 @@ class StreamingCommunity(override val lang: String, private val showType: String
         classLoader = this::class.java.classLoader!!,
     )
 
-    private val apiHeadersRef by lazy { AtomicReference(newApiHeader()) }
-    private fun newApiHeader() = headers.newBuilder()
-        .add("Origin", homepage)
-        .add("Referer", "$homepage/")
-        .build()
-
-    private var apiHeaders: Headers
-        get() = apiHeadersRef.get()
-        set(value) = apiHeadersRef.set(value)
-
-    private val json: Json by injectLazy()
+    private val apiHeaders: Headers
+        get() = headers.newBuilder()
+            .add("Origin", baseUrl)
+            .add("Referer", "$baseUrl/")
+            .build()
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = when (page) {
-        1 -> GET("$baseUrl/browse/top10?type=$showType", apiHeaders)
-
-        2 -> GET("$baseUrl/browse/trending?type=$showType", apiHeaders)
-
-        else ->
-            GET("$baseUrl/archive?type=$showType&sort=views&page=${page - 2}", apiHeaders)
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val url = when (page) {
+            1 -> "$siteUrl/browse/top10?type=$showType"
+            2 -> "$siteUrl/browse/trending?type=$showType"
+            else -> "$siteUrl/archive?type=$showType&sort=views&page=${page - 2}"
+        }
+        return parseBrowsePage(client.get(url, apiHeaders))
     }
 
-    private var imageCdn = "https://cdn.${baseUrl.toHttpUrl().host}/images/"
+    // The CDN the latest listing named, with the domain it came from, so a domain change drops it
+    private var listingCdn: Pair<String, String>? = null
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val animeList = parseBrowse(response)
-        return AnimesPage(animeList, browseHasNextPage(response, animeList.size))
-    }
+    private val imageCdn: String
+        get() = listingCdn?.takeIf { it.first == baseUrl }?.second
+            ?: "https://cdn.${baseUrl.toHttpUrl().host}/images/"
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/browse/latest?type=$showType&page=$page", apiHeaders)
-
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = parseBrowsePage(client.get("$siteUrl/browse/latest?type=$showType&page=$page", apiHeaders))
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val genresFilter = filters.filterIsInstance<GenresFilter>().firstOrNull()
-        val featuredFilter = filters.filterIsInstance<FeaturedFilter>().firstOrNull()
-        val sortFilter = filters.filterIsInstance<SortFilter>().firstOrNull()
-        val yearFilter = filters.filterIsInstance<YearFilter>().firstOrNull()
-        val scoreFilter = filters.filterIsInstance<ScoreFilter>().firstOrNull()
-        val serviceFilter = filters.filterIsInstance<ServiceFilter>().firstOrNull()
-        val qualityFilter = filters.filterIsInstance<QualityFilter>().firstOrNull()
-        val ageFilter = filters.filterIsInstance<AgeFilter>().firstOrNull()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val genresFilter = filters.firstInstanceOrNull<GenresFilter>()
+        val featuredFilter = filters.firstInstanceOrNull<FeaturedFilter>()
+        val sortFilter = filters.firstInstanceOrNull<SortFilter>()
+        val yearFilter = filters.firstInstanceOrNull<YearFilter>()
+        val scoreFilter = filters.firstInstanceOrNull<ScoreFilter>()
+        val serviceFilter = filters.firstInstanceOrNull<ServiceFilter>()
+        val qualityFilter = filters.firstInstanceOrNull<QualityFilter>()
+        val ageFilter = filters.firstInstanceOrNull<AgeFilter>()
 
-        val httpUrlBuilder = baseUrl.toHttpUrl().newBuilder()
+        val httpUrlBuilder = siteUrl.toHttpUrl().newBuilder()
         httpUrlBuilder.apply {
             addPathSegment("archive")
             addQueryParameter("search", query)
@@ -190,44 +192,55 @@ class StreamingCommunity(override val lang: String, private val showType: String
             addQueryParameter("page", page.toString())
         }
 
-        return GET(httpUrlBuilder.build(), apiHeaders)
-    }
-
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val animeList = parseBrowse(response)
-        return AnimesPage(animeList, browseHasNextPage(response, animeList.size))
+        return parseBrowsePage(client.get(httpUrlBuilder.build(), apiHeaders))
     }
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET("$baseUrl/titles/${anime.url}", headers)
+    override fun getAnimeUrl(anime: SAnime): String = "$siteUrl/titles/${anime.url}"
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val title = json.decodeFromString<SingleShowResponse>(
-            response.getData(),
-        ).props.title
-            ?: error("Anime details parsing error: title is null.")
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-        return title.toSAnimeUpdate(intl)
+        val response = client.get(getAnimeUrl(anime))
+        val showUrl = response.request.url
+        val data = response.getData().parseAs<SingleShowResponse>().props
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) {
+                val title = data.title ?: error("Anime details parsing error: title is null.")
+                title.toSAnimeUpdate(intl).apply {
+                    url = anime.url
+                    this.title = title.name
+                    thumbnail_url = anime.thumbnail_url
+                }
+            } else {
+                anime
+            },
+            episodes = if (fetchEpisodes) episodeList(data, showUrl) else episodes,
+        )
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val sliders = json.decodeFromString<SingleShowResponse>(
-            response.getData(),
-        ).props.sliders
+    override val hasRelatedAnime = true
 
-        return sliders?.flatMap { slider -> slider.titles.map { it.toSAnime(imageCdn) } } ?: emptyList()
+    override val relatedAnimeBySearch = true
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        val sliders = client.get(getAnimeUrl(anime)).getData().parseAs<SingleShowResponse>().props.sliders
+
+        return sliders.orEmpty().map { slider -> Related(slider.label, slider.titles.map { it.toSAnime(imageCdn) }) }
     }
 
     // ============================== Episodes ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
+    override fun getEpisodeUrl(episode: SEpisode): String = if (episode.url.startsWith("https://")) episode.url else "$siteUrl/watch/${episode.url}"
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val parsed = json.decodeFromString<SingleShowResponse>(
-            response.getData(),
-        )
-        val data = parsed.props
+    private suspend fun episodeList(data: SingleShowResponse.SingleShowObject, showUrl: HttpUrl): List<SEpisode> {
         val episodeList = mutableListOf<SEpisode>()
 
         if (data.title == null) return emptyList()
@@ -249,29 +262,23 @@ class StreamingCommunity(override val lang: String, private val showType: String
             val episodeIntl = intl["episode"]
 
             // Concurrently fetch episode data for all seasons
-            val allSeasonEpisodes = runBlocking {
-                // Bridge to coroutine world
-                coroutineScope {
-                    // Create a scope for structured concurrency
-                    data.title.seasons.map { season ->
-                        async {
-                            // Launch each season fetch asynchronously
-                            val episodes = if (season.id == data.loadedSeason.id) {
-                                data.loadedSeason.episodes
-                            } else {
-                                val seasonResponse = client.newCall(
-                                    GET("${response.request.url}/season-${season.number}", apiHeaders),
-                                ).awaitSuccess() // Suspend call for network request
-                                json.decodeFromString<SingleShowResponse>(seasonResponse.getData()).props.loadedSeason?.episodes
-                                    ?: emptyList()
-                            }
-                            Pair(season, episodes) // Return season object and its episodes
+            val allSeasonEpisodes = coroutineScope {
+                data.title.seasons.map { season ->
+                    async {
+                        val episodes = if (season.id == data.loadedSeason.id) {
+                            data.loadedSeason.episodes
+                        } else {
+                            client.get("$showUrl/season-${season.number}", apiHeaders)
+                                .getData()
+                                .parseAs<SingleShowResponse>()
+                                .props.loadedSeason?.episodes
+                                ?: emptyList()
                         }
-                    }.awaitAll() // Wait for all async operations to complete
-                }
+                        Pair(season, episodes)
+                    }
+                }.awaitAll()
             }
 
-            // Process the fetched data
             allSeasonEpisodes.forEach { (season, episodeData) ->
                 episodeData.forEach { episode ->
                     episodeList.add(
@@ -307,33 +314,29 @@ class StreamingCommunity(override val lang: String, private val showType: String
 
     // ============================ Video Links =============================
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val url = episode.url
-        return when {
-            url.startsWith("https://") -> vixCloudExtractor(url)
-
-            else -> {
-                val iframeUrl = client.newCall(
-                    GET("$baseUrl/iframe/$url", headers),
-                ).awaitSuccess().use {
-                    it.asJsoup()
-                        .selectFirst("iframe[src]")?.attr("abs:src")
-                        ?: error("Failed to extract iframe")
-                }
-                vixCloudExtractor(iframeUrl)
+        val iframeUrl = if (url.startsWith("https://")) {
+            url
+        } else {
+            client.get("$siteUrl/iframe/$url").use {
+                it.asJsoup()
+                    .selectFirst("iframe[src]")?.attr("abs:src")
+                    ?: error("Failed to extract iframe")
             }
         }
+        return vixCloudHosters(iframeUrl)
     }
 
     // https://vixcloud.co/embed/262817?token=321fd9c4f94fcd28b522d1f3ba2a8d77&expires=1752778149&canPlayFHD=1&canBypassAds=1
-    private suspend fun vixCloudExtractor(iframeUrl: String): List<Video> {
+    private suspend fun vixCloudHosters(iframeUrl: String): List<Hoster> {
         val iframeHeaders = headers.newBuilder()
             .add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
             .add("Host", iframeUrl.toHttpUrl().host)
-            .add("Referer", "$baseUrl/")
+            .add("Referer", "$siteUrl/")
             .build()
 
-        val iframe = client.newCall(GET(iframeUrl, iframeHeaders)).awaitSuccess().asJsoup()
+        val iframe = client.get(iframeUrl, iframeHeaders).asJsoup()
         val script = iframe.selectFirst("script:containsData(masterPlaylist)")?.data()
             ?: error("Failed to extract masterPlaylist script")
         val playlistUrl = PLAYLIST_URL_REGEX.find(script)?.groupValues?.get(1)
@@ -347,74 +350,103 @@ class StreamingCommunity(override val lang: String, private val showType: String
         // whenever the embed says the session may not play FHD, which was every
         // title sampled - so only send it when the player itself would.
         val canPlayFhd = CAN_PLAY_FHD_REGEX.find(script)?.groupValues?.get(1) == "true"
+
+        // The player lists its mirror servers in `window.streams`, the active one
+        // first; each becomes a hoster. Every mirror's master playlist carries the
+        // same renditions and subtitle/audio lists. Fall back to the plain master
+        // playlist when the array is missing or unparsable.
+        val servers = STREAMS_REGEX.find(script)?.groupValues?.get(1)
+            ?.let { streams ->
+                runCatching { streams.parseAs<List<StreamServer>>() }
+                    .onFailure { Log.w(TAG, "Could not parse window.streams: $it") }
+                    .getOrNull()
+            }
+            .orEmpty()
+            .sortedByDescending(StreamServer::isActive)
+
         val masterPlUrl = buildMasterPlaylistUrl(playlistUrl, token, expires, canPlayFhd)
 
-        // The player lists its mirror servers in `window.streams`; every mirror's
-        // master playlist carries the SAME renditions and subtitle/audio lists
-        // (verified live: 38 SUBTITLES entries on each). Merging mirrors used to
-        // duplicate every subtitle track (~76 tracks for ~38 real ones) and
-        // double the work. Resolve all mirrors concurrently for resilience — a
-        // failing edge (expired token / 5xx / empty result) falls through to the
-        // next one — but consume ONLY the first successful extraction. Fall back
-        // to the plain master playlist when the array isn't there. Subtitle/audio
-        // renditions are regex-parsed out of each master playlist and are never
-        // fetched here, so nothing per-track needs parallelizing.
-        val serverPlaylists = SERVERS_REGEX.findAll(script)
-            .map { match ->
-                val active = match.groupValues[2]
-                Triple(
-                    match.groupValues[1],
-                    buildMasterPlaylistUrl(match.groupValues[3].unescapeJs(), token, expires, canPlayFhd),
-                    active == "true" || active == "1",
-                )
-            }
-            .sortedByDescending(Triple<String, String, Boolean>::third)
-            .toList()
-            .ifEmpty { listOf(Triple("", masterPlUrl, true)) }
+        // A failing mirror falls back to the plain master playlist. Only the first
+        // hoster warms its subtitles up: the mirrors list the same tracks, under
+        // urls that differ only in the mirror parameter.
+        return servers.mapIndexed { index, server ->
+            val serverPlaylistUrl = buildMasterPlaylistUrl(server.url, token, expires, canPlayFhd)
+            Hoster(
+                hosterUrl = serverPlaylistUrl,
+                hosterName = server.name ?: "Server ${index + 1}",
+                internalData = HosterData(serverPlaylistUrl, masterPlUrl, warmUp = index == 0).toJsonString(),
+            )
+        }.ifEmpty {
+            listOf(Hoster(hosterUrl = masterPlUrl, hosterName = "VixCloud", internalData = HosterData(masterPlUrl, null, warmUp = true).toJsonString()))
+        }
+    }
 
-        return coroutineScope {
-            serverPlaylists.map { (_, serverPlaylistUrl, _) ->
-                async {
-                    runCatching {
-                        playlistUtils.extractFromHls(playlistUrl = serverPlaylistUrl)
-                            .takeIf { it.isNotEmpty() }
-                    }.getOrNull()
-                }
-            }.awaitAll()
-                .firstOrNull { !it.isNullOrEmpty() }
-                ?: runCatching { playlistUtils.extractFromHls(playlistUrl = masterPlUrl) }.getOrNull()
-                    ?.takeIf { it.isNotEmpty() }
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val data = hoster.internalData.parseAs<HosterData>()
+        val videos = withContext(Dispatchers.IO) {
+            val mirrorVideos = try {
+                playlistUtils.extractFromHls(playlistUrl = data.playlistUrl)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The url carries a signed token: keep it out of the log
+                Log.w(TAG, "Mirror ${hoster.hosterName} failed: $e")
+                emptyList()
+            }
+            mirrorVideos.ifEmpty {
+                ensureActive()
+                data.fallbackUrl?.takeIf { it != data.playlistUrl }
+                    ?.let { playlistUtils.extractFromHls(playlistUrl = it) }
                     .orEmpty()
-        }.proxySubtitles()
+            }
+        }
+        return videos.dedupeTracks(data.warmUp)
     }
 
     /**
-     * Routes every subtitle track through [SubtitleServer] - see that class for
-     * why the upstream rendition URLs are slow to open. Audio tracks keep their
-     * upstream URLs, since the player streams those as the HLS renditions they
-     * already are, but are still deduplicated: a title whose mirrors advertise
-     * the same rendition list would otherwise list each language twice.
+     * Subtitle tracks are served through [SubtitleInterceptor] - see that class
+     * for why the upstream rendition URLs are slow to open - and warmed up here.
+     * Audio tracks keep their upstream URLs, since the player streams those as
+     * the HLS renditions they already are. Both are deduplicated: a playlist that
+     * advertises the same rendition twice would otherwise list each language twice.
      */
-    private fun List<Video>.proxySubtitles(): List<Video> = map { video ->
-        video.copy(
-            headers = video.headers ?: headers,
-            subtitleTracks = SubtitleServer.proxy(client, video.subtitleTracks, video.headers ?: headers),
-            audioTracks = video.audioTracks.distinctBy(Track::url),
-        )
+    private fun List<Video>.dedupeTracks(warmUp: Boolean): List<Video> {
+        // Every argument instead of copy(): both apps have exactly these constructors
+        val videos = map { video ->
+            Video(
+                videoUrl = video.videoUrl,
+                videoTitle = video.videoTitle,
+                resolution = video.resolution,
+                bitrate = video.bitrate,
+                headers = video.headers ?: headers,
+                preferred = video.preferred,
+                subtitleTracks = video.subtitleTracks.distinctBy(Track::url),
+                audioTracks = video.audioTracks.distinctBy(Track::url),
+                timestamps = video.timestamps,
+                mpvArgs = video.mpvArgs,
+                ffmpegStreamArgs = video.ffmpegStreamArgs,
+                ffmpegVideoArgs = video.ffmpegVideoArgs,
+                internalData = video.internalData,
+                initialized = video.initialized,
+            )
+        }
+        if (warmUp) {
+            videos.firstOrNull()?.let { subtitleInterceptor.warmUp(client, it.subtitleTracks, it.headers ?: headers) }
+        }
+        return videos
     }
 
     private fun buildMasterPlaylistUrl(base: String, token: String, expires: String, canPlayFhd: Boolean) = base + (if ('?' in base) '&' else '?') + (if (canPlayFhd) "h=1&" else "") + "token=$token&expires=$expires&lang=$lang"
 
-    private fun String.unescapeJs() = replace("\\/", "/").replace("\\u0026", "&")
-
-    override fun videoListRequest(episode: SEpisode): Request = throw Exception("Not used")
-
-    override fun videoListParse(response: Response): List<Video> = throw Exception("Not used")
-
     // ============================= Utilities ==============================
 
-    private fun parseBrowse(response: Response): List<SAnime> = json.decodeFromString<BrowseResponse>(response.getData()).props.also { props ->
-        props.cdn_url?.takeIf { it.isNotBlank() }?.let { imageCdn = "$it/images/" }
+    private fun parseBrowsePage(response: Response): AnimesPage {
+        val animeList = parseBrowse(response)
+        return AnimesPage(animeList, browseHasNextPage(response, animeList.size))
+    }
+
+    private fun parseBrowse(response: Response): List<SAnime> = response.getData().parseAs<BrowseResponse>().props.also { props ->
+        props.cdn_url?.takeIf { it.isNotBlank() }?.let { listingCdn = baseUrl to "$it/images/" }
     }.titles.map { it.toSAnime(imageCdn) }
 
     private fun browseHasNextPage(response: Response, size: Int): Boolean {
@@ -453,8 +485,6 @@ class StreamingCommunity(override val lang: String, private val showType: String
     }
 
     companion object {
-        private const val DOMAIN_DEFAULT = "https://streamingunity.vip"
-        private const val PREF_CUSTOM_DOMAIN_KEY = "custom_domain_v${BuildConfig.VERSION_NAME}"
         private const val TAG = "StreamingCommunity"
         private const val PAGE_SIZE = 60
         private const val MAX_ARCHIVE_PAGES = 20
@@ -466,9 +496,7 @@ class StreamingCommunity(override val lang: String, private val showType: String
 
         // window.streams = [{"name":"Server1","active":false,"url":"...playlist/594985?b=1\\u0026ub=1"},
         //                   {"name":"Server2","active":1,"url":"...playlist/594985?b=1\\u0026ab=1"}]
-        // `active` is not always a keyword - live pages emit the number 1 for the
-        // selected mirror - so accept any value and read it out separately.
-        private val SERVERS_REGEX = Regex("""\{"name":"([^"]+)","active":([^,]+),"url":"([^"]+)"\}""")
+        private val STREAMS_REGEX = Regex("""window\.streams\s*=\s*(\[.*?\}\s*\])""", RegexOption.DOT_MATCHES_ALL)
         private val CAN_PLAY_FHD_REGEX = Regex("""window\.canPlayFHD\s*=\s*(\w+)""")
         private val QUALITY_REGEX = Regex("""(\d+)p""")
 
@@ -477,12 +505,15 @@ class StreamingCommunity(override val lang: String, private val showType: String
         private val PREF_QUALITY_VALUES = listOf("1080", "720", "480", "360")
         private val PREF_QUALITY_DEFAULT = PREF_QUALITY_VALUES.first()
 
+        // The API sends microseconds ("2023-08-21T19:51:07.000000Z"): parse up to the seconds
         private val DATE_TIME_FORMATTER by lazy {
-            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ENGLISH)
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ROOT).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
         }
 
         private val DATE_FORMATTER by lazy {
-            SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH)
+            SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
         }
 
         internal fun parseStatus(statusString: String?): Int = when (statusString) {
@@ -493,30 +524,16 @@ class StreamingCommunity(override val lang: String, private val showType: String
             else -> SAnime.UNKNOWN
         }
 
-        private fun parseDateTime(dateStr: String): Long = runCatching { DATE_TIME_FORMATTER.parse(dateStr)?.time }
-            .getOrNull() ?: 0L
+        private fun parseDateTime(dateStr: String): Long = DATE_TIME_FORMATTER.tryParse(dateStr)
 
-        private fun parseDate(dateStr: String): Long = runCatching { DATE_FORMATTER.parse(dateStr)?.time }
-            .getOrNull() ?: 0L
+        private fun parseDate(dateStr: String): Long = DATE_FORMATTER.tryParse(dateStr)
     }
 
     // ============================== Settings ==============================
 
-    private fun String.sanitizeDomain() = trim().removeSuffix("/").ifBlank { DOMAIN_DEFAULT }
-
     private fun updateDomain(domain: String) {
-        val newDomain = domain.sanitizeDomain()
-        if (URLUtil.isValidUrl(newDomain)) {
-            Log.i(TAG, "Updating domain to: $newDomain")
-            preferences.customDomain = newDomain
-            homepage = newDomain
-            apiHeaders = newApiHeader()
-        }
-    }
-
-    val addressUrlSummary: (String) -> String = {
-        it.ifBlank { DOMAIN_DEFAULT }
-            .let { domain -> "Current domain: \"${domain}\"\nLeave blank to reset to default domain." }
+        Log.i(TAG, "Updating domain to: $domain")
+        preferences.edit().putString(CustomUrlPreferences.PREF_BASE_URL_KEY, domain).apply()
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -527,27 +544,6 @@ class StreamingCommunity(override val lang: String, private val showType: String
             entryValues = PREF_QUALITY_VALUES,
             default = PREF_QUALITY_DEFAULT,
             summary = "%s",
-        )
-
-        screen.addEditTextPreference(
-            key = PREF_CUSTOM_DOMAIN_KEY,
-            title = "Custom domain",
-            default = DOMAIN_DEFAULT,
-            summary = addressUrlSummary(homepage),
-            getSummary = addressUrlSummary,
-            onChange = { _, newValue ->
-                val newDomain = newValue.trim().removeSuffix("/")
-                if (newDomain.isBlank() || URLUtil.isValidUrl(newDomain)) {
-                    updateDomain(newDomain)
-                    // this `true` will update the preference to empty string if the new value is blank &
-                    // override domain set in `updateDomain`, so make sure to guard `homepage` against blank values.
-                    // But it's needed to update the preference summary.
-                    true
-                } else {
-                    Toast.makeText(screen.context, "Invalid URL. Example: $DOMAIN_DEFAULT", Toast.LENGTH_LONG).show()
-                    false
-                }
-            },
         )
     }
 

@@ -19,6 +19,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.awaitSuccess
+import keiyoushi.annotation.Source
 import keiyoushi.utils.AnimeHttpLegacySource
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
@@ -37,17 +38,12 @@ import okhttp3.Response
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-open class MhdFlix :
+@Source
+abstract class MhdFlix :
     AnimeHttpLegacySource(),
     ConfigurableAnimeSource {
 
-    override val name = "MhdFlix"
-
-    override val baseUrl = "https://ww1.mhdflix.com"
-
     private val apiUrl = "https://core.mhdflix.com"
-
-    override val lang = "es"
 
     override val supportsLatest = true
 
@@ -70,6 +66,9 @@ open class MhdFlix :
     private val mediaDetailCache = mutableMapOf<Int, MediaDto>()
 
     companion object {
+        // core.mhdflix.com answers HTTP 500 to the ww2 origin, so keep sending the ww1 one
+        private const val API_ORIGIN = "https://ww1.mhdflix.com"
+
         private const val PREF_LANGUAGE_KEY = "preferred_language"
         private const val PREF_LANGUAGE_DEFAULT = "[LAT]"
         private val LANGUAGE_LIST = arrayOf("[LAT]", "[SUB]", "[CAST]", "[VOSE]")
@@ -98,8 +97,8 @@ open class MhdFlix :
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("Origin", baseUrl)
-        .add("Referer", "$baseUrl/")
+        .add("Origin", API_ORIGIN)
+        .add("Referer", "$API_ORIGIN/")
         .add("Accept", "application/json, text/plain, */*")
 
     override fun popularAnimeRequest(page: Int): Request = apiGet("$apiUrl/api/seo/medias", page)

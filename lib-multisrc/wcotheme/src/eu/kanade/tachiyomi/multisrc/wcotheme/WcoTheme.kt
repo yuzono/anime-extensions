@@ -6,25 +6,27 @@ import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
-import keiyoushi.utils.bodyString
-import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
-import keiyoushi.utils.post
 import keiyoushi.utils.toHex
+import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -34,7 +36,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -42,11 +43,14 @@ import uy.kohesive.injekt.injectLazy
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.milliseconds
 
-abstract class WcoTheme :
-    ParsedAnimeHttpLegacySource(),
-    ConfigurableAnimeSource {
+// A dedicated type lets the parallel iframe helper tell "all free servers are
+// busy" apart from ordinary extraction failures. The latter are swallowed so
+// one broken iframe cannot hide videos that another iframe still provides.
+private class WcoCapacityException(message: String) : Exception(message)
 
-    override val lang = "en"
+abstract class WcoTheme :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
@@ -61,20 +65,50 @@ abstract class WcoTheme :
     open val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET(baseUrl, headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val document = client.newCall(GET(baseUrl, headers)).awaitSuccess().useAsJsoup()
+        return parsePopular(document)
+    }
 
-    override fun popularAnimeSelector() = "div#sidebar_right2 ul.items > li"
+    private fun parsePopular(document: Document): AnimesPage {
+        val animes = document.select(popularAnimeSelector())
+            .map { popularAnimeFromElement(it) }
+            .filterNot { excludeRootUrlEntries && it.url == "/" }
 
-    override fun popularAnimeFromElement(element: Element) = gridItemToAnime(element)
+        return AnimesPage(animes, false)
+    }
 
-    override fun popularAnimeNextPageSelector() = null
+    protected open val excludeRootUrlEntries = false
+
+    open fun popularAnimeSelector() = "div#sidebar_right2 ul.items > li"
+
+    open fun popularAnimeFromElement(element: Element) = gridItemToAnime(element)
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request = GET(baseUrl, headers)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        val document = client.newCall(GET(baseUrl, headers)).awaitSuccess().useAsJsoup()
 
-    override fun latestUpdatesSelector(): String = "div.recent-release:contains(Recent Releases) + div > ul > li"
+        return if (page == 1) {
+            AnimesPage(
+                animes = document.select(latestUpdatesSelector()).map { latestUpdatesFromElement(it) },
+                hasNextPage = document.selectFirst(latestUpdatesNextPageSelector()) != null,
+            )
+        } else {
+            // Page 2+ reuses the "Recently Added" grid; the site has no real
+            // pagination, so this is also the last page.
+            AnimesPage(
+                animes = document.select(latestUpdatesNextPageSelector())
+                    .mapNotNull { runCatching { latestUpdatesFromElement(it) }.getOrNull() },
+                hasNextPage = false,
+            )
+        }
+    }
 
-    override fun latestUpdatesFromElement(element: Element): SAnime = gridItemToAnime(element)
+    open fun latestUpdatesSelector() = "div.recent-release:contains(Recent Releases) + div > ul > li"
+
+    open fun latestUpdatesNextPageSelector() = "div.recent-release:contains(Recently Added) + div > ul > li"
+
+    open fun latestUpdatesFromElement(element: Element): SAnime = gridItemToAnime(element)
 
     /**
      * Builds an [SAnime] from one of the homepage `ul.items > li` grid cards.
@@ -97,29 +131,30 @@ abstract class WcoTheme :
         thumbnail_url = element.selectFirst("img[src]")?.attr("abs:src")
     }
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        return client.newCall(latestUpdatesRequest(page))
-            .awaitSuccess()
-            .use { response ->
-                if (page == 1) {
-                    latestUpdatesParse(response)
-                } else {
-                    val document = response.asJsoup()
+    // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val request = searchRequest(page, query, filters)
+        val response = client.newCall(request).awaitSuccess()
+        val searchUrl = response.request.url.toString()
+        val document = response.useAsJsoup()
 
-                    val animes = document.select(latestUpdatesNextPageSelector())
-                        .mapNotNull { element ->
-                            runCatching { latestUpdatesFromElement(element) }.getOrNull()
-                        }
-
-                    return AnimesPage(animes, false)
-                }
+        return when {
+            searchUrl.contains("/search-by-genre/") -> {
+                val animes = document.select(genreAnimeSelector())
+                    .mapNotNull { runCatching { genreAnimeFromElement(it) }.getOrNull() }
+                AnimesPage(animes, false)
             }
+            searchUrl.contains("/search") -> {
+                val animes = document.select(searchAnimeSelector())
+                    .mapNotNull { runCatching { searchAnimeFromElement(it) }.getOrNull() }
+                AnimesPage(animes, false)
+            }
+            // Blank query with no genre falls back to the homepage grid.
+            else -> parsePopular(document)
+        }
     }
 
-    override fun latestUpdatesNextPageSelector() = "div.recent-release:contains(Recently Added) + div > ul > li"
-
-    // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    protected open fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val genresFilter = filters.filterIsInstance<Filters.GenresFilter>().firstOrNull()
 
         if (query.isNotBlank()) {
@@ -132,43 +167,20 @@ abstract class WcoTheme :
             val url = "$baseUrl/search-by-genre/page/${genresFilter.toUriPart()}"
             return GET(url, headers)
         } else {
-            return popularAnimeRequest(page)
+            return GET(baseUrl, headers)
         }
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val searchUrl = response.request.url.toString()
-
-        if (searchUrl.contains("/search-by-genre/")) {
-            // If the response is from a genre search, use the genre selector
-            val document = response.asJsoup()
-            return document.select(genreAnimeSelector()).mapNotNull {
-                runCatching { genreAnimeFromElement(it) }.getOrNull()
-            }
-                .let { AnimesPage(it, false) }
-        }
-        if (searchUrl.contains("/search")) {
-            val document = response.asJsoup()
-            return document.select(searchAnimeSelector()).mapNotNull {
-                runCatching { searchAnimeFromElement(it) }.getOrNull()
-            }
-                .let { AnimesPage(it, false) }
-        }
-        return popularAnimeParse(response)
-    }
-
-    override fun searchAnimeSelector() = "div#sidebar_right2 li"
+    open fun searchAnimeSelector() = "div#sidebar_right2 li"
 
     open fun genreAnimeSelector() = "div#sidebar_right4 .ddmcc li a"
 
-    override fun searchAnimeFromElement(element: Element) = latestUpdatesFromElement(element)
+    open fun searchAnimeFromElement(element: Element) = latestUpdatesFromElement(element)
 
     open fun genreAnimeFromElement(element: Element) = popularAnimeFromElement(element)
 
-    override fun searchAnimeNextPageSelector() = null
-
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document) = SAnime.create().apply {
+    protected open fun animeDetailsParse(document: Document) = SAnime.create().apply {
         // The "anime" URL stored in the user's library may actually point at an
         // episode page (e.g. when the entry was added from the Latest list).
         // On anime pages the title sits in `div.video-title a`; on episode
@@ -188,10 +200,34 @@ abstract class WcoTheme :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListSelector() = "div.cat-eps, div#episodeList a.dark-episode-item, nav#sidebarEpisodeList a.sidebar-episode-item"
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
+        // Details and episodes live on the same page, so one request serves
+        // both halves of a combined update.
+        val animeUrl = getAnimeUrl(anime)
+        val document = client.newCall(GET(animeUrl, headers)).awaitSuccess().useAsJsoup()
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) parseEpisodeList(document, animeUrl) else episodes,
+        )
+    }
+
+    open fun episodeListSelector() = "div.cat-eps, div#episodeList a.dark-episode-item, nav#sidebarEpisodeList a.sidebar-episode-item"
+
+    /**
+     * Where to read the episode title from when a page has no episode list
+     * (the entry itself points at an episode page).
+     */
+    protected open val episodeFallbackTitleSelector = ".video-title"
+
+    open fun parseEpisodeList(document: Document, pageUrl: String): List<SEpisode> {
         val episodes = document.select(episodeListSelector()).mapNotNull {
             runCatching { episodeFromElement(it) }.getOrNull()
         }
@@ -212,8 +248,8 @@ abstract class WcoTheme :
             .ifEmpty {
                 listOf(
                     SEpisode.create().apply {
-                        setUrlWithoutDomain(response.request.url.toString())
-                        val title = document.select(".video-title").text()
+                        setUrlWithoutDomain(pageUrl)
+                        val title = document.select(episodeFallbackTitleSelector).text()
                         val (name, _) = episodeTitleFromElement(title)
                         this.name = name
                     },
@@ -223,7 +259,7 @@ abstract class WcoTheme :
 
     open val episodeTitleRegex by lazy { Regex("(Season (\\d+) )?Episode (\\d+) (.*)") }
 
-    override fun episodeFromElement(element: Element) = SEpisode.create().apply {
+    open fun episodeFromElement(element: Element) = SEpisode.create().apply {
         val anchor = if (element.tagName() == "a") element else element.selectFirst("a")!!
         setUrlWithoutDomain(anchor.attr("href"))
         val title = anchor.selectFirst("span")?.text() ?: element.text()
@@ -267,28 +303,65 @@ abstract class WcoTheme :
                 hd?.takeIf(String::isNotBlank)?.let { Pair("720p", it) },
                 fhd?.takeIf(String::isNotBlank)?.let { Pair("1080p", it) },
             ).map {
-                val videoUrl = "$server/getvid?evid=" + it.second
-                Video(videoUrl, it.first, videoUrl)
+                Video(
+                    videoUrl = "$server/getvid?evid=" + it.second,
+                    videoTitle = it.first,
+                    resolution = it.first.removeSuffix("p").toIntOrNull(),
+                )
             }
         }
     }
 
     open val useOldIframeExtractor = false
 
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        val episodeReferer = response.request.url.toString()
-        return if (useOldIframeExtractor) iframeOldExtractor(document, episodeReferer) else iframeExtractor(document, episodeReferer)
-    }
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val episodeUrl = getEpisodeUrl(episode)
+        val document = client.newCall(GET(episodeUrl, headers)).awaitSuccess().useAsJsoup()
 
-    open fun iframeExtractor(document: Document, episodeReferer: String = "$baseUrl/") = document.select("iframe")
-        .ifEmpty { throw Exception("No iframe found in the episode page") }
-        .parallelCatchingFlatMapBlocking {
-            val iframeLink = it.attr("abs:src")
-            iframeParse(iframeLink, episodeReferer)
+        val pageText = document.text().lowercase()
+
+        // WCO replaces the player with a paywall block for premium-only titles,
+        // so the episode page is the last point where the reason can be told
+        // apart from a generic "no videos" failure.
+        if (PREMIUM_MARKERS.any(pageText::contains)) {
+            throw Exception("This video is only available to WCO Premium subscribers.")
         }
 
-    open fun iframeOldExtractor(document: Document, episodeReferer: String = "$baseUrl/"): List<Video> {
+        val videos = if (useOldIframeExtractor) {
+            iframeOldExtractor(document, episodeUrl)
+        } else {
+            iframeExtractor(document, episodeUrl)
+        }
+
+        // Resolve eagerly: the app drops fetchVideoList error messages.
+        return videos.toHosterList()
+    }
+
+    // Runs every iframe in parallel but keeps the failure reason: a working
+    // iframe must still provide videos when another reports the capacity page,
+    // and the capacity message only makes sense when nothing is playable.
+    private suspend fun List<String>.extractIframes(episodeReferer: String): List<Video> {
+        var capacityError: WcoCapacityException? = null
+
+        return parallelCatchingFlatMap { iframeLink ->
+            try {
+                iframeParse(iframeLink, episodeReferer)
+            } catch (e: WcoCapacityException) {
+                capacityError = e
+                emptyList()
+            }
+        }.ifEmpty {
+            capacityError?.let { throw it }
+            emptyList()
+        }
+    }
+
+    open suspend fun iframeExtractor(document: Document, episodeReferer: String = "$baseUrl/") = document.select("iframe")
+        .map { it.attr("abs:src") }
+        .ifEmpty { throw Exception("No iframe found in the episode page") }
+        .extractIframes(episodeReferer)
+
+    open suspend fun iframeOldExtractor(document: Document, episodeReferer: String = "$baseUrl/"): List<Video> {
         val script = document.selectFirst("script:containsData(decodeURIComponent)")?.data()
             ?: throw Exception("No script found in the episode page")
 
@@ -307,7 +380,7 @@ abstract class WcoTheme :
             .selectFirst("iframe")?.attr("src")
             ?: throw Exception("No iframe found in the episode page")
 
-        return runBlocking { runCatching { iframeParse(iframeUrl, episodeReferer) }.getOrElse { emptyList() } }
+        return listOf(iframeUrl).extractIframes(episodeReferer)
     }
 
     private fun generateNonce(): String = ByteArray(16).also(Random::nextBytes).toHex()
@@ -396,10 +469,9 @@ abstract class WcoTheme :
             .encodedPath("/inc/embed/video-js-old.php")
             .addQueryParameter("n", nonce)
             .build()
-            .toString()
 
-        val oldPlayerResponse = client.newCall(GET(videoJsOldUrl, embedHeaders)).execute()
-        val oldPlayerBody = oldPlayerResponse.body.string()
+        val oldPlayerResponse = client.newCall(GET(videoJsOldUrl, embedHeaders)).await()
+        val oldPlayerBody = oldPlayerResponse.use { it.body.string() }
         val useOldPlayer = oldPlayerResponse.isSuccessful && "$.getJSON" in oldPlayerBody
 
         val videoJsUrl = if (useOldPlayer) {
@@ -409,16 +481,22 @@ abstract class WcoTheme :
                 .encodedPath("/inc/embed/video-js.php")
                 .addQueryParameter("n", nonce)
                 .build()
-                .toString()
         }
 
-        val iframeSoup = if (useOldPlayer) {
-            Jsoup.parse(oldPlayerBody, iframeDomain)
+        // Check only the body that is actually parsed. video-js-old.php is a
+        // 403 announcement page by design, so checking the probe body would
+        // report capacity for a page that is never used.
+        val playerBody = if (useOldPlayer) {
+            oldPlayerBody
         } else {
-            client.newCall(GET(videoJsUrl, embedHeaders))
-                .awaitSuccess()
-                .asJsoup()
+            client.newCall(GET(videoJsUrl, embedHeaders)).await().use { it.body.string() }
         }
+
+        if (CAPACITY_MARKERS.any(playerBody.lowercase()::contains)) {
+            throw WcoCapacityException("WCO's free servers are full. Try again later or use WCO Premium.")
+        }
+
+        val iframeSoup = Jsoup.parse(playerBody, iframeDomain)
 
         val getVideoLinkScript =
             iframeSoup.selectFirst("script:containsData(getJSON)")?.data()
@@ -443,7 +521,7 @@ abstract class WcoTheme :
     } else if (iframeLink.contains("vhs.watchanimesub")) {
         // Premium videos with high quality, soft-sub and audio tracks
         val body = client.newCall(GET(iframeLink, headers))
-            .awaitSuccess().bodyString()
+            .awaitSuccess().use { it.body.string() }
 
         val matchResult = Regex("""getRedirectedUrl\("(https://[\w-/.]+/index\.m3u8)"""").find(body)
         if (matchResult != null) {
@@ -459,9 +537,6 @@ abstract class WcoTheme :
     } else {
         emptyList()
     }
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
@@ -507,7 +582,6 @@ abstract class WcoTheme :
             getSummary = { "Current: ${it}s" },
         )
     }
-    override val supportsRelatedAnimes = false
 
     // ============================= Utilities ==============================
 
@@ -523,5 +597,24 @@ abstract class WcoTheme :
         const val PREF_DELAY_DEFAULT = "12"
 
         const val DESKTOP_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
+
+        // Matched against lowercased page text. The strings cover the two
+        // paywall templates the six WCO domains have served and none of them
+        // appear on free episode pages.
+        private val PREMIUM_MARKERS = listOf(
+            "this video is for premium users",
+            "premium users only",
+            "become a premium user now!",
+            "start your premium journey",
+        )
+
+        // The capacity page repeats the wording in its title, meta description,
+        // heading and body, so match every variant a parser may retain.
+        private val CAPACITY_MARKERS = listOf(
+            "servers busy",
+            "servers are currently at full capacity",
+            "servers are currently running at full capacity",
+            "all servers are at full capacity",
+        )
     }
 }
