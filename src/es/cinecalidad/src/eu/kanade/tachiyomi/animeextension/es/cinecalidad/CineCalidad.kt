@@ -18,6 +18,7 @@ import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.youruploadextractor.YourUploadExtractor
+import eu.kanade.tachiyomi.animeextension.es.cinecalidad.extractors.VimeosExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -122,9 +123,25 @@ abstract class CineCalidad :
         }
     }
 
-    private suspend fun serverVideoResolver(url: String): List<Video> {
+    private val vimeosExtractor by lazy { VimeosExtractor(client, headers) }
+
+    override val streamInterceptors = listOf(VimeosExtractor.VimeosStream)
+
+    private fun decodeZopass(link: String): String {
+        val encoded = Regex("zopass=([^&]+)").find(link)?.groupValues?.get(1) ?: return link
+        val clean = java.net.URLDecoder.decode(encoded, "UTF-8")
+        return runCatching {
+            String(android.util.Base64.decode(clean, android.util.Base64.DEFAULT)).trim()
+        }.getOrDefault(link)
+    }
+
+    private suspend fun serverVideoResolver(rawUrl: String): List<Video> {
+        val url = decodeZopass(rawUrl)
         val embedUrl = url.lowercase()
         return when {
+            embedUrl.contains("vimeos") || embedUrl.contains("videoapp") ->
+                vimeosExtractor.videosFromUrl(url, "Vimeos")
+
             embedUrl.contains("voe") -> VoeExtractor(client, headers).videosFromUrl(url)
 
             embedUrl.contains("ok.ru") || embedUrl.contains("okru") -> OkruExtractor(client).videosFromUrl(url)
