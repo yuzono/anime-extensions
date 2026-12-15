@@ -72,16 +72,16 @@ class VimeosExtractor(
             ?.data()
             ?.takeIf(String::isNotBlank)
             ?.let { configText ->
-            val configJson = runCatching { configText.parseAs<JsonElement>().jsonObject }.getOrNull()
-            configJson?.get("file")?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)?.let {
-                playlistUrl = it.unescapeUrl()
-            }
-            configJson?.get("subtitle")?.jsonPrimitive?.contentOrNull?.let { subtitleRaw ->
-                SUBTITLE_REGEX.findAll(subtitleRaw).forEach { match ->
-                    addSubtitle(match.groupValues[1], match.groupValues[2])
+                val configJson = runCatching { configText.parseAs<JsonElement>().jsonObject }.getOrNull()
+                configJson?.get("file")?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)?.let {
+                    playlistUrl = it.unescapeUrl()
+                }
+                configJson?.get("subtitle")?.jsonPrimitive?.contentOrNull?.let { subtitleRaw ->
+                    SUBTITLE_REGEX.findAll(subtitleRaw).forEach { match ->
+                        addSubtitle(match.groupValues[1], match.groupValues[2])
+                    }
                 }
             }
-        }
 
         // Its media requests need the grant's credential in a header
         PLAYBACK_GRANT_REGEX.find(body)?.groupValues?.getOrNull(1)?.let { grantText ->
