@@ -67,7 +67,11 @@ class VimeosExtractor(
             subtitleAccumulator.add(resolvedLabel to resolvedUrl)
         }
 
-        CONFIG_REGEX.find(body)?.groupValues?.getOrNull(1)?.let { configText ->
+        org.jsoup.Jsoup.parse(body)
+            .selectFirst("script#config")
+            ?.data()
+            ?.takeIf(String::isNotBlank)
+            ?.let { configText ->
             val configJson = runCatching { configText.parseAs<JsonElement>().jsonObject }.getOrNull()
             configJson?.get("file")?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)?.let {
                 playlistUrl = it.unescapeUrl()
@@ -207,10 +211,6 @@ class VimeosExtractor(
         private const val MAX_UNPACK_ITERATIONS = 3
         private const val PACKER_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-        private val CONFIG_REGEX = Regex(
-            pattern = """<script\s+id=['"]config['"][^>]*>(\{[\s\S]*?\})</script>""",
-            options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        )
         private val SCRIPT_REGEX = Regex("""eval\(function\(p,a,c,k,e,d\)[\s\S]*?\.split\('\|'\)[\s\S]*?\)\)""")
         private val PACKER_WORD_REGEX = Regex("""\b\w+\b""")
         private val PACKER_REGEX = Regex(
