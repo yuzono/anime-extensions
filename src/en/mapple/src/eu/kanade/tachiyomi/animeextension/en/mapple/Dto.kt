@@ -191,7 +191,7 @@ class EpisodeDto(
 @Serializable
 class RequestTokenResponse(
     val token: String? = null,
-    // The API's unit has varied between seconds and milliseconds; normalize before caching.
+    // Normalized by the session cache; WebView fallback values are explicitly marked as milliseconds.
     val expiresIn: Long? = null,
     @kotlinx.serialization.Transient val expiresInIsMilliseconds: Boolean = false,
 )
