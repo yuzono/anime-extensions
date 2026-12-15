@@ -110,8 +110,6 @@ class VimeosExtractor(
             subtitleAccumulator.map { (label, subUrl) -> Track(subUrl, label) },
         )
 
-        if (playlistUrl.isNullOrBlank()) android.util.Log.d("VimeosExtractor", "no playlist for $url body=${body.take(400)}")
-
         val resolvedPlaylistUrl = playlistUrl ?: return emptyList()
 
         val videoNameGen: (String) -> String = { quality ->
