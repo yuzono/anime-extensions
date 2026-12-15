@@ -10,12 +10,12 @@ import keiyoushi.lib.jsunpacker.JsUnpacker
 import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -31,8 +31,7 @@ class VimeosExtractor(
 ) {
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    suspend fun videosFromUrl(url: String, prefix: String): List<Video> =
-        withContext(Dispatchers.IO) { videosFromUrlIo(url, prefix) }
+    suspend fun videosFromUrl(url: String, prefix: String): List<Video> = withContext(Dispatchers.IO) { videosFromUrlIo(url, prefix) }
 
     private suspend fun videosFromUrlIo(url: String, prefix: String): List<Video> {
         val parsedUrl = url.toHttpUrlOrNull()
