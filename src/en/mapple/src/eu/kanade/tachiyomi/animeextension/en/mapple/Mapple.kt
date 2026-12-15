@@ -1716,13 +1716,15 @@ abstract class Mapple :
             }
         }
 
+        // Cookie-bearing requests are scoped by mediaClient at every network exchange,
+        // including redirects. The external player cannot enforce that same origin policy,
+        // so never hand a signed cookie to it; retain only cookie-free playable outputs.
+        val cookieBearingVideos = videos.count { it.headers?.get("Cookie") != null }
+        if (cookieBearingVideos > 0) {
+            mappleLog("vidlink: playback-handoff-skipped cookieBearing=$cookieBearingVideos reason=external-player-cannot-enforce-cookie-origin")
+        }
         return videos.filter { video ->
-            val videoUrl = runCatching { video.videoUrl.toHttpUrl() }.getOrNull()
-            isSafePublicHttpUrl(video.videoUrl) &&
-                (video.headers?.get("Cookie") == null || videoUrl?.let(::isVidLinkCookieOrigin) == true)
-        }.map { video ->
-            // This marker is consumed by mediaClient and must never reach the external player.
-            video.copy(headers = video.headers?.newBuilder()?.removeAll(VIDLINK_COOKIE_SCOPE_HEADER)?.build())
+            video.headers?.get("Cookie") == null && isSafePublicHttpUrl(video.videoUrl)
         }.distinctBy { it.videoUrl }
     }
 
