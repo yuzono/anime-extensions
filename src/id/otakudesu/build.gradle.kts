@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "OtakuDesu"
-    versionCode = 45
+    versionCode = 46
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
@@ -17,6 +17,7 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:bloggerextractor"))
     implementation(project(":lib:youruploadextractor"))
     implementation(project(":lib:streamwishextractor"))
     implementation(project(":lib:vidhideextractor"))
