@@ -2621,11 +2621,12 @@ abstract class Mapple :
             val rawExpiresIn = it.expiresIn ?: 21_600_000L
             val interpretedUnit = when {
                 it.expiresInIsMilliseconds -> "milliseconds-webview"
+                it.expiresIn == null -> "default-milliseconds"
                 rawExpiresIn > 86_400L -> "milliseconds-api"
                 else -> "seconds-api"
             }
             val expiresInMs = when (interpretedUnit) {
-                "milliseconds-webview", "milliseconds-api" -> rawExpiresIn
+                "milliseconds-webview", "milliseconds-api", "default-milliseconds" -> rawExpiresIn
                 else -> rawExpiresIn * 1_000L
             }.coerceIn(0L, MAX_SESSION_LIFETIME_MS)
             cachedSessionExpiry = System.currentTimeMillis() + (expiresInMs - SESSION_MARGIN_MS).coerceAtLeast(0L)
