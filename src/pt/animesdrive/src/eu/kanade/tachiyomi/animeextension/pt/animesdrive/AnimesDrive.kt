@@ -29,7 +29,7 @@ import org.jsoup.nodes.Element
 abstract class AnimesDrive : DooPlay() {
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/anime", headers)
+    override fun popularAnimeSelector() = "[data-aqt10-panel=month] article"
 
     // =============================== Latest ===============================
     override fun latestUpdatesNextPageSelector() = "div.pagination > a.arrow_pag > i.fa-caret-right"
