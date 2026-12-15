@@ -434,9 +434,48 @@ class EmbedSniffer(
             val contentType = response.body?.contentType()
             val mimeType = contentType?.let { "${it.type}/${it.subtype}" } ?: "application/octet-stream"
             val encoding = contentType?.charset()?.name() ?: if (mimeType.startsWith("text/") || mimeType.contains("json") || mimeType.contains("javascript")) "UTF-8" else null
-            val body = response.body?.byteStream() ?: java.io.ByteArrayInputStream(ByteArray(0))
+            var body: java.io.InputStream = response.body?.byteStream() ?: java.io.ByteArrayInputStream(ByteArray(0))
+            if (request.isForMainFrame && (mimeType.equals("text/html", ignoreCase = true) ||
+                    mimeType.equals("application/xhtml+xml", ignoreCase = true))
+            ) {
+                body = withDocumentBase(body, currentUrl)
+                responseHeaders.remove("Content-Length")
+                responseHeaders.remove("Content-Encoding")
+            }
             return WebResourceResponse(mimeType, encoding, response.code, response.message.ifBlank { "OK" }, responseHeaders, body)
         }
+    }
+
+    /**
+     * WebResourceResponse cannot expose the final URL after the proxy follows redirects.
+     * Inject a base element into the final HTML so relative scripts, styles, and manifests
+     * resolve against the validated redirect destination rather than the original embed URL.
+     * Only a bounded prefix is buffered; the rest of the document remains streamed.
+     */
+    private fun withDocumentBase(input: java.io.InputStream, finalUrl: String): java.io.InputStream {
+        val prefixLimit = 64 * 1024
+        val prefixBuffer = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(4096)
+        while (prefixBuffer.size() < prefixLimit) {
+            val count = input.read(chunk, 0, minOf(chunk.size, prefixLimit - prefixBuffer.size()))
+            if (count <= 0) break
+            prefixBuffer.write(chunk, 0, count)
+            val current = prefixBuffer.toString(Charsets.ISO_8859_1.name())
+            if (Regex("(?i)</head\\s*>|<head(?:\\s[^>]*)?>").containsMatchIn(current)) break
+        }
+        val prefix = prefixBuffer.toByteArray()
+        val prefixText = String(prefix, Charsets.ISO_8859_1)
+        val headMatch = Regex("(?i)<head(?:\\s[^>]*)?>").find(prefixText)
+        val escapedUrl = finalUrl.replace("&", "&amp;").replace("\\"", "&quot;").replace("<", "&lt;")
+        val baseTag = "<base href=\\\"$escapedUrl\\\">".toByteArray(Charsets.UTF_8)
+        val insertion = headMatch?.range?.last?.plus(1) ?: 0
+        val parts = listOf(
+            java.io.ByteArrayInputStream(prefix.copyOfRange(0, insertion)),
+            java.io.ByteArrayInputStream(baseTag),
+            java.io.ByteArrayInputStream(prefix.copyOfRange(insertion, prefix.size)),
+            input,
+        )
+        return java.io.SequenceInputStream(java.util.Collections.enumeration(parts))
     }
 
     private fun blockedResourceResponse() = WebResourceResponse(
