@@ -336,7 +336,7 @@ internal fun isPublicNetworkAddress(address: InetAddress): Boolean {
             if (third == 0x00 && fourth == 0x00) return false // Teredo (2001::/32)
             if (third == 0x00 && fourth == 0x02) return false // Benchmarking (2001:2::/48)
             if (third == 0x0D && fourth == 0xB8) return false // Documentation (2001:db8::/32)
-            if (third == 0x00 && fourth == 0x10) return false // ORCHID (2001:10::/28)
+            if (third == 0x00 && ((fourth and 0xF0) == 0x10 || (fourth and 0xF0) == 0x20)) return false // ORCHID (2001:10::/28) and ORCHIDv2 (2001:20::/28)
         }
         if (first == 0x20 && second == 0x02) return false // 6to4 (2002::/16)
         val mappedV4 = bytes.take(10).all { it == 0 } &&
