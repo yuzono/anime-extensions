@@ -124,7 +124,18 @@ abstract class Mapple :
                 if (!isPublicNetworkAddress(address)) {
                     throw IOException("Blocked non-public media destination")
                 }
-                chain.proceed(chain.request())
+                val request = chain.request()
+                val scopedVidLinkCookie = request.header(VIDLINK_COOKIE_SCOPE_HEADER) == "1"
+                val scopedRequest = if (scopedVidLinkCookie) {
+                    val trustedOrigin = url.isHttps && url.host == VIDLINK_DASH_HOST && url.port == 443
+                    request.newBuilder()
+                        .removeHeader(VIDLINK_COOKIE_SCOPE_HEADER)
+                        .apply { if (!trustedOrigin) removeHeader("Cookie") }
+                        .build()
+                } else {
+                    request
+                }
+                chain.proceed(scopedRequest)
             }
             .build()
     }
@@ -1565,13 +1576,16 @@ abstract class Mapple :
         fun withProviderHeaders(base: Headers, values: Map<String, String>): Headers =
             base.newBuilder().apply {
                 values.forEach { (name, value) ->
-                    if (name.lowercase() in setOf("referer", "origin", "user-agent", "accept") &&
+                    if (name.lowercase() in setOf("referer", "origin", "user-agent", "accept", "cookie") &&
                         value.isNotBlank() && '\r' !in value && '\n' !in value
                     ) {
                         set(name, value)
                     }
                 }
-            }.build()
+            }.build().let { providerHeaders ->
+                if (providerHeaders["Cookie"] == null) providerHeaders
+                else providerHeaders.newBuilder().set(VIDLINK_COOKIE_SCOPE_HEADER, "1").build()
+            }
 
         val subtitles = stream.captions.orEmpty().mapNotNull { caption ->
             val url = caption.url?.takeIf(String::isNotBlank) ?: return@mapNotNull null
@@ -1588,7 +1602,7 @@ abstract class Mapple :
             val playlistUrl = playlist.toHttpUrl()
             val playlistHeaders = withProviderHeaders(baseStreamHeaders, stream.playlistHeaders.orEmpty())
             val hasCookie = playlistHeaders["Cookie"] != null
-            if (!hasCookie || playlistUrl.host == VIDLINK_DASH_HOST) {
+            if (!hasCookie || isVidLinkCookieOrigin(playlistUrl)) {
                 when (readManifestType(playlist, playlistHeaders, hoster.hosterName)) {
                     ManifestType.HLS -> {
                         val variants = playlistUtils.extractFromHls(
@@ -1664,6 +1678,11 @@ abstract class Mapple :
             }
             if (!isSafePublicHttpUrl(url)) continue
             val qualityHeaders = withProviderHeaders(baseStreamHeaders, entry.headers.orEmpty())
+            val qualityUrl = url.toHttpUrl()
+            if (qualityHeaders["Cookie"] != null && !isVidLinkCookieOrigin(qualityUrl)) {
+                mappleLog("vidlink: quality-skipped quality=$quality reason=unexpected-cookie-origin host=${qualityUrl.host}")
+                continue
+            }
             val path = url.substringBefore('?').lowercase()
             if (path.endsWith(".mp4") || path.endsWith(".m4v")) {
                 if (!probeDirectMedia(url, qualityHeaders, hoster.hosterName)) continue
@@ -1700,7 +1719,10 @@ abstract class Mapple :
         return videos.filter { video ->
             val videoUrl = runCatching { video.videoUrl.toHttpUrl() }.getOrNull()
             isSafePublicHttpUrl(video.videoUrl) &&
-                (video.headers?.get("Cookie") == null || videoUrl?.host == VIDLINK_DASH_HOST)
+                (video.headers?.get("Cookie") == null || videoUrl?.let(::isVidLinkCookieOrigin) == true)
+        }.map { video ->
+            // This marker is consumed by mediaClient and must never reach the external player.
+            video.copy(headers = video.headers?.newBuilder()?.removeHeader(VIDLINK_COOKIE_SCOPE_HEADER)?.build())
         }.distinctBy { it.videoUrl }
     }
 
@@ -2964,6 +2986,9 @@ abstract class Mapple :
         private const val VIDLINK_BASE_URL = "https://vidlink.pro"
         private const val VIDLINK_ENCRYPTION_URL = "https://enc-dec.app/api/enc-vidlink"
         private const val VIDLINK_DASH_HOST = "sacdn.hakunaymatata.com"
+        private const val VIDLINK_COOKIE_SCOPE_HEADER = "X-Mapple-VidLink-Cookie-Scope"
+        private fun isVidLinkCookieOrigin(url: HttpUrl): Boolean =
+            url.isHttps && url.host == VIDLINK_DASH_HOST && url.port == 443
         private const val VIDFAST_BASE_URL = "https://vidfast.vc"
         private const val VIDFAST_DECRYPTION_BASE = "https://enc-dec.app/api"
         private const val VIDEASY_API_BASE = "https://api.speedracelight.com"
