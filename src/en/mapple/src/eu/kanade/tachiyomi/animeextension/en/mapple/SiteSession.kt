@@ -308,28 +308,43 @@ internal fun isPublicNetworkAddress(address: InetAddress): Boolean {
     return if (address is Inet4Address) {
         val a = bytes[0]
         val b = bytes[1]
+        val c = bytes[2]
         when {
             a == 0 || a == 10 || a == 127 -> false
             a == 100 && b in 64..127 -> false // Shared address space (100.64/10)
             a == 169 && b == 254 -> false
             a == 172 && b in 16..31 -> false
-            a == 192 && b == 0 -> false
+            a == 192 && b == 0 -> false // IETF protocol assignments and documentation
+            a == 192 && b == 88 && c == 99 -> false // Deprecated 6to4 relay anycast
             a == 192 && b == 168 -> false
             a == 198 && b in 18..19 -> false // Benchmarking
-            a >= 224 -> false
+            a == 198 && b == 51 && c == 100 -> false // Documentation (TEST-NET-2)
+            a == 203 && b == 0 && c == 113 -> false // Documentation (TEST-NET-3)
+            a >= 224 -> false // Multicast and reserved
             else -> true
         }
     } else {
-        // IPv6 unique-local fc00::/7 and IPv4-mapped/compatible forms.
-        val first = bytes.firstOrNull() ?: return false
-        if ((first and 0xFE) == 0xFC) return false
-        val mappedV4 = bytes.size == 16 && bytes.take(10).all { it == 0 } &&
+        // IPv6 global unicast is currently allocated from 2000::/3. Reject all other
+        // ranges, plus transition, documentation, and IPv4-embedded special-purpose blocks.
+        if (bytes.size != 16) return false
+        val first = bytes[0]
+        val second = bytes[1]
+        val third = bytes[2]
+        val fourth = bytes[3]
+        if ((first and 0xE0) != 0x20) return false
+        if (first == 0x20 && second == 0x01) {
+            if (third == 0x00 && fourth == 0x00) return false // Teredo (2001::/32)
+            if (third == 0x00 && fourth == 0x02) return false // Benchmarking (2001:2::/48)
+            if (third == 0x0D && fourth == 0xB8) return false // Documentation (2001:db8::/32)
+            if (third == 0x00 && fourth == 0x10) return false // ORCHID (2001:10::/28)
+        }
+        if (first == 0x20 && second == 0x02) return false // 6to4 (2002::/16)
+        val mappedV4 = bytes.take(10).all { it == 0 } &&
             bytes[10] == 0xFF && bytes[11] == 0xFF
         if (mappedV4) {
             val v4 = InetAddress.getByAddress(bytes.takeLast(4).map { it.toByte() }.toByteArray())
             return isPublicNetworkAddress(v4)
         }
-        if (bytes.take(12).all { it == 0 }) return false
         true
     }
 }
