@@ -137,7 +137,13 @@ abstract class CineCalidad :
         val url = decodeZopass(rawUrl)
         val embedUrl = url.lowercase()
         return when {
-            embedUrl.contains("vimeos") || embedUrl.contains("videoapp") ->
+            embedUrl.contains("videoapp") -> {
+                val frameUrl = client.newCall(GET(url, headers)).awaitSuccess().useAsJsoup()
+                    .selectFirst("iframe#frame")?.attr("src")
+                if (frameUrl.isNullOrBlank()) emptyList() else vimeosExtractor.videosFromUrl(frameUrl, "Videoapp")
+            }
+
+            embedUrl.contains("vimeos") ->
                 vimeosExtractor.videosFromUrl(url, "Vimeos")
 
             embedUrl.contains("voe") -> VoeExtractor(client, headers).videosFromUrl(url)
