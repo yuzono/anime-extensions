@@ -764,7 +764,7 @@ abstract class Gotaku :
         } ?: return emptyList()
 
         val streamUrl = manifest.source?.takeIf { it.isNotBlank() } ?: return emptyList()
-        client.get(streamUrl, apiHeaders(embedUrl))
+        client.get(streamUrl, apiHeaders(embedUrl)).use {}
         val keySeed = manifest.keySeed.orEmpty()
         val segmentBytes = manifest.obf?.segmentBytes ?: 0 // 0 => passthrough
 
@@ -930,7 +930,7 @@ abstract class Gotaku :
         } ?: return emptyList()
 
         val streamUrl = manifest.source?.takeIf { it.isNotBlank() } ?: return emptyList()
-        client.get(streamUrl, apiHeaders(finalDownloadUrl))
+        client.get(streamUrl, apiHeaders(finalDownloadUrl)).use {}
         val keySeed = manifest.keySeed.orEmpty()
         val segmentBytes = manifest.obf?.segmentBytes ?: 0
 
