@@ -840,7 +840,21 @@ abstract class Gotaku :
         watchReferer: String,
         hoster: Hoster,
     ): List<Video> = try {
-        extractDownloadImpl(epId, type, watchReferer, hoster)
+        val parts = hoster.internalData.split("::")
+        val serverList = parts.getOrNull(4)?.split(",")?.mapNotNull { it.toIntOrNull() }?.takeIf { it.isNotEmpty() } ?: listOf(1)
+        val hasMultipleServers = serverList.size > 1
+        val prefServerNum = preferredServer.toIntOrNull() ?: 1
+        val sortedServerList = serverList.sortedByDescending { it == prefServerNum }
+
+        coroutineScope {
+            sortedServerList.map { s ->
+                async {
+                    val serverParam = if (s > 1) s else null
+                    val serverPrefix = if (hasMultipleServers) "Server $s" else null
+                    extractDownloadImpl(epId, type, watchReferer, hoster, serverParam, serverPrefix)
+                }
+            }.flatMap { it.await() }
+        }
     } catch (e: Exception) {
         Log.w(TAG, "extractDownload failed: epId=$epId type=$type", e)
         emptyList()
@@ -851,9 +865,12 @@ abstract class Gotaku :
         type: String,
         watchReferer: String,
         hoster: Hoster,
+        server: Int? = null,
+        serverPrefix: String? = null,
     ): List<Video> {
+        val serverParam = if (server != null) "&server=$server" else ""
         // 1. Fetch the embed URL (same encrypted endpoint as streaming)
-        val embedJson = decryptApiCall("$apiUrl/episodes/$epId/embed?type=$type&k=${credentials.version}", watchReferer)
+        val embedJson = decryptApiCall("$apiUrl/episodes/$epId/embed?type=$type$serverParam&k=${credentials.version}", watchReferer)
         val embedDto = try {
             embedJson?.parseAs<GotakuEnvelope<EmbedDto>>()?.data
         } catch (_: Exception) {
@@ -958,11 +975,12 @@ abstract class Gotaku :
             videoNameGen = { qualityLabel ->
                 val height = QUALITY_REGEX.find(qualityLabel)?.groupValues?.get(1)?.toIntOrNull()
                 val quality = height?.let { qualitiesByHeight[it] }
-                if (quality != null) {
+                val label = if (quality != null) {
                     "$qualityLabel • ${formatFileSize(quality.size)}"
                 } else {
                     qualityLabel
                 }
+                if (!serverPrefix.isNullOrBlank()) "$serverPrefix - $label" else label
             },
             subtitleList = subtitleTracks,
         ).map { v -> v.copy(internalData = thumbsUrl?.let { THUMBNAILS_PREFIX + it } ?: v.internalData) }
@@ -971,7 +989,11 @@ abstract class Gotaku :
         val isDownloadHoster = hoster.internalData.startsWith("download")
         val matchesServerType = if (preferredServerType == "download") isDownloadHoster else !isDownloadHoster
         val hosterMatches = hoster.hosterName.startsWith(preferredLabel, ignoreCase = true) && matchesServerType
-        val preferredVideo = videos.firstOrNull { it.videoTitle.contains(preferredQuality) }
+
+        val prefServerPrefix = "Server $preferredServer"
+        val preferredVideo = videos.firstOrNull { it.videoTitle.startsWith(prefServerPrefix) && it.videoTitle.contains(preferredQuality) }
+            ?: videos.firstOrNull { it.videoTitle.contains(preferredQuality) }
+            ?: videos.firstOrNull { it.videoTitle.startsWith(prefServerPrefix) }
             ?: videos.firstOrNull()
 
         return videos
