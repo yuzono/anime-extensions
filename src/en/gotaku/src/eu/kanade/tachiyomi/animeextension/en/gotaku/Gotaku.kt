@@ -29,6 +29,7 @@ import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.bodyString
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -770,7 +771,9 @@ abstract class Gotaku :
         val manifestUrl = streamUrl.toHttpUrlOrNull() ?: return emptyList()
         val cdnHosts = manifest.hosts + manifest.fallbacks
         gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes, cdnHosts = cdnHosts)
-        client.get(streamUrl, headers).use {}
+        val playlistBody = client.get(streamUrl, headers).bodyString()
+        if (!playlistBody.contains("#EXTM3U")) return emptyList()
+
         val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
 
         val embedId = EMBED_ID_REGEX.find(html)?.groupValues?.get(1) ?: extractEmbedId(embedUrl)
