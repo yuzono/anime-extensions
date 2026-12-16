@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.network.head
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
@@ -764,6 +765,7 @@ abstract class Gotaku :
         } ?: return emptyList()
 
         val streamUrl = manifest.source?.takeIf { it.isNotBlank() } ?: return emptyList()
+        client.head(streamUrl, headers)
         val keySeed = manifest.keySeed.orEmpty()
         val segmentBytes = manifest.obf?.segmentBytes ?: 0 // 0 => passthrough
 
@@ -929,6 +931,7 @@ abstract class Gotaku :
         } ?: return emptyList()
 
         val streamUrl = manifest.source?.takeIf { it.isNotBlank() } ?: return emptyList()
+        client.head(streamUrl, headers)
         val keySeed = manifest.keySeed.orEmpty()
         val segmentBytes = manifest.obf?.segmentBytes ?: 0
 
