@@ -764,13 +764,13 @@ abstract class Gotaku :
         } ?: return emptyList()
 
         val streamUrl = manifest.source?.takeIf { it.isNotBlank() } ?: return emptyList()
-        client.get(streamUrl, apiHeaders(embedUrl)).use {}
         val keySeed = manifest.keySeed.orEmpty()
         val segmentBytes = manifest.obf?.segmentBytes ?: 0 // 0 => passthrough
 
         val manifestUrl = streamUrl.toHttpUrlOrNull() ?: return emptyList()
         val cdnHosts = manifest.hosts + manifest.fallbacks
         gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes, cdnHosts = cdnHosts)
+        client.get(streamUrl, headers).use {}
         val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
 
         val embedId = EMBED_ID_REGEX.find(html)?.groupValues?.get(1) ?: extractEmbedId(embedUrl)
@@ -930,7 +930,6 @@ abstract class Gotaku :
         } ?: return emptyList()
 
         val streamUrl = manifest.source?.takeIf { it.isNotBlank() } ?: return emptyList()
-        client.get(streamUrl, apiHeaders(finalDownloadUrl)).use {}
         val keySeed = manifest.keySeed.orEmpty()
         val segmentBytes = manifest.obf?.segmentBytes ?: 0
 
@@ -939,6 +938,7 @@ abstract class Gotaku :
         val manifestUrl = streamUrl.toHttpUrlOrNull() ?: return emptyList()
         val cdnHosts = manifest.hosts + manifest.fallbacks
         gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes, cdnHosts = cdnHosts, referer = downloadReferer)
+        client.get(streamUrl, headers).use {}
         val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
 
         val downloadEmbedId = EMBED_ID_REGEX.find(downloadHtml)?.groupValues?.get(1) ?: extractEmbedId(embedUrl)
