@@ -8,7 +8,7 @@ yuzono {
     name = "Jable"
     versionCode = 3
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     listOf("zh", "en", "ja").forEach {
         source {
