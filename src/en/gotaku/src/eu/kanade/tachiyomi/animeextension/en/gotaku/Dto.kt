@@ -153,6 +153,7 @@ class AudioFlagsDto(
     @SerialName("hard_sub") val hardSub: Boolean = false,
     @SerialName("soft_sub") val softSub: Boolean = false,
     val dub: Boolean = false,
+    val servers: List<Int> = emptyList(),
 )
 
 @Serializable

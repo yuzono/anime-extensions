@@ -75,6 +75,9 @@ abstract class Gotaku :
     private val preferredQuality: String
         get() = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
 
+    private val preferredServer: String
+        get() = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
+
     private val preferredServerType: String
         get() = if (showDownloads) "download" else "embed"
 
@@ -568,10 +571,11 @@ abstract class Gotaku :
 
         val excluded = excludedAudioTypes
         val includeDownloads = showDownloads
+        val serversStr = flags.servers.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "1"
 
         fun hoster(type: String, label: String, isDownload: Boolean = false) = Hoster(
             hosterName = if (isDownload) "$label (Download)" else label,
-            internalData = "${if (isDownload) "download" else "embed"}::$slug::$epId::$type",
+            internalData = "${if (isDownload) "download" else "embed"}::$slug::$epId::$type::$serversStr",
         )
 
         return buildList {
@@ -584,7 +588,7 @@ abstract class Gotaku :
             if (flags.dub) {
                 add(hoster("dub", "Dub", isDownload = includeDownloads))
             }
-        }.filterNot { it.internalData.substringAfterLast("::") in excluded }
+        }.filterNot { it.internalData.split("::").getOrNull(3) in excluded }
     }
 
     // ============================ Hoster Sorting ==========================
@@ -607,24 +611,51 @@ abstract class Gotaku :
         }
     }
 
+    private suspend fun fetchEmbedDto(
+        epId: String,
+        type: String,
+        watchReferer: String,
+        server: Int? = null,
+    ): EmbedDto? {
+        val serverParam = if (server != null) "&server=$server" else ""
+        val embedJson = decryptApiCall("$apiUrl/episodes/$epId/embed?type=$type$serverParam&k=${credentials.version}", watchReferer)
+        return try {
+            embedJson?.parseAs<GotakuEnvelope<EmbedDto>>()?.data
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     // ============================== Videos ================================
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val parts = hoster.internalData.split("::", limit = 4)
+        val parts = hoster.internalData.split("::")
         if (parts.size < 4) return emptyList()
-        val (kind, slug, epId, type) = parts
+        val kind = parts[0]
+        val slug = parts[1]
+        val epId = parts[2]
+        val type = parts[3]
+        val serverList = parts.getOrNull(4)?.split(",")?.mapNotNull { it.toIntOrNull() }?.takeIf { it.isNotEmpty() } ?: listOf(1)
         val watchReferer = "$baseUrl/title/$slug?ep=$epId"
 
         return when (kind) {
             "embed" -> {
-                val embedJson = decryptApiCall("$apiUrl/episodes/$epId/embed?type=$type&k=${credentials.version}", watchReferer)
-                val embedDto = try {
-                    embedJson?.parseAs<GotakuEnvelope<EmbedDto>>()?.data
-                } catch (_: Exception) {
-                    null
-                } ?: return emptyList()
-                val embedPath = embedDto.url ?: return emptyList()
-                val embedUrl = if (embedPath.startsWith("https")) embedPath else "$baseUrl$embedPath"
-                extractViaHttp(embedUrl, watchReferer, embedDto, hoster)
+                val hasMultipleServers = serverList.size > 1
+                val prefServerNum = preferredServer.toIntOrNull() ?: 1
+                val sortedServerList = serverList.sortedByDescending { it == prefServerNum }
+
+                coroutineScope {
+                    sortedServerList.map { s ->
+                        async {
+                            val serverParam = if (s > 1) s else null
+                            val embedDto = fetchEmbedDto(epId, type, watchReferer, server = serverParam)
+                                ?: return@async emptyList()
+                            val embedPath = embedDto.url ?: return@async emptyList()
+                            val embedUrl = if (embedPath.startsWith("https")) embedPath else "$baseUrl$embedPath"
+                            val serverPrefix = if (hasMultipleServers) "Server $s" else null
+                            extractViaHttp(embedUrl, watchReferer, embedDto, hoster, serverPrefix)
+                        }
+                    }.flatMap { it.await() }
+                }
             }
             "download" -> extractDownload(epId, type, watchReferer, hoster)
             else -> emptyList()
@@ -636,8 +667,9 @@ abstract class Gotaku :
         watchReferer: String,
         embedDto: EmbedDto,
         hoster: Hoster,
+        serverPrefix: String? = null,
     ): List<Video> = try {
-        extractViaHttpImpl(embedUrl, watchReferer, embedDto, hoster)
+        extractViaHttpImpl(embedUrl, watchReferer, embedDto, hoster, serverPrefix)
     } catch (e: Exception) {
         Log.w(TAG, "extractViaHttp failed: $embedUrl", e)
         emptyList()
@@ -693,6 +725,7 @@ abstract class Gotaku :
         watchReferer: String,
         embedDto: EmbedDto,
         hoster: Hoster,
+        serverPrefix: String? = null,
     ): List<Video> {
         val html = client.get(embedUrl, apiHeaders(watchReferer))
             .readBodyBoundedString(MAX_HTML_BODY_BYTES) ?: return emptyList()
@@ -774,6 +807,9 @@ abstract class Gotaku :
             referer = baseUrl,
             masterHeaders = headers,
             videoHeaders = headers,
+            videoNameGen = { quality ->
+                if (!serverPrefix.isNullOrBlank()) "$serverPrefix - $quality" else quality
+            },
             subtitleList = subtitleTracks,
         ).map { v ->
             (if (timestamps.isNotEmpty()) v.copy(timestamps = timestamps) else v)
@@ -784,7 +820,11 @@ abstract class Gotaku :
         val isDownloadHoster = hoster.internalData.startsWith("download")
         val matchesServerType = if (preferredServerType == "download") isDownloadHoster else !isDownloadHoster
         val hosterMatches = hoster.hosterName.startsWith(preferredLabel, ignoreCase = true) && matchesServerType
-        val preferredVideo = videos.firstOrNull { it.videoTitle.startsWith(preferredQuality) }
+
+        val prefServerPrefix = "Server $preferredServer"
+        val preferredVideo = videos.firstOrNull { it.videoTitle.startsWith(prefServerPrefix) && it.videoTitle.contains(preferredQuality) }
+            ?: videos.firstOrNull { it.videoTitle.contains(preferredQuality) }
+            ?: videos.firstOrNull { it.videoTitle.startsWith(prefServerPrefix) }
             ?: videos.firstOrNull()
 
         return videos
@@ -931,7 +971,7 @@ abstract class Gotaku :
         val isDownloadHoster = hoster.internalData.startsWith("download")
         val matchesServerType = if (preferredServerType == "download") isDownloadHoster else !isDownloadHoster
         val hosterMatches = hoster.hosterName.startsWith(preferredLabel, ignoreCase = true) && matchesServerType
-        val preferredVideo = videos.firstOrNull { it.videoTitle.startsWith(preferredQuality) }
+        val preferredVideo = videos.firstOrNull { it.videoTitle.contains(preferredQuality) }
             ?: videos.firstOrNull()
 
         return videos
@@ -1023,6 +1063,14 @@ abstract class Gotaku :
             summary = "%s",
         )
         screen.addListPreference(
+            key = PREF_SERVER_KEY,
+            title = "Preferred Server",
+            entries = listOf("Server 1", "Server 2"),
+            entryValues = listOf("1", "2"),
+            default = PREF_SERVER_DEFAULT,
+            summary = "%s",
+        )
+        screen.addListPreference(
             key = PREF_AUDIO_KEY,
             title = "Preferred Audio Type",
             entries = listOf("Soft Sub", "Hard Sub", "Dub"),
@@ -1055,6 +1103,9 @@ abstract class Gotaku :
     companion object {
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
+
+        private const val PREF_SERVER_KEY = "preferred_server"
+        private const val PREF_SERVER_DEFAULT = "1"
 
         private const val PREF_AUDIO_KEY = "preferred_audio"
         private const val PREF_AUDIO_DEFAULT = "soft_sub"

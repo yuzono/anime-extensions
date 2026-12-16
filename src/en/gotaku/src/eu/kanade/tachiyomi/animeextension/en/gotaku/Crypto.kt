@@ -33,11 +33,11 @@ import kotlin.collections.toByteArray
  */
 object Crypto {
     val DEFAULT_API_SEED = listOf(
-        30, 99, 206, 236, 176, 26, 228, 147, 55, 35, 152, 123, 6, 17, 126,
-        179, 40, 181, 197, 210, 194, 90, 232, 35, 247, 20, 130, 43, 71, 117, 123, 82,
+        245, 12, 37, 205, 196, 251, 151, 76, 144, 170, 206, 118, 132, 56, 142, 90,
+        100, 82, 17, 23, 135, 123, 171, 138, 52, 45, 255, 15, 54, 144, 41, 7,
     ).map { it.toByte() }.toByteArray()
 
-    const val DEFAULT_API_VERSION = "10"
+    const val DEFAULT_API_VERSION = "11"
 
     private val MANIFEST_SEED = "458e5403c40a73332706df406193dd6b040a2ea97a6bb59b52b294a61006e6ef".decodeHex()
 
