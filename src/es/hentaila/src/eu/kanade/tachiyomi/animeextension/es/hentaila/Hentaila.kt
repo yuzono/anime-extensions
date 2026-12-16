@@ -1,12 +1,10 @@
 package eu.kanade.tachiyomi.animeextension.es.hentaila
 
-import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.burstcloudextractor.BurstCloudExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.sendvidextractor.SendvidExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
-import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.youruploadextractor.YourUploadExtractor
@@ -17,53 +15,47 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
-import keiyoushi.utils.catchingFlatMapBlocking
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getIntOrNull
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import keiyoushi.utils.intOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.stringOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 
 @Source
 abstract class Hentaila :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    private val preferences by getPreferencesLazy {
-        val server = getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)
-
-        if (server !in SERVER_LIST) {
-            edit().also { editor ->
-                editor.putString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)
-            }.apply()
-        }
-    }
+    private val preferences by getPreferencesLazy()
 
     companion object {
         private const val CDN_BASE_URL = "https://cdn.hentaila.com"
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
-        private val QUALITY_LIST = arrayOf("1080", "720", "480", "360")
+        private val QUALITY_LIST = listOf("1080", "720", "480", "360")
 
         private const val PREF_SERVER_KEY = "preferred_server"
-        private val SERVER_LIST = arrayOf(
+        private val SERVER_LIST = listOf(
+            "VIP",
             "VidHide",
             "YourUpload",
             "Mp4Upload",
@@ -74,33 +66,25 @@ abstract class Hentaila :
             "Sendvid",
             "MediaFire",
             "FireLoad",
-            "VIP",
         )
         private val PREF_SERVER_DEFAULT = SERVER_LIST.first()
+
+        private val MEDIA_ID_REGEX = Regex("""media/([^/?#]+)""")
+        private val RESOLUTION_REGEX = Regex("""(\d+)p""")
     }
 
-    override fun popularAnimeRequest(page: Int) = GET(
-        "$baseUrl/catalogo/__data.json?order=popular&page=$page",
-        headers,
-    )
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/catalogo/__data.json?order=popular&page=$page").let(::getAnimes)
 
-    override fun popularAnimeParse(response: Response) = getAnimes(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get("$baseUrl/catalogo/__data.json?order=latest_released&page=$page").let(::getAnimes)
 
-    override fun latestUpdatesRequest(page: Int) = GET(
-        "$baseUrl/catalogo/__data.json?order=latest_released&page=$page",
-        headers,
-    )
-
-    override fun latestUpdatesParse(response: Response) = getAnimes(response)
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val urlBuilder = "$baseUrl/catalogo/__data.json".toHttpUrl().newBuilder()
         urlBuilder.addQueryParameter("page", page.toString())
 
         if (query.isNotEmpty()) {
             urlBuilder.addQueryParameter("search", query)
         } else {
-            val filterList = if (filters.isEmpty()) getFilterList() else filters
+            val filterList = filters.ifEmpty { getFilterList() }
 
             filterList.forEach { filter ->
                 when (filter) {
@@ -124,10 +108,8 @@ abstract class Hentaila :
                 }
             }
         }
-        return GET(urlBuilder.build().toString(), headers)
+        return client.get(urlBuilder.build()).let(::getAnimes)
     }
-
-    override fun searchAnimeParse(response: Response) = getAnimes(response)
 
     private fun getAnimes(response: Response): AnimesPage {
         val document = response.parseAs<HentailaJsonDto>()
@@ -137,18 +119,18 @@ abstract class Hentaila :
                 val data = doc.data ?: continue
                 val result = data.getOrNull(0)?.jsonObject ?: continue
 
-                val resultsCode = result["results"]?.jsonPrimitive?.intOrNull ?: continue
+                val resultsCode = result.getIntOrNull("results") ?: continue
                 val animeIdJson = data.getOrNull(resultsCode)?.jsonArray ?: continue
-                val animeIds = animeIdJson.map { it.jsonPrimitive.int }
+                val animeIds = animeIdJson.mapNotNull { it.intOrNull }
 
-                val paginationCode = result["pagination"]?.jsonPrimitive?.intOrNull ?: -1
+                val paginationCode = result.getIntOrNull("pagination") ?: -1
                 val pagination = data.getOrNull(paginationCode)?.jsonObject
 
-                val currentPageCode = pagination?.get("currentPage")?.jsonPrimitive?.intOrNull ?: -1
-                val currentPage = data.getOrNull(currentPageCode)?.jsonPrimitive?.intOrNull ?: -1
+                val currentPageCode = pagination?.getIntOrNull("currentPage") ?: -1
+                val currentPage = data.getOrNull(currentPageCode)?.intOrNull ?: -1
 
-                val totalPageCode = pagination?.get("totalPages")?.jsonPrimitive?.intOrNull ?: -1
-                val totalPage = data.getOrNull(totalPageCode)?.jsonPrimitive?.intOrNull ?: -1
+                val totalPageCode = pagination?.getIntOrNull("totalPages") ?: -1
+                val totalPage = data.getOrNull(totalPageCode)?.intOrNull ?: -1
 
                 val animes = animeIds.mapNotNull { id ->
                     val currentAnimeDetails = data.getOrNull(id)?.jsonObject ?: return@mapNotNull null
@@ -175,8 +157,25 @@ abstract class Hentaila :
         return AnimesPage(emptyList(), false)
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+
+        val (finalUrl, document) = client.get(getAnimeUrl(anime)).use { response ->
+            response.request.url.toString() to response.asJsoup()
+        }
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) parseAnimeDetails(document, anime) else anime,
+            episodes = if (fetchEpisodes) parseEpisodeList(document, finalUrl) else episodes,
+        )
+    }
+
+    private fun parseAnimeDetails(document: Document, anime: SAnime): SAnime {
         val statusData = document.select("div.flex.flex-wrap.items-center.text-sm span")
 
         val currentStatus = if (statusData.any { it.text() == "En emisión" }) {
@@ -186,7 +185,11 @@ abstract class Hentaila :
         }
 
         return SAnime.create().apply {
-            thumbnail_url = document.selectFirst("img.object-cover.w-full.aspect-poster")?.attr("src")
+            url = anime.url
+            thumbnail_url = document.selectFirst("img.object-cover.w-full.aspect-poster")
+                ?.absUrl("src")
+                ?.takeIf { it.isNotEmpty() }
+                ?: anime.thumbnail_url
             title = document.selectFirst(".grid.items-start h1.text-lead")?.text()!!
             description = document.select(".entry.text-lead.text-sm p").text()
             genre = document.select(".flex-wrap.items-center .btn.btn-xs.rounded-full:not(.sm\\:w-auto)")
@@ -195,30 +198,24 @@ abstract class Hentaila :
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val episodes = mutableListOf<SEpisode>()
-        val animeId = Regex("""media/([^/?#]+)""")
-            .find(response.request.url.toString())?.groupValues?.get(1)?.lowercase() ?: ""
-        val jsoup = response.asJsoup()
-
-        jsoup.select("article.group\\/item").forEach {
-            val epNum = it.select("div.bg-line.text-subs span").text()
-            val episode = SEpisode.create().apply {
-                episode_number = epNum.toFloatOrNull() ?: return@forEach
+    private fun parseEpisodeList(document: Document, animeUrl: String): List<SEpisode> {
+        val animeId = MEDIA_ID_REGEX.find(animeUrl)?.groupValues?.get(1)?.lowercase() ?: ""
+        return document.select("article.group\\/item").mapNotNull { element ->
+            val epNum = element.select("div.bg-line.text-subs span").text()
+            val episodeNumber = epNum.toFloatOrNull() ?: return@mapNotNull null
+            SEpisode.create().apply {
+                episode_number = episodeNumber
                 name = "Episodio $epNum"
                 url = "/media/$animeId/$epNum"
             }
-            episodes.add(episode)
-        }
-        return episodes.reversed()
+        }.reversed()
     }
 
     private fun JsonArray.getString(obj: JsonObject, key: String): String? {
-        val code = obj[key]?.jsonPrimitive?.intOrNull ?: return null
-        return this.getOrNull(code)?.jsonPrimitive?.content
+        val code = obj.getIntOrNull(key) ?: return null
+        return getOrNull(code)?.stringOrNull
     }
 
-    /*--------------------------------Video extractors------------------------------------*/
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
@@ -228,15 +225,9 @@ abstract class Hentaila :
     private val mediaFireExtractor by lazy { MediaFireExtractor(client) }
     private val fireLoadExtractor by lazy { FireLoadExtractor(client) }
     private val vidhideExtractor by lazy { VidHideExtractor(client, headers) }
-    private val universalExtractor by lazy { UniversalExtractor(client) }
 
-    override fun videoListRequest(episode: SEpisode): Request {
-        val url = "$baseUrl${episode.url}/__data.json"
-        return GET(url, headers)
-    }
-
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.parseAs<HentailaJsonDto>()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get("${getEpisodeUrl(episode)}/__data.json").parseAs<HentailaJsonDto>()
         val serverList = mutableListOf<VideoData>()
 
         for (each in document.nodes) {
@@ -244,78 +235,114 @@ abstract class Hentaila :
                 val data = each.data ?: continue
                 val result = data.getOrNull(0)?.jsonObject ?: continue
 
-                val embedsCode = result["embeds"]?.jsonPrimitive?.intOrNull ?: continue
+                val embedsCode = result.getIntOrNull("embeds") ?: continue
                 val embedData = data.getOrNull(embedsCode)?.jsonObject ?: continue
 
-                val subEmbedDataCode = embedData["SUB"]?.jsonPrimitive?.intOrNull ?: continue
+                val subEmbedDataCode = embedData.getIntOrNull("SUB") ?: continue
                 val subEmbedVideoArray = data.getOrNull(subEmbedDataCode)?.jsonArray ?: continue
 
                 val subEmbedVideoArrayList = subEmbedVideoArray.mapNotNull {
-                    it.jsonPrimitive.intOrNull
+                    it.intOrNull
                 }
 
                 for (sourceCode in subEmbedVideoArrayList) {
                     val currentSourceData = data.getOrNull(sourceCode)?.jsonObject ?: continue
 
-                    val serverNameCode = currentSourceData["server"]?.jsonPrimitive?.intOrNull ?: continue
-                    val serverUrlCode = currentSourceData["url"]?.jsonPrimitive?.intOrNull ?: continue
+                    val serverName = data.getString(currentSourceData, "server") ?: continue
+                    val serverUrl = data.getString(currentSourceData, "url") ?: continue
+                    val canonicalName = canonicalServerName(serverName) ?: continue
 
-                    val serverName = data.getOrNull(serverNameCode)?.jsonPrimitive?.content ?: continue
-                    val serverUrl = data.getOrNull(serverUrlCode)?.jsonPrimitive?.content ?: continue
-
-                    serverList.add(VideoData(serverName, serverUrl))
+                    serverList.add(VideoData(canonicalName, serverUrl))
                 }
             }
         }
 
-        return serverList
-            .partition { it.name.lowercase() == "vip" }
-            .let { (vips, others) ->
-                val vipVideos = vips.catchingFlatMapBlocking { vip ->
-                    universalExtractor.videosFromUrl(
-                        vip.url.replace("/play/", "/m3u8/"),
-                        origRequestHeader = headers,
-                        prefix = "VIP",
-                    )
-                }
-                val otherVideos = others.parallelCatchingFlatMapBlocking { each ->
-                    when (each.name.lowercase()) {
-                        "streamwish" -> streamWishExtractor.videosFromUrl(each.url, videoNameGen = { "StreamWish:$it" })
+        val entries = serverList.distinctBy { it.name to it.url }
+        if (entries.isEmpty()) return emptyList()
 
-                        "mp4upload" -> mp4uploadExtractor.videosFromUrl(each.url, headers = headers, prefix = "Mp4Upload")
+        val defaultServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)
+            ?.takeIf { it in SERVER_LIST }
+            ?: PREF_SERVER_DEFAULT
+        val activeEntry = entries.firstOrNull { it.name.equals(defaultServer, ignoreCase = true) }
+            ?: entries.firstOrNull { it.name.equals(PREF_SERVER_DEFAULT, ignoreCase = true) }
+            ?: entries.first()
 
-                        "voe" -> voeExtractor.videosFromUrl(each.url)
-
-                        "arc" -> listOf(Video(videoUrl = each.url.substringAfter("#"), videoTitle = "Arc"))
-
-                        "yupi", "yourupload" -> yourUploadExtractor.videoFromUrl(each.url, headers = headers)
-
-                        "burst" -> burstCloudExtractor.videoFromUrl(each.url, headers = headers)
-
-                        "sendvid" -> sendvidExtractor.videosFromUrl(each.url)
-
-                        "mediafire" -> mediaFireExtractor.getVideoFromUrl(each.url)
-
-                        "fireload" -> fireLoadExtractor.getVideoFromUrl(each.url)
-
-                        "vidhide" -> vidhideExtractor.videosFromUrl(each.url)
-
-                        else -> emptyList()
-                    }
-                }
-                vipVideos + otherVideos
+        return entries.map { entry ->
+            val isDefault = entry === activeEntry
+            if (entry.name == "VIP") {
+                val m3u8Url = entry.url.replace("/play/", "/m3u8/")
+                Hoster(
+                    hosterUrl = m3u8Url,
+                    hosterName = entry.name,
+                    videoList = if (isDefault) listOf(buildVipVideo(m3u8Url, preferred = true)) else null,
+                    internalData = entry.name,
+                    lazy = !isDefault,
+                )
+            } else {
+                Hoster(
+                    hosterUrl = entry.url,
+                    hosterName = entry.name,
+                    internalData = entry.name,
+                    lazy = !isDefault,
+                )
             }
+        }.sortedWith(
+            compareBy<Hoster> { it.lazy }
+                .thenBy { SERVER_LIST.indexOf(it.hosterName).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE },
+        )
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = when (hoster.internalData) {
+        "VIP" -> listOf(buildVipVideo(hoster.hosterUrl, preferred = false))
+        "StreamWish" -> streamWishExtractor.videosFromUrl(hoster.hosterUrl, videoNameGen = { "StreamWish:$it" })
+        "Mp4Upload" -> mp4uploadExtractor.videosFromUrl(hoster.hosterUrl, headers = headers, prefix = "Mp4Upload")
+        "Voe" -> voeExtractor.videosFromUrl(hoster.hosterUrl)
+        "Arc" -> listOf(Video(videoUrl = hoster.hosterUrl.substringAfter("#"), videoTitle = "Arc", initialized = true))
+        "YourUpload" -> yourUploadExtractor.videoFromUrl(hoster.hosterUrl, headers = headers)
+        "BurstCloud" -> burstCloudExtractor.videoFromUrl(hoster.hosterUrl, headers = headers)
+        "Sendvid" -> sendvidExtractor.videosFromUrl(hoster.hosterUrl)
+        "MediaFire" -> mediaFireExtractor.getVideoFromUrl(hoster.hosterUrl)
+        "FireLoad" -> fireLoadExtractor.getVideoFromUrl(hoster.hosterUrl)
+        "VidHide" -> vidhideExtractor.videosFromUrl(hoster.hosterUrl)
+        else -> emptyList()
+    }
+
+    private fun buildVipVideo(m3u8Url: String, preferred: Boolean): Video = Video(
+        videoUrl = m3u8Url,
+        videoTitle = "VIP",
+        headers = headers,
+        preferred = preferred,
+        ffmpegStreamArgs = listOf(
+            "protocol_whitelist" to "http,https,tcp,tls,crypto",
+            "allowed_extensions" to "html,m3u8,mp4,m4s,ts",
+        ),
+        initialized = true,
+    )
+
+    private fun canonicalServerName(raw: String): String? = when (raw.lowercase()) {
+        "vip" -> "VIP"
+        "streamwish" -> "StreamWish"
+        "mp4upload" -> "Mp4Upload"
+        "voe" -> "Voe"
+        "arc" -> "Arc"
+        "yupi", "yourupload" -> "YourUpload"
+        "burst", "burstcloud" -> "BurstCloud"
+        "sendvid" -> "Sendvid"
+        "mediafire" -> "MediaFire"
+        "fireload" -> "FireLoad"
+        "vidhide" -> "VidHide"
+        else -> null
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
-        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT).orEmpty()
-        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT).orEmpty()
+        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)
+            ?.takeIf { it in QUALITY_LIST }
+            ?: PREF_QUALITY_DEFAULT
 
         return sortedWith(
-            compareBy<Video> { it.videoTitle.contains(server, ignoreCase = true) }
-                .thenBy { it.videoTitle.contains(quality) }
-                .thenBy { Regex("""(\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
-        ).reversed()
+            compareByDescending<Video> { it.videoTitle.contains(quality) }
+                .thenByDescending { RESOLUTION_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+        )
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -399,22 +426,22 @@ abstract class Hentaila :
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        ListPreference(screen.context).apply {
-            key = PREF_SERVER_KEY
-            title = "Preferred server"
-            entries = SERVER_LIST
-            entryValues = SERVER_LIST
-            setDefaultValue(PREF_SERVER_DEFAULT)
-            summary = "%s"
-        }.also(screen::addPreference)
+        screen.addListPreference(
+            key = PREF_SERVER_KEY,
+            title = "Default server",
+            summary = "%s",
+            entries = SERVER_LIST,
+            entryValues = SERVER_LIST,
+            default = PREF_SERVER_DEFAULT,
+        )
 
-        ListPreference(screen.context).apply {
-            key = PREF_QUALITY_KEY
-            title = "Preferred quality"
-            entries = QUALITY_LIST
-            entryValues = QUALITY_LIST
-            setDefaultValue(PREF_QUALITY_DEFAULT)
-            summary = "%s"
-        }.also(screen::addPreference)
+        screen.addListPreference(
+            key = PREF_QUALITY_KEY,
+            title = "Preferred quality",
+            summary = "%s",
+            entries = QUALITY_LIST,
+            entryValues = QUALITY_LIST,
+            default = PREF_QUALITY_DEFAULT,
+        )
     }
 }
