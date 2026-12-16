@@ -7,7 +7,6 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.lib.jsunpacker.JsUnpacker
-import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.Dispatchers
@@ -18,11 +17,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.Headers
-import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Interceptor
 import okhttp3.OkHttpClient
-import okhttp3.Response
 import org.jsoup.Jsoup
 
 class VimeosExtractor(
@@ -193,17 +189,6 @@ class VimeosExtractor(
 
     private fun String.unescapePackerString(): String = replace("\\\\", "\\")
         .replace("\\'", "'")
-
-    /**
-     * Plays vimeos streams through the stream proxy, which fetches playlists without the player's
-     * Range header: with one, vimeos leaves the access tokens off the segment urls.
-     */
-    object VimeosStream : StreamInterceptor {
-        override fun handles(url: HttpUrl) = url.encodedPath.startsWith("/hls2/") &&
-            (url.host.endsWith(".vimeos.zip") || url.host.endsWith(".vimeos.net"))
-
-        override fun intercept(chain: Interceptor.Chain): Response = chain.proceed(chain.request())
-    }
 
     companion object {
         private const val DEFAULT_ORIGIN = "https://vimeos.net"
