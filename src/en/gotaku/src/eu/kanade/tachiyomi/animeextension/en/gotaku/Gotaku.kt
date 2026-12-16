@@ -941,7 +941,9 @@ abstract class Gotaku :
         val manifestUrl = streamUrl.toHttpUrlOrNull() ?: return emptyList()
         val cdnHosts = manifest.hosts + manifest.fallbacks
         gotakuStream.registerStream(manifestUrl, keySeed, segmentBytes, cdnHosts = cdnHosts, referer = downloadReferer)
-        client.get(streamUrl, headers).use {}
+        val playlistBody = client.get(streamUrl, headers).bodyString()
+        if (!playlistBody.contains("#EXTM3U")) return emptyList()
+
         val thumbsUrl = manifest.thumbnails?.takeIf { it.isNotBlank() }
 
         val downloadEmbedId = EMBED_ID_REGEX.find(downloadHtml)?.groupValues?.get(1) ?: extractEmbedId(embedUrl)
