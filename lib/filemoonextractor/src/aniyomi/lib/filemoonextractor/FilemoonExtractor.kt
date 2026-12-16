@@ -404,7 +404,7 @@ class FilemoonExtractor(private val client: OkHttpClient) {
     }
 
     // --- PoW Solver (Memory-hard hash from Python) ---
-    private fun solvePow(nonce: String, difficulty: Int, maxIterations: Int = 200000): String {
+    private fun solvePow(nonce: String, difficulty: Int, maxIterations: Int = 400000): String {
         val prefix = ("$nonce:").toByteArray(Charsets.ISO_8859_1)
         val bufferSize = 512
         val bufferMask = 511
