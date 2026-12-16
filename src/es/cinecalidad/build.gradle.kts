@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "CineCalidad"
-    versionCode = 41
+    versionCode = 42
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
@@ -35,4 +35,6 @@ dependencies {
     implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:goodstreamextractor"))
     implementation(project(":lib:universalextractor"))
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:unpacker"))
 }
