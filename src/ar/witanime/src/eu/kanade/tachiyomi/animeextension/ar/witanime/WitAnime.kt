@@ -726,7 +726,6 @@ abstract class WitAnime :
         ).reversed()
     }
 
-
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addListPreference(
