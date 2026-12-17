@@ -8,7 +8,7 @@ yuzono {
     name = "Anime-Base"
     versionCode = 49
     contentWarning = ContentWarning.MIXED
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "de"
