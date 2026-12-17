@@ -15,8 +15,8 @@ import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.source.AniSource
-import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.CustomUrlPreferences
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferences
 import keiyoushi.utils.tryParse
 import kotlinx.coroutines.CancellationException
