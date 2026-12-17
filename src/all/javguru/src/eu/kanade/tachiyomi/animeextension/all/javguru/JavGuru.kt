@@ -19,21 +19,23 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelMapNotNullBlocking
+import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.parallelMapNotNull
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
-import okhttp3.Call
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
-import okhttp3.Response
+import org.jsoup.nodes.Document
 import org.jsoup.select.Elements
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -41,7 +43,7 @@ import kotlin.math.min
 
 @Source
 abstract class JavGuru :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -50,9 +52,11 @@ abstract class JavGuru :
         .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .set("Accept-Language", "en-GB,en-US;q=0.9,en;q=0.8")
 
-    private val noRedirectClient = client.newBuilder()
-        .followRedirects(false)
-        .build()
+    private val noRedirectClient by lazy {
+        client.newBuilder()
+            .followRedirects(false)
+            .build()
+    }
 
     private val preferences by getPreferencesLazy()
 
@@ -61,20 +65,11 @@ abstract class JavGuru :
 
     // ========================= Popular =========================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = if (page == 1) {
-        client.newCall(popularAnimeRequest(page))
-            .awaitSuccess()
-            .use(::popularAnimeParse)
-    } else {
-        cachedPopularAnimeParse(page)
-    }
-
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/most-watched-rank/", headers)
-
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        popularElements = response.useAsJsoup().select(".rank-item")
-
-        return cachedPopularAnimeParse(1)
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        if (page == 1 || !::popularElements.isInitialized) {
+            popularElements = client.get("$baseUrl/most-watched-rank/", headers).useAsJsoup().select(".rank-item")
+        }
+        return cachedPopularAnimeParse(page)
     }
 
     private fun cachedPopularAnimeParse(page: Int): AnimesPage {
@@ -95,15 +90,18 @@ abstract class JavGuru :
 
     // ========================= Latest =========================
 
-    override fun latestUpdatesRequest(page: Int): Request {
-        val url = baseUrl + if (page > 1) "/page/$page/" else ""
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getListPage(baseUrl + if (page > 1) "/page/$page/" else "")
 
-        return GET(url, headers)
+    private suspend fun getListPage(url: String, ignore404: Boolean = false): AnimesPage {
+        val response = client.get(url, headers, ensureSuccess = !ignore404)
+        if (!response.isSuccessful && response.code != 404) {
+            response.close()
+            throw Exception("HTTP error ${response.code}")
+        }
+        return listPageParse(response.useAsJsoup())
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
-        val document = response.useAsJsoup()
-
+    private fun listPageParse(document: Document): AnimesPage {
         val entries = document.select("div.site-content div.inside-article:not(:contains(nothing))").map { element ->
             SAnime.create().apply {
                 element.select("a").let { a ->
@@ -157,18 +155,17 @@ abstract class JavGuru :
         }
 
         if (query.isNotEmpty()) {
-            return client.newCall(searchAnimeRequest(page, query, filters))
-                .awaitSuccess()
-                .use(::searchAnimeParse)
+            val url = baseUrl.toHttpUrl().newBuilder().apply {
+                if (page > 1) addPathSegments("page/$page/")
+                addQueryParameter("s", query)
+            }.build().toString()
+            return getListPage(url)
         } else {
-            val selectedTags = filters.filterIsInstance<TagGroup>().firstOrNull()?.state?.filter { it.state } ?: emptyList()
+            val selectedTags = filters.firstInstanceOrNull<TagGroup>()?.state?.filter { it.state } ?: emptyList()
             if (selectedTags.isNotEmpty()) {
                 val combinedSlug = selectedTags.joinToString("+") { it.urlPart.trim('/').substringAfterLast('/') }
                 val url = "$baseUrl/tag/$combinedSlug/" + if (page > 1) "page/$page/" else ""
-                val request = GET(url, headers)
-                return client.newCall(request)
-                    .awaitSuccess()
-                    .use(::searchAnimeParse)
+                return getListPage(url)
             }
 
             filters.forEach { filter ->
@@ -176,10 +173,7 @@ abstract class JavGuru :
                     is CategoryFilter -> {
                         if (filter.state != 0) {
                             val url = "$baseUrl${filter.toUrlPart()}" + if (page > 1) "page/$page/" else ""
-                            val request = GET(url, headers)
-                            return client.newCall(request)
-                                .awaitSuccess()
-                                .use(::searchAnimeParse)
+                            return getListPage(url)
                         }
                     }
 
@@ -190,10 +184,7 @@ abstract class JavGuru :
                     -> {
                         if (filter.state.isNotEmpty()) {
                             val url = "$baseUrl${filter.toUrlPart()}" + if (page > 1) "page/$page/" else ""
-                            val request = GET(url, headers)
-                            return client.newCall(request)
-                                .awaitIgnoreCode(404)
-                                .use(::searchAnimeParse)
+                            return getListPage(url, ignore404 = true)
                         }
                     }
 
@@ -205,21 +196,23 @@ abstract class JavGuru :
         throw Exception("Select at least one Filter")
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val url = baseUrl.toHttpUrl().newBuilder().apply {
-            if (page > 1) addPathSegments("page/$page/")
-            addQueryParameter("s", query)
-        }.build().toString()
-
-        return GET(url, headers)
-    }
-
-    override fun searchAnimeParse(response: Response) = latestUpdatesParse(response)
-
     // ========================= Details =========================
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.useAsJsoup()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val document = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodeListParse(document, anime.url) else episodes,
+        )
+    }
+
+    private fun animeDetailsParse(document: Document): SAnime {
 
         val javId = document.selectFirst(".infoleft li:contains(code)")?.ownText()
         val siteCover = document.select(".large-screenshot img").attr("abs:src")
@@ -247,9 +240,14 @@ abstract class JavGuru :
         }
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val document = response.useAsJsoup()
-        return document.select("div.woo-sc-related-posts li").map { element ->
+    override val hasRelatedAnime = true
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        val document = client.get(baseUrl + anime.url, headers).useAsJsoup()
+        return listOf(Related("Related", relatedAnimeListParse(document)))
+    }
+
+    private fun relatedAnimeListParse(document: Document): List<SAnime> = document.select("div.woo-sc-related-posts li").map { element ->
             SAnime.create().apply {
                 element.select("a.thumbnail").let { a ->
                     getIDFromUrl(a)?.let { url = it }
@@ -263,20 +261,16 @@ abstract class JavGuru :
                 }
             }
         }
-    }
 
     // ========================= Episodes =========================
 
-    override fun seasonListParse(response: Response) = throw UnsupportedOperationException()
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.useAsJsoup()
+    private fun episodeListParse(document: Document, animeUrl: String): List<SEpisode> {
         val dateText = document.selectFirst("span.thedate")?.text()?.substringAfter("Posted:")?.trim()
         val dateUpload = DATE_FORMATTER.tryParse(dateText)
 
         return listOf(
             SEpisode.create().apply {
-                url = response.request.url.encodedPath
+                url = animeUrl
                 name = "Episode"
                 date_upload = dateUpload
             },
@@ -285,8 +279,8 @@ abstract class JavGuru :
 
     // ========================= Videos =========================
 
-    override fun hosterListParse(response: Response): List<Hoster> {
-        val document = response.useAsJsoup()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(baseUrl + episode.url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
 
         val iframeData = document.selectFirst("script:containsData(iframe_url)")?.html()
             ?: return emptyList()
@@ -297,7 +291,7 @@ abstract class JavGuru :
             .toList()
 
         return iframeUrls
-            .parallelMapNotNullBlocking(::resolveHosterUrl)
+            .parallelMapNotNull(::resolveHosterUrl)
     }
 
     private suspend fun resolveHosterUrl(iframeUrl: String): Hoster? = runCatching {
@@ -312,8 +306,7 @@ abstract class JavGuru :
                 .build()
                 .toString()
         } else {
-            val iframeDocument = client.newCall(GET(iframeUrl, headers))
-                .awaitSuccess().useAsJsoup()
+            val iframeDocument = client.get(iframeUrl, headers).useAsJsoup()
             val script = iframeDocument.selectFirst("script:containsData(cfg)")?.html() ?: return null
             val cid = CID_REGEX.find(script)?.groupValues?.get(1) ?: return null
             val rawBase = BASE_REGEX.find(script)?.groupValues?.get(1) ?: return null
@@ -374,7 +367,7 @@ abstract class JavGuru :
     private val maxStreamExtractor by lazy { MaxStreamExtractor(client, headers) }
     private val emTurboExtractor by lazy { EmTurboExtractor(client, headers) }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val hosterUrl = hoster.hosterUrl
         val host = hosterUrl.toHttpUrlOrNull()?.host?.lowercase() ?: return emptyList()
 
@@ -468,13 +461,6 @@ abstract class JavGuru :
 
     private fun String?.pageNumberFromUrlOrNull() = this
         ?.let { PAGINATION_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
-
-    private suspend fun Call.awaitIgnoreCode(code: Int): Response = await().also { response ->
-        if (!response.isSuccessful && response.code != code) {
-            response.close()
-            throw Exception("HTTP error ${response.code}")
-        }
-    }
 
     override fun getFilterList() = getFilters()
 
