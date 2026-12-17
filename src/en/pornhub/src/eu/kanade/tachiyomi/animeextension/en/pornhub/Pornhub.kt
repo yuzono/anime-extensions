@@ -4,73 +4,75 @@ import androidx.preference.PreferenceScreen
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.addCookie
+import keiyoushi.network.get
 import keiyoushi.network.rateLimit
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 import org.jsoup.select.Elements
 import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class Pornhub :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client = network.client.newBuilder()
-        .rateLimit(permits = 5, period = 1.seconds)
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 5, period = 1.seconds)
+        .addCookie(
+            listOf(
+                "accessAgeDisclaimerPH" to "1",
+                "hasVisited" to "1",
+                "age_verified" to "1",
+                "platform" to "pc",
+            ),
+        )
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
-        .add("Cookie", "accessAgeDisclaimerPH=1; hasVisited=1; age_verified=1; platform=pc")
-
-    private val currentHeaders: Headers
-        get() = headersBuilder().build()
 
     private val preferences by getPreferencesLazy()
     private val playlistUtils by lazy { PlaylistUtils(client) }
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/video?o=ht&page=$page", currentHeaders)
-
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
-        val elements = document.select("li.pcVideoListItem, li.videoBox, ul#videoSearchResult li")
-        return AnimesPage(parseVideoCards(elements), hasNextPage(document))
-    }
+    override suspend fun getPopularAnime(page: Int): AnimesPage = getVideoListPage("$baseUrl/video?o=ht&page=$page".toHttpUrl())
 
     // ============================== Latest ================================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/video?o=mr&page=$page", currentHeaders)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getVideoListPage("$baseUrl/video?o=mr&page=$page".toHttpUrl())
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
+    private suspend fun getVideoListPage(url: HttpUrl): AnimesPage {
+        val document = client.get(url, headers).use { it.asJsoup() }
         val elements = document.select("li.pcVideoListItem, li.videoBox, ul#videoSearchResult li")
         return AnimesPage(parseVideoCards(elements), hasNextPage(document))
     }
 
     // ============================== Search ================================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         var sort = ""
         var orientation = ""
         var quality = ""
@@ -122,22 +124,13 @@ abstract class Pornhub :
             }.build()
         }
 
-        return GET(url, currentHeaders)
-    }
-
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = try {
-        super.getSearchAnime(page, query, filters)
-    } catch (e: Exception) {
-        if (e is CancellationException) throw e
-        if (e is HttpException && e.code == 404) {
-            AnimesPage(emptyList(), false)
-        } else {
+        val document = try {
+            client.get(url, headers).use { it.asJsoup() }
+        } catch (e: HttpException) {
+            // Past the last page of results
+            if (e.code == 404) return AnimesPage(emptyList(), false)
             throw e
         }
-    }
-
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
         if (document.selectFirst(".noResults, h1.searchPageTitle:matches((?i)no results)") != null) {
             return AnimesPage(emptyList(), false)
         }
@@ -147,15 +140,39 @@ abstract class Pornhub :
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK)
+                .use { animeDetailsParse(it.asJsoup()) }
+                .apply { url = anime.url }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) {
+            listOf(
+                SEpisode.create().apply {
+                    url = anime.url
+                    name = "Play Video"
+                    episode_number = 1f
+                },
+            )
+        } else {
+            episodes
+        },
+    )
+
+    private fun animeDetailsParse(document: Document): SAnime {
         val uploader = document.selectFirst("div.userInfo a.usernameWrap, a.bolded[href*=/users/], a.bolded[href*=/model/]")?.text()
         val views = document.selectFirst("div.ratingInfo div.views span.count, span.views .count")?.text()
         val rating = document.selectFirst("span.percent")?.text()
 
         val title = document.selectFirst("h1.title span.inlineFree, h1.title, .video-wrapper h1")?.text()
-            ?: document.selectFirst("meta[property=og:title]")?.attr("content")
-            ?: "Pornhub Video"
+            ?: document.selectFirst("meta[property=og:title]")!!.attr("content")
 
         val genres = document.select("div.categoriesWrapper a[href*=/video?c=], div.tagsWrapper a.item")
             .map { it.text() }
@@ -163,126 +180,91 @@ abstract class Pornhub :
             .distinct()
 
         return SAnime.create().apply {
-            setUrlWithoutDomain(response.request.url.toString())
             this.title = title
             author = uploader
             artist = uploader
             genre = genres.joinToString()
             status = SAnime.COMPLETED
+            update_strategy = AnimeUpdateStrategy.ONLY_FETCH_ONCE
             description = buildString {
                 if (!uploader.isNullOrBlank()) append("Uploader: ").append(uploader).append("\n")
                 if (!views.isNullOrBlank()) append("Views: ").append(views).append("\n")
                 if (!rating.isNullOrBlank()) append("Rating: ").append(rating).append("\n")
             }
             thumbnail_url = document.selectFirst("meta[property=og:image], meta[name=twitter:image]")?.attr("content")
-            initialized = true
         }
     }
 
-    // ============================== Episodes ==============================
-
-    override fun episodeListParse(response: Response): List<SEpisode> = listOf(
-        SEpisode.create().apply {
-            setUrlWithoutDomain(response.request.url.toString())
-            name = "Play Video"
-            episode_number = 1f
-        },
-    )
-
     // ============================= Video Links ============================
 
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        val scripts = document.select("script").map { it.data() }
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(baseUrl + episode.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        return extractVideos(document).toHosterList()
+    }
 
-        val flashvarsJson = scripts.firstNotNullOfOrNull { script ->
-            FLASHVARS_REGEX.find(script)?.groupValues?.getOrNull(1)
-        }
-
-        val flashvars = flashvarsJson?.let {
-            runCatching { it.parseAs<Flashvars>() }.getOrNull()
-        }
+    private suspend fun extractVideos(document: Document): List<Video> {
+        val flashvars = document.select("script").firstNotNullOfOrNull { script ->
+            FLASHVARS_REGEX.find(script.data())?.groupValues?.getOrNull(1)
+        }?.let { runCatching { it.parseAs<Flashvars>() }.getOrNull() }
 
         val videoList = mutableListOf<Video>()
 
-        // 1. Extract HLS streams
+        // 1. HLS streams
         flashvars?.mediaDefinitions
             ?.filter { it.format.equals("hls", ignoreCase = true) || it.videoUrl?.contains(".m3u8") == true }
             ?.mapNotNull { it.videoUrl }
-            ?.filter { isValidStreamUrl(it) }
+            ?.filter(::isValidStreamUrl)
             ?.distinct()
             ?.forEach { hlsUrl ->
                 runCatching {
-                    playlistUtils.extractFromHls(
-                        playlistUrl = hlsUrl,
-                        referer = "$baseUrl/",
-                        videoNameGen = { quality -> "$quality (HLS)" },
-                    )
+                    withContext(Dispatchers.IO) {
+                        playlistUtils.extractFromHls(
+                            playlistUrl = hlsUrl,
+                            referer = "$baseUrl/",
+                            videoNameGen = { quality -> "$quality (HLS)" },
+                        )
+                    }
                 }.getOrNull()?.let(videoList::addAll)
             }
 
-        // 2. Extract MP4 streams
+        // 2. MP4 streams
         val mp4Definitions = flashvars?.mediaDefinitions.orEmpty()
             .filter { it.format.equals("mp4", ignoreCase = true) }
 
         for (def in mp4Definitions) {
-            val url = def.videoUrl ?: continue
-            if (!isValidStreamUrl(url)) continue
+            val url = def.videoUrl?.takeIf(::isValidStreamUrl) ?: continue
             if (url.contains("/video/get_media")) {
-                runCatching {
-                    client.newCall(GET(url, currentHeaders)).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val mediaList = resp.parseAs<List<MediaDefinition>>()
-                            for (media in mediaList) {
-                                val directUrl = media.videoUrl?.takeIf { isValidStreamUrl(it) } ?: continue
-                                val quality = media.qualityString
-                                    ?: RESOLUTION_REGEX.find(directUrl)?.groupValues?.getOrNull(1)?.let { "${it}p" }
-                                    ?: "MP4"
-                                videoList.add(
-                                    Video(
-                                        videoUrl = directUrl,
-                                        videoTitle = "$quality (MP4)",
-                                        headers = currentHeaders,
-                                    ),
-                                )
-                            }
-                        }
-                    }
+                val mediaList = runCatching {
+                    client.get(url, headers).parseAs<List<MediaDefinition>>()
+                }.getOrNull().orEmpty()
+                for (media in mediaList) {
+                    val directUrl = media.videoUrl?.takeIf(::isValidStreamUrl) ?: continue
+                    videoList.add(mp4Video(directUrl, media.qualityString))
                 }
             } else {
-                val quality = def.qualityString
-                    ?: RESOLUTION_REGEX.find(url)?.groupValues?.getOrNull(1)?.let { "${it}p" }
-                    ?: "MP4"
-                videoList.add(
-                    Video(
-                        videoUrl = url,
-                        videoTitle = "$quality (MP4)",
-                        headers = currentHeaders,
-                    ),
-                )
+                videoList.add(mp4Video(url, def.qualityString))
             }
         }
 
-        // 3. Fallback to direct video tag or meta tags
+        // 3. Fallback to meta tags
         if (videoList.isEmpty()) {
             val metaVideo = document.selectFirst(
                 "meta[property=og:video:url], meta[property=og:video], meta[name=twitter:player:stream]",
             )?.attr("content")
             if (!metaVideo.isNullOrBlank() && isValidStreamUrl(metaVideo)) {
-                videoList.add(
-                    Video(
-                        videoUrl = metaVideo,
-                        videoTitle = "Default (MP4)",
-                        headers = currentHeaders,
-                    ),
-                )
+                videoList.add(Video(videoUrl = metaVideo, videoTitle = "Default (MP4)", headers = headers))
             }
         }
 
         return videoList.distinctBy { it.videoUrl }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty().sortVideos()
+    private fun mp4Video(url: String, qualityString: String?): Video {
+        val quality = qualityString
+            ?: RESOLUTION_REGEX.find(url)?.groupValues?.getOrNull(1)?.let { "${it}p" }
+            ?: "MP4"
+        return Video(videoUrl = url, videoTitle = "$quality (MP4)", headers = headers)
+    }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
