@@ -41,7 +41,7 @@ abstract class Tuktukcinema :
 
     // Not lazy, so a domain saved by the old setting moves before the generated baseUrl first reads the preferences
     private val preferences = getPreferences {
-        CustomUrlPreferences.migrate(this, "custom_domain", "https://tuktukhd.com")
+        CustomUrlPreferences.migrate(this, "custom_domain", "https://www.tuktukcinemas.com")
     }
 
     override val supportsLatest = true
@@ -152,7 +152,7 @@ abstract class Tuktukcinema :
         "krakenfiles" in server -> {
             val page = client.newCall(GET(url, headers)).awaitSuccess().useAsJsoup()
             page.select("source").map {
-                Video(it.attr("src"), "Kraken" + customQuality?.let { q -> ": $q" }.orEmpty(), it.attr("src"))
+                Video(videoUrl = it.attr("src"), videoTitle = "Kraken" + customQuality?.let { q -> ": $q" }.orEmpty())
             }
         }
 
