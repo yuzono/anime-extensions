@@ -8,12 +8,8 @@ import okhttp3.OkHttpClient
 class SharedExtractor(private val client: OkHttpClient) {
     fun videoFromUrl(url: String, quality: String): Video? {
         val document = client.newCall(GET(url)).execute().asJsoup()
-        val check = document.select("div.error4shared").text()
-        val videoUrl = document.select("source").attr("src")
-        return if (check.contains("This file is not available any more")) {
-            Video(videoUrl = "https", videoTitle = "no 1video")
-        } else {
-            Video(videoUrl = videoUrl, videoTitle = quality)
-        }
+        if (document.select("div.error4shared").text().contains("This file is not available any more")) return null
+        val videoUrl = document.selectFirst("source")?.absUrl("src")?.takeIf { it.isNotEmpty() } ?: return null
+        return Video(videoUrl = videoUrl, videoTitle = quality)
     }
 }
