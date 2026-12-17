@@ -12,11 +12,12 @@ import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.await
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelFlatMap
@@ -30,12 +31,11 @@ import kotlinx.serialization.json.put
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import java.util.Locale
 
 @Source
 abstract class Hanime :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -185,10 +185,6 @@ abstract class Hanime :
 
     // ── Popular Anime ──────────────────────────────────────────────────
 
-    override fun popularAnimeRequest(page: Int) = throw UnsupportedOperationException()
-
-    override fun popularAnimeParse(response: Response) = throw UnsupportedOperationException()
-
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val allHits = fetchSearchHits()
         return paginateHits(allHits, page, orderBy = "likes", ordering = "desc")
@@ -204,10 +200,6 @@ abstract class Hanime :
         val orderBy: String,
         val ordering: String,
     )
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList) = throw UnsupportedOperationException()
-
-    override fun searchAnimeParse(response: Response) = throw UnsupportedOperationException()
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val (includedTags, blackListedTags, brands, tagsMode, orderBy, ordering) = getSearchParameters(filters)
@@ -226,10 +218,6 @@ abstract class Hanime :
     }
 
     // ── Latest Updates ─────────────────────────────────────────────────
-
-    override fun latestUpdatesRequest(page: Int) = throw UnsupportedOperationException()
-
-    override fun latestUpdatesParse(response: Response) = throw UnsupportedOperationException()
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val allHits = fetchSearchHits()
@@ -402,20 +390,23 @@ abstract class Hanime :
      * markup, so details are built from the cached v11 search dataset
      * (which carries name/cover/brand/description/tags for every video).
      */
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        fetchSearchHits()
-        return buildAnimeFromSlug(extractSlugFromUrl(anime.url)) ?: anime
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val hits = fetchSearchHits()
+        val slug = extractSlugFromUrl(anime.url)
+        return SAnimeUpdate(
+            anime = if (fetchDetails) buildAnimeFromSlug(hits, slug) ?: anime else anime,
+            episodes = if (fetchEpisodes) episodeList(hits, slug, anime.title) else episodes,
+        )
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val slug = response.request.url.pathSegments.lastOrNull()
-            ?.takeUnless { it.isBlank() }
-            ?: return SAnime.create()
-        return buildAnimeFromSlug(slug) ?: SAnime.create()
-    }
-
-    private fun buildAnimeFromSlug(slug: String): SAnime? {
-        val hit = cachedSearchHits?.firstOrNull { it.slug == slug } ?: return null
+    private fun buildAnimeFromSlug(hits: List<HitsModel>, slug: String): SAnime? {
+        val hit = hits.firstOrNull { it.slug == slug } ?: return null
         return SAnime.create().apply {
             title = getTitle(hit.name)
             thumbnail_url = hit.coverUrl
@@ -430,17 +421,11 @@ abstract class Hanime :
 
     // ── Video & Hoster List ───────────────────────────────────────────
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val slug = extractSlugFromUrl(episode.url)
         val videos = fetchHandshakeVideos(slug)
         return videos.toHosterList()
     }
-
-    override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
-
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
 
     /**
      * Fetch video streams via POST /api/v11/handshake on auth.hanime.tv.
@@ -544,11 +529,9 @@ abstract class Hanime :
      * The v8 franchise API is gone, so episodes are derived from the cached
      * search dataset by grouping videos that share the same series title.
      */
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val hits = fetchSearchHits()
-        val slug = extractSlugFromUrl(anime.url)
+    private fun episodeList(hits: List<HitsModel>, slug: String, title: String): List<SEpisode> {
         val current = hits.firstOrNull { it.slug == slug }
-            ?: return listOf(singleEpisode(slug, anime.title))
+            ?: return listOf(singleEpisode(slug, title))
 
         val seriesName = getTitle(current.name)
         val titleFormat = preferences.getString(PREF_EP_TITLE_FORMAT_KEY, PREF_EP_TITLE_FORMAT_DEFAULT) ?: PREF_EP_TITLE_FORMAT_DEFAULT
@@ -571,8 +554,6 @@ abstract class Hanime :
         name = seriesName
         setUrlWithoutDomain("https://hanime.tv/videos/hentai/$slug")
     }
-
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
 
     // ── URL Helpers ───────────────────────────────────────────────────
 
