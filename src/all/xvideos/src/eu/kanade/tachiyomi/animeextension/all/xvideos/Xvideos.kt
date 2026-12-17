@@ -5,125 +5,127 @@ import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
-import okhttp3.Request
-import okhttp3.Response
-import org.jsoup.nodes.Document
+import keiyoushi.utils.useAsJsoup
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Element
 
 @Source
 abstract class Xvideos :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = false
 
     private val preferences by getPreferencesLazy()
 
-    override fun popularAnimeSelector(): String = "div#main div#content div.mozaique.cust-nb-cols > div"
+    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage(newVideosUrl(page))
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/new/$page")
+    // The site's pages count from 0, and the first one has no number in the path
+    private fun newVideosUrl(page: Int): HttpUrl = (if (page == 1) "$baseUrl/" else "$baseUrl/new/${page - 1}").toHttpUrl()
 
-    override fun popularAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(
-            "$baseUrl${element.select("div.thumb-inside div.thumb a").attr("href")}",
-        )
-        anime.title = element.select("div.thumb-under p.title").text()
-        anime.thumbnail_url = element.select("div.thumb-inside div.thumb a img").attr("data-src")
-        return anime
-    }
-
-    override fun popularAnimeNextPageSelector(): String = "a.no-page.next-page"
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val episodes = mutableListOf<SEpisode>()
-        val episode = SEpisode.create().apply {
-            name = "Video"
-            setUrlWithoutDomain(response.request.url.toString())
-            date_upload = System.currentTimeMillis()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val tagFilter = filters.firstInstanceOrNull<Tags>()
+        val url = when {
+            query.isNotBlank() -> baseUrl.toHttpUrl().newBuilder()
+                .addQueryParameter("k", query)
+                .addQueryParameter("p", (page - 1).toString())
+                .build()
+            tagFilter != null && tagFilter.state.isNotBlank() -> baseUrl.toHttpUrl().newBuilder()
+                .addPathSegment("tags")
+                .addPathSegment(tagFilter.state)
+                .apply { if (page > 1) addPathSegment((page - 1).toString()) }
+                .build()
+            else -> newVideosUrl(page)
         }
-        episodes.add(episode)
-
-        return episodes
+        return fetchAnimesPage(url)
     }
 
-    override fun episodeListSelector() = throw Exception("not used")
+    private suspend fun fetchAnimesPage(url: HttpUrl): AnimesPage {
+        val document = client.get(url).useAsJsoup()
+        val animes = document.select(ANIME_SELECTOR).mapNotNull(::animeFromElement)
+        return AnimesPage(animes, document.selectFirst(NEXT_PAGE_SELECTOR) != null)
+    }
 
-    override fun episodeFromElement(element: Element) = throw Exception("not used")
+    // Search results also hold pornstar and channel profiles, which have no title link
+    private fun animeFromElement(element: Element): SAnime? {
+        val titleLink = element.selectFirst("div.thumb-under p.title a") ?: return null
+        return SAnime.create().apply {
+            // Listings may add segments (a listing id, the THUMBNUM placeholder) between the video id and its slug
+            val segments = element.selectFirst("div.thumb-inside div.thumb a")!!.absUrl("href")
+                .toHttpUrl().encodedPathSegments.filter(String::isNotEmpty)
+            url = (if (segments.size > 2) listOf(segments.first(), segments.last()) else segments)
+                .joinToString("/", prefix = "/")
+            title = titleLink.ownText()
+            thumbnail_url = element.select("div.thumb-inside div.thumb a img").attr("data-src")
+        }
+    }
 
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        val sourcesJson = document.select("script:containsData(html5player.setVideoUrl)").toString()
-        val lowQuality = sourcesJson.substringAfter("VideoUrlLow('").substringBefore("')")
-        val hlsQuality = sourcesJson.substringAfter("setVideoHLS('").substringBefore("')")
-        val highQuality = sourcesJson.substringAfter("VideoUrlHigh('").substringBefore("')")
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ) = SAnimeUpdate(
+        anime = if (fetchDetails) fetchAnimeDetails(anime) else anime,
+        episodes = if (fetchEpisodes) {
+            listOf(
+                SEpisode.create().apply {
+                    name = "Video"
+                    url = anime.url
+                    date_upload = System.currentTimeMillis()
+                },
+            )
+        } else {
+            episodes
+        },
+    )
+
+    private suspend fun fetchAnimeDetails(anime: SAnime): SAnime {
+        val document = client.get(getAnimeUrl(anime)).useAsJsoup()
+        return SAnime.create().apply {
+            url = anime.url
+            thumbnail_url = anime.thumbnail_url
+            title = document.selectFirst("h2.page-title")!!.ownText()
+            description = ""
+            author = document.selectFirst("div.video-metadata li.main-uploader span.name")?.text()
+            artist = document.select("div.video-metadata li.model span.name").joinToString { it.text() }
+            genre = document.select("div.video-metadata a.is-keyword").joinToString { it.text() }
+            status = SAnime.COMPLETED
+        }
+    }
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(getEpisodeUrl(episode)).useAsJsoup()
+        val script = document.selectFirst("script:containsData(html5player.setVideoUrl)")?.data()
+            ?: return emptyList()
         return listOf(
-            Video(videoUrl = lowQuality, videoTitle = "Low"),
-            Video(videoUrl = hlsQuality, videoTitle = "HLS"),
-            Video(videoUrl = highQuality, videoTitle = "High"),
-        )
+            "Low" to "setVideoUrlLow",
+            "HLS" to "setVideoHLS",
+            "High" to "setVideoUrlHigh",
+        ).mapNotNull { (quality, setter) ->
+            val videoUrl = script.substringAfter("html5player.$setter('", "").substringBefore("')")
+            if (videoUrl.isEmpty()) return@mapNotNull null
+            Video(videoUrl = videoUrl, videoTitle = quality, headers = headers)
+        }.toHosterList()
     }
-
-    override fun videoListSelector() = throw Exception("not used")
-
-    override fun videoFromElement(element: Element) = throw Exception("not used")
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString("preferred_quality", "HLS")
-        if (quality != null) {
-            val newList = mutableListOf<Video>()
-            var preferred = 0
-            for (video in this) {
-                if (video.videoTitle == quality) {
-                    newList.add(preferred, video)
-                    preferred++
-                } else {
-                    newList.add(video)
-                }
-            }
-            return newList
-        }
-        return this
+        return sortedByDescending { it.videoTitle == quality }
     }
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val tagFilter = filters.find { it is Tags } as Tags
-        return when {
-            query.isNotBlank() -> GET("$baseUrl/?k=$query&p=$page", headers)
-            tagFilter.state.isNotBlank() -> GET("$baseUrl/tags/${tagFilter.state}/$page ")
-            else -> GET("$baseUrl/new/$page", headers)
-        }
-    }
-    override fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
-
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
-
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
-
-    override fun animeDetailsParse(document: Document): SAnime {
-        val anime = SAnime.create()
-        anime.title = document.select("h2.page-title").text()
-        anime.description = ""
-        anime.genre = document.select("div.video-metadata ul li a span").joinToString { it.text() }
-        anime.status = SAnime.COMPLETED
-        return anime
-    }
-
-    override fun latestUpdatesNextPageSelector() = throw Exception("not used")
-
-    override fun latestUpdatesFromElement(element: Element) = throw Exception("not used")
-
-    override fun latestUpdatesRequest(page: Int) = throw Exception("not used")
-
-    override fun latestUpdatesSelector() = throw Exception("not used")
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("Search by text does not affect the filter"),
@@ -140,14 +142,12 @@ abstract class Xvideos :
             entryValues = arrayOf("High", "Low", "HLS")
             setDefaultValue("HLS")
             summary = "%s"
-
-            setOnPreferenceChangeListener { _, newValue ->
-                val selected = newValue as String
-                val index = findIndexOfValue(selected)
-                val entry = entryValues[index] as String
-                preferences.edit().putString(key, entry).commit()
-            }
         }
         screen.addPreference(videoQualityPref)
+    }
+
+    companion object {
+        private const val ANIME_SELECTOR = "div#main div#content div.mozaique.cust-nb-cols > div.thumb-block"
+        private const val NEXT_PAGE_SELECTOR = "a.no-page.next-page"
     }
 }
