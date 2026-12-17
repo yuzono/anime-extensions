@@ -19,11 +19,9 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStreamFilters
-import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
 import keiyoushi.utils.tryParse
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
 import org.jsoup.nodes.Element
 
 @Source
@@ -33,13 +31,13 @@ abstract class AnimeIndo : AnimeStream() {
     override val animeListUrl = "$baseUrl/browse"
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/browse?sort=view&page=$page")
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/browse?sort=view&page=$page"
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/browse?sort=created_at&page=$page")
+    override fun latestUpdatesUrl(page: Int) = "$baseUrl/browse?sort=created_at&page=$page"
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = AnimeIndoFilters.getSearchParameters(filters)
         val multiString = buildString {
             if (params.genres.isNotEmpty()) append(params.genres + "&")
@@ -55,14 +53,13 @@ abstract class AnimeIndo : AnimeStream() {
             if (params.type.isNotBlank()) addQueryParameter("type", params.type)
             if (params.order.isNotBlank()) addQueryParameter("order", params.order)
         }
-        val url = urlBuilder.build().toString().let {
+        return urlBuilder.build().toString().let {
             if (multiString.isNotBlank()) {
                 "$it&$multiString".removeSuffix("&")
             } else {
                 it
             }
         }
-        return GET(url)
     }
 
     override fun searchAnimeSelector() = "div.animepost > div > a"

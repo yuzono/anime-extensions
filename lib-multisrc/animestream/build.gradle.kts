@@ -4,7 +4,7 @@ plugins {
 
 yuzono {
     baseVersionCode = 8
-    libVersion = "14"
+    libVersion = "16"
 
     deeplink {
         path("/..*")

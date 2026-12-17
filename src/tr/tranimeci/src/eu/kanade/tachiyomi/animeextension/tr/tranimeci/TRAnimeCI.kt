@@ -7,30 +7,29 @@ import eu.kanade.tachiyomi.animeextension.tr.tranimeci.TRAnimeCIFilters.StudioFi
 import eu.kanade.tachiyomi.animeextension.tr.tranimeci.TRAnimeCIFilters.TypeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStreamFilters
-import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
+import okhttp3.CacheControl
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.OkHttpClient
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Source
 abstract class TRAnimeCI : AnimeStream() {
-    override val client by lazy {
-        network.client.newBuilder()
-            .addInterceptor(ShittyProtectionInterceptor(network.client))
-            .build()
-    }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(ShittyProtectionInterceptor(network.client))
 
     override fun headersBuilder() = super.headersBuilder().add("Referer", "$baseUrl/")
 
@@ -41,14 +40,14 @@ abstract class TRAnimeCI : AnimeStream() {
     }
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET(baseUrl)
+    override fun popularAnimeUrl(page: Int) = baseUrl
 
     override fun popularAnimeSelector() = "div.releases:contains(Populer) + div.listupd a.tip"
 
     override fun popularAnimeNextPageSelector() = null
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/index?page=$page")
+    override fun latestUpdatesUrl(page: Int) = "$baseUrl/index?page=$page"
 
     override fun latestUpdatesSelector() = "div.releases:contains(Son Güncellenenler) ~ div.listupd a.tip"
 
@@ -60,7 +59,7 @@ abstract class TRAnimeCI : AnimeStream() {
     override fun latestUpdatesNextPageSelector() = "div.hpage > a:last-child[href]"
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = TRAnimeCIFilters.getSearchParameters(filters)
         val url = "$animeListUrl?${params.genres}".toHttpUrl().newBuilder()
             .addIfNotBlank("country[]", params.country)
@@ -70,7 +69,7 @@ abstract class TRAnimeCI : AnimeStream() {
             .addIfNotBlank("name", query)
             .build()
 
-        return GET(url.toString(), headers)
+        return url.toString()
     }
 
     override fun searchAnimeSelector() = "div.advancedsearch a.tip"
@@ -105,7 +104,7 @@ abstract class TRAnimeCI : AnimeStream() {
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response) = super.episodeListParse(response).reversed()
+    override fun episodeListParse(document: Document) = super.episodeListParse(document).reversed()
 
     override fun episodeFromElement(element: Element) = SEpisode.create().apply {
         setUrlWithoutDomain(element.attr("abs:href"))
@@ -121,8 +120,8 @@ abstract class TRAnimeCI : AnimeStream() {
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
-        val doc = response.useAsJsoup()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val doc = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
         val script = doc.selectFirst("script:containsData(let video_source)")!!.data()
         return script.substringAfter("[").substringBefore("]")
             .split("{")
@@ -132,6 +131,7 @@ abstract class TRAnimeCI : AnimeStream() {
                 val url = it.substringAfter("url\":\"").substringBefore('"')
                 Video(videoUrl = url, videoTitle = quality, headers = headers)
             }
+            .toHosterList()
     }
 
     // ============================= Utilities ==============================

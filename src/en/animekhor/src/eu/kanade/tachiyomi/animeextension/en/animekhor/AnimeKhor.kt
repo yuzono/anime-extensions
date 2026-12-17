@@ -15,8 +15,6 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
 import keiyoushi.annotation.Source
 import keiyoushi.utils.tryParse
-import keiyoushi.utils.useAsJsoup
-import okhttp3.Response
 import org.jsoup.nodes.Document
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -32,11 +30,10 @@ abstract class AnimeKhor : AnimeStream() {
 
     // ============================== Episodes ==============================
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val doc = response.useAsJsoup()
-        val episodes = doc.select(episodeListSelector()).map(::episodeFromElement)
+    override fun episodeListParse(document: Document): List<SEpisode> {
+        val episodes = document.select(episodeListSelector()).map(::episodeFromElement)
         val firstEp = episodes.firstOrNull() ?: return episodes
-        val latestUploadDate = doc.selectFirst("time[itemprop=dateModified]")?.attr("datetime")
+        val latestUploadDate = document.selectFirst("time[itemprop=dateModified]")?.attr("datetime")
             ?.let { SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.ENGLISH).tryParse(it) }
             ?: 0L
         if (latestUploadDate > 0L) {

@@ -18,11 +18,10 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStreamFilters
-import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
+import okhttp3.OkHttpClient
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -35,17 +34,13 @@ abstract class AsyaAnimeleri : AnimeStream() {
         SimpleDateFormat("MMMM dd, yyyy", Locale("tr"))
     }
 
-    override val client by lazy {
-        network.client.newBuilder()
-            .addInterceptor(ShittyProtectionInterceptor(network.client))
-            .build()
-    }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(ShittyProtectionInterceptor(network.client))
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = AsyaAnimeleriFilters.getSearchParameters(filters)
         return if (query.isNotEmpty()) {
-            GET("$baseUrl/page/$page/?s=$query")
+            textSearchUrl(page, query)
         } else {
             val additional = params.run { listOf(genres, studios, countries, networks) }
                 .filter(String::isNotBlank)
@@ -58,7 +53,7 @@ abstract class AsyaAnimeleri : AnimeStream() {
                 .addIfNotBlank("order", params.order)
                 .build()
 
-            GET(url.toString(), headers)
+            url.toString()
         }
     }
 
