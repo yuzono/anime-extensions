@@ -6,8 +6,8 @@ plugins {
 
 yuzono {
     name = "Animelib"
-    versionCode = 18
-    contentWarning = ContentWarning.NSFW
+    versionCode = 21
+    contentWarning = ContentWarning.MIXED
     libVersion = "14"
 
     source {
@@ -15,7 +15,6 @@ yuzono {
         baseUrl {
             mirrors(
                 "https://animelib.org/ru",
-                "https://v3.animelib.org/ru",
                 "https://v4.animelib.org/ru",
                 "https://v5.animelib.org/ru",
             )
