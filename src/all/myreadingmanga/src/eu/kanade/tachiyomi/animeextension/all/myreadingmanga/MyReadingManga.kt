@@ -11,47 +11,46 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.await
-import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.LazyMutable
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.applicationContext
 import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.tryParse
+import keiyoushi.utils.useAsJsoup
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.Interceptor
-import okhttp3.Request
+import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import uy.kohesive.injekt.api.get
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Source
 abstract class MyReadingManga :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     /*
      *  ========== Basic Info ==========
      */
-    private val siteLang: String
-        get() = siteLanguages.getValue(lang).siteLang
-
-    private val latestLang: String
-        get() = siteLanguages.getValue(lang).latestLang
+    private val langSlug: String
+        get() = siteLanguages.getValue(lang).latestLang.lowercase()
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("User-Agent", "Mozilla/5.0 (Linux; Android 13; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.7258.159 Mobile Safari/537.36")
@@ -74,17 +73,15 @@ abstract class MyReadingManga :
         )
     }
 
-    override val client = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request()
-            val headers = request.headers.newBuilder().apply {
-                removeAll("X-Requested-With")
-            }.build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
+        val request = chain.request()
+        val headers = request.headers.newBuilder().apply {
+            removeAll("X-Requested-With")
+        }.build()
 
-            chain.proceed(request.newBuilder().headers(headers).build())
-        }
+        chain.proceed(request.newBuilder().headers(headers).build())
+    }
         .addInterceptor(::loginInterceptor)
-        .build()
 
     override val supportsLatest = true
 
@@ -160,40 +157,33 @@ abstract class MyReadingManga :
     /*
      *  ========== Popular - Random ==========
      */
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/popular/popular-videos", headers)
-
-    override fun popularAnimeNextPageSelector() = null
-    override fun popularAnimeSelector() = ".wpp-list li:has(img[src*=vlcsnap])"
-    override fun popularAnimeFromElement(element: Element) = buildAnime(element.select(".wpp-post-title").first()!!, element.select(".wpp-thumbnail").first())
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val document = client.get("$baseUrl/popular/popular-videos").useAsJsoup()
         cacheAssistant()
-        return super.popularAnimeParse(response)
+        val animes = document.select(".PopularVideos .wpp-list li").map { element ->
+            buildAnime(element.select(".wpp-post-title").first()!!, element.select(".wpp-thumbnail").first())
+        }
+        return AnimesPage(animes, false)
     }
 
     /*
      * ========== Latest ==========
      */
-    @SuppressLint("DefaultLocale")
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val uri = Uri.parse(baseUrl).buildUpon()
-            .appendQueryParameter("ep_filter_lang", latestLang.lowercase())
+            .appendQueryParameter("ep_filter_lang", langSlug)
             .appendQueryParameter("ep_filter_category", "video")
             .appendQueryParameter("s", "")
         if (page > 1) {
             uri.appendQueryParameter("paged", page.toString())
         }
-        return GET(uri.toString(), headers)
+        return fetchSearchPage(uri.toString())
     }
-
-    override fun latestUpdatesNextPageSelector(): String? = "li.pagination-next"
-    override fun latestUpdatesSelector() = "article.category-video"
-    override fun latestUpdatesFromElement(element: Element) = buildAnime(element.select("a.entry-title-link").first()!!, element.select("a.entry-image-link img").first())
-    override fun latestUpdatesParse(response: Response) = searchAnimeParse(response)
 
     /*
      * ========== Search ==========
      */
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
 
         val uri = Uri.parse("$baseUrl/page/$page/").buildUpon()
@@ -202,15 +192,16 @@ abstract class MyReadingManga :
         filterList.filterIsInstance<UriFilter>().forEach { filter ->
             filter.addToUri(uri)
         }
-        return GET(uri.toString(), headers)
+        return fetchSearchPage(uri.toString())
     }
 
-    override fun searchAnimeNextPageSelector(): String? = "li.pagination-next"
-    override fun searchAnimeSelector() = "article.category-video"
-    override fun searchAnimeFromElement(element: Element) = buildAnime(element.select("a.entry-title-link").first()!!, element.select("a.entry-image-link img").first())
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private suspend fun fetchSearchPage(url: String): AnimesPage {
+        val document = client.get(url).useAsJsoup()
         cacheAssistant()
-        return super.searchAnimeParse(response)
+        val animes = document.select("article.category-video").map { element ->
+            buildAnime(element.select("a.entry-title-link").first()!!, element.select("a.entry-image-link img").first())
+        }
+        return AnimesPage(animes, document.selectFirst("li.pagination-next") != null)
     }
 
     /*
@@ -218,7 +209,7 @@ abstract class MyReadingManga :
      */
     private fun buildAnime(titleElement: Element, thumbnailElement: Element?): SAnime {
         val anime = SAnime.create().apply {
-            setUrlWithoutDomain(titleElement.attr("href"))
+            setUrlWithoutDomain(titleElement.absUrl("href"))
             title = cleanTitle(titleElement.text())
             thumbnailElement?.getImage()?.getThumbnail()?.let { thumbnail_url = it }
         }
@@ -254,17 +245,29 @@ abstract class MyReadingManga :
         return cleanedTitle.replace(Regex("\\s+"), " ").trim()
     }
 
-    // Anime Details
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val needCover = anime.thumbnail_url?.let { url ->
-            client.newCall(GET(url, headers)).await().use { !it.isSuccessful }
-        } ?: true
+    /*
+     * ========== Anime details and episodes ==========
+     */
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
 
-        val response = client.newCall(animeDetailsRequest(anime)).awaitSuccess()
-        return animeDetailsParse(response.asJsoup(), needCover).apply { initialized = true }
+        val document = client.get(baseUrl + anime.url).useAsJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
+            episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
+        )
     }
 
-    private suspend fun animeDetailsParse(document: Document, needCover: Boolean = true): SAnime = SAnime.create().apply {
+    private fun animeDetailsParse(document: Document, anime: SAnime): SAnime = SAnime.create().apply {
+        url = anime.url
+        thumbnail_url = document.selectFirst("meta[property=og:image]")?.absUrl("content")
+            ?.takeIf { it.isNotEmpty() }
+            ?: anime.thumbnail_url
         title = cleanTitle(document.select("h1").text())
         author = document.select(".entry-terms a[href*=artist]").firstOrNull()?.text()
         artist = author
@@ -284,35 +287,17 @@ abstract class MyReadingManga :
             "Hiatus" -> SAnime.ON_HIATUS
             else -> SAnime.UNKNOWN
         }
-
-        if (needCover) {
-            client.newCall(GET("$baseUrl/search/?search=${document.location()}", headers))
-                .awaitSuccess()
-                .use { response ->
-                    response.asJsoup().selectFirst("div.wdm_results div.p_content img")
-                        ?.getImage()?.getThumbnail()
-                        ?.let { thumbnail_url = it }
-                }
-        }
     }
 
-    override fun animeDetailsParse(document: Document) = throw UnsupportedOperationException()
-
-    /*
-     * ========== Building episodes from element ==========
-     */
-    override fun episodeListSelector() = "a[class=page-numbers]"
-
     @SuppressLint("DefaultLocale")
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
+    private fun episodeListParse(document: Document): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
 
-        val date = parseDate(document.select(".entry-time").text())
+        val date = dateFormat.tryParse(document.selectFirst(".entry-time")?.text())
         // create first episode since its on main anime page
         episodes.add(createEpisode("1", document.baseUri(), date, "Ep. 1"))
         // see if there are multiple episodes or not
-        val lastEpisodeNumber = document.select(episodeListSelector()).last()?.text()?.toIntOrNull()
+        val lastEpisodeNumber = document.select("a[class=page-numbers]").last()?.text()?.toIntOrNull()
         if (lastEpisodeNumber != null) {
             // There are entries with more episodes but those never show up,
             // so we take the last one and loop it to get all hidden ones.
@@ -324,7 +309,7 @@ abstract class MyReadingManga :
         return episodes.reversed()
     }
 
-    private fun parseDate(date: String): Long = SimpleDateFormat("MMM dd, yyyy", Locale.US).parse(date)?.time ?: 0
+    private val dateFormat = SimpleDateFormat("MMM dd, yyyy", Locale.US)
 
     private fun createEpisode(pageNumber: String, animeUrl: String, date: Long, epname: String): SEpisode {
         val episode = SEpisode.create()
@@ -334,20 +319,12 @@ abstract class MyReadingManga :
         return episode
     }
 
-    override fun episodeFromElement(element: Element) = throw UnsupportedOperationException()
-
     /*
-     * ========== Building videos from element ==========
+     * ========== Videos ==========
      */
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.get(baseUrl + episode.url, ensureSuccess = false).use(::videoListParse).toHosterList()
 
-    override fun videoListSelector(): String = "div.video-container-ads video source"
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
-    override fun videoUrlParse(response: Response): String = response.asJsoup().selectFirst(videoListSelector())?.attr("src")
-        ?: throw Exception("No video URL found")
-
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videoListParse(response: Response): List<Video> {
         if (!response.isSuccessful) {
             if (response.code == 403) {
                 throw Exception("Download the episode before watching (Error 403)")
@@ -355,7 +332,8 @@ abstract class MyReadingManga :
             throw Exception("Failed to fetch video list: HTTP ${response.code}")
         }
 
-        val videoUrl = videoUrlParse(response)
+        val videoUrl = response.asJsoup().selectFirst("div.video-container-ads video source")?.absUrl("src")
+            ?: throw Exception("No video URL found")
         if (videoUrl.isEmpty()) return emptyList()
 
         val cookieManager = CookieManager.getInstance()
@@ -381,38 +359,19 @@ abstract class MyReadingManga :
      * tag/genre/pairing/etc xml sitemaps. Filters could be populated from those instead of HTML pages
      */
     private var filtersCached = false
-    private var mainPage = ""
     private var searchPage = ""
 
     // Grabs page containing filters and puts it into cache
-    private fun filterAssist(url: String): String {
-        return client.newCall(GET(url, headers)).execute().use {
-            if (!it.isSuccessful) return ""
-            it.body.string()
-        }
+    private suspend fun filterAssist(url: String): String = client.get(url, ensureSuccess = false).use {
+        if (!it.isSuccessful) return ""
+        it.body.string()
     }
 
-    private fun cacheAssistant() {
+    private suspend fun cacheAssistant() {
         if (!filtersCached) {
-            mainPage = filterAssist(baseUrl)
             searchPage = filterAssist("$baseUrl/?s=")
             filtersCached = true
         }
-    }
-
-    // Parses main page for filters
-    private fun getFiltersFromMainPage(@Suppress("SameParameterValue") filterTitle: String): List<MrmFilter> {
-        val document = if (mainPage == "") {
-            filtersCached = false
-            null
-        } else {
-            filtersCached = true
-            Jsoup.parse(mainPage)
-        }
-        val parent = document?.select(".widget-title")?.firstOrNull { it.text() == filterTitle }?.parent()
-        return parent?.select(".tag-cloud-link")
-            ?.map { MrmFilter(it.text(), it.attr("href").split("/").reversed()[1]) }
-            ?: listOf(MrmFilter("Press 'Reset' to load filters", ""))
     }
 
     // Parses search page for filters
@@ -437,9 +396,9 @@ abstract class MyReadingManga :
 
     // Generates the filter lists for app
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        EnforceLanguageFilter(siteLang),
+        EnforceLanguageFilter(langSlug),
         SearchSortTypeList(getFiltersFromSearchPage("Sort by", true)),
-        GenreFilter(getFiltersFromMainPage("Genres")),
+        GenreFilter(getFiltersFromSearchPage("Genre")),
         CatFilter(getFiltersFromSearchPage("Category")),
         TagFilter(getFiltersFromSearchPage("Tag")),
         ArtistFilter(getFiltersFromSearchPage("Circle/ artist")),
@@ -447,11 +406,11 @@ abstract class MyReadingManga :
         StatusFilter(getFiltersFromSearchPage("Status")),
     )
 
-    private class EnforceLanguageFilter(val siteLang: String) :
+    private class EnforceLanguageFilter(val langSlug: String) :
         AnimeFilter.CheckBox("Enforce language", true),
         UriFilter {
         override fun addToUri(uri: Uri.Builder) {
-            if (state) uri.appendQueryParameter("ep_filter_lang", siteLang)
+            if (state) uri.appendQueryParameter("ep_filter_lang", langSlug)
         }
     }
 
