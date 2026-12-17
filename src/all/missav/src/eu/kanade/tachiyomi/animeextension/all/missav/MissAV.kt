@@ -22,8 +22,8 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.stream.StreamInterceptor
-import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
@@ -198,7 +198,6 @@ abstract class MissAV :
 
     // Blocking: the HD cover lookup makes its own requests
     private fun animeDetailsParse(document: Document): SAnime {
-
         val jpTitle = document.select("div.text-secondary span:contains(title) + span").text()
         val siteCover = document.selectFirst("video.player")?.attr("abs:data-poster")
 
