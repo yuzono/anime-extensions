@@ -11,27 +11,29 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.torrentutils.TorrentUtils
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.SocketTimeoutException
+import java.net.URLEncoder
 import java.util.Locale
 
 @Source
 abstract class PTorrent :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     private val preferences by getPreferencesLazy()
@@ -42,10 +44,9 @@ abstract class PTorrent :
         .add("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/page/$page", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/page/$page", headers).use { listParse(it.asJsoup()) }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
+    private fun listParse(document: Document): AnimesPage {
         val animeList = document.select("div.image-container div.image-wrapper").map { animeFromElement(it) }
         val hasNext = document.selectFirst("div.pagination a:contains(Next)") != null
         return AnimesPage(animeList, hasNext)
@@ -59,26 +60,20 @@ abstract class PTorrent :
         return anime
     }
 
-    // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val url = query.toHttpUrlOrNull()
         if (url != null && url.host.removePrefix("www.") == baseUrl.toHttpUrl().host.removePrefix("www.")) {
             val path = url.encodedPath
             if (!path.endsWith(".html")) throw Exception("Unsupported url")
-            val response = client.get(baseUrl + path, headers)
-            return searchAnimeByUrlParse(response, path)
+            val document = client.get(baseUrl + path, headers).use { it.asJsoup() }
+            return searchAnimeByUrlParse(document, path)
         }
 
-        return super.getSearchAnime(page, query, filters)
+        return client.get(searchUrl(page, query, filters), headers).use { listParse(it.asJsoup()) }
     }
 
-    private fun searchAnimeByUrlParse(response: Response, path: String): AnimesPage {
-        val document = response.asJsoup()
+    private fun searchAnimeByUrlParse(document: Document, path: String): AnimesPage {
         val title = document.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotEmpty() }
             ?: throw Exception("Anime not found")
         val anime = animeDetailsParse(document).apply {
@@ -97,29 +92,39 @@ abstract class PTorrent :
         return "$baseUrl/mini/${segments[1]}/${file.substringBeforeLast('.')}-500.${file.substringAfterLast('.')}"
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val encodedQuery = query.replace(" ", "+")
+    private fun searchUrl(page: Int, query: String, filters: AnimeFilterList): String {
+        val encodedQuery = URLEncoder.encode(query, "UTF-8")
         val cat = filters.firstNotNullOfOrNull { filter ->
             if (filter is CategoriesList) getCategory()[filter.state].id else 0
         }.toString()
 
         return if (query.isNotEmpty()) {
-            GET("$baseUrl/s.php?search=$encodedQuery&page=$page", headers)
+            "$baseUrl/s.php?search=$encodedQuery&page=$page"
         } else {
-            GET("$baseUrl/catalog/$cat/page/$page", headers)
+            "$baseUrl/catalog/$cat/page/$page"
         }
-    }
-
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        if (response.request.url.encodedPath.endsWith(".html")) {
-            val path = response.request.url.encodedPath
-            return searchAnimeByUrlParse(response, path)
-        }
-        return popularAnimeParse(response)
     }
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(response: Response): SAnime = animeDetailsParse(response.asJsoup())
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK)
+                .use { animeDetailsParse(it.asJsoup()) }
+                .apply {
+                    url = anime.url
+                    title = anime.title
+                    thumbnail_url = anime.thumbnail_url
+                }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) episodeList(anime) else episodes,
+    )
 
     private fun animeDetailsParse(document: Document): SAnime {
         val anime = SAnime.create()
@@ -130,23 +135,19 @@ abstract class PTorrent :
         return anime
     }
 
-    override fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url
-
     override fun getEpisodeUrl(episode: SEpisode): String = if (episode.url.startsWith("magnet:")) episode.url else baseUrl + episode.url
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val document = client.get(baseUrl + anime.url, headers).asJsoup()
+    private suspend fun episodeList(anime: SAnime): List<SEpisode> {
+        val document = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
         val downloadButtonUrl = document.select("div.download-container a.download-button").attr("href")
-        val downloadPage = client.get("$baseUrl$downloadButtonUrl", headers).asJsoup()
+        val downloadPage = client.get("$baseUrl$downloadButtonUrl", headers).use { it.asJsoup() }
         val torrentFileUrl = downloadPage.select("a.download-button").attr("href")
 
         if (torrentFileUrl.isEmpty()) throw Exception("No Torrent Found!")
 
         return try {
-            val torrent = TorrentUtils.getTorrentInfo(torrentFileUrl, "torrent")
+            val torrent = withContext(Dispatchers.IO) { TorrentUtils.getTorrentInfo(torrentFileUrl, "torrent") }
             val torrentMagnetLink = "magnet:?xt=urn:btih:${torrent.hash}&dn=${torrent.hash}"
             var torrentTrackers = fetchTrackers().split("\n").filter { it.isNotBlank() }.joinToString("&tr=", "&tr=")
             torrentTrackers += torrent.trackers.filter { it.isNotBlank() }.joinToString("&tr=", "&tr=")
@@ -187,18 +188,16 @@ abstract class PTorrent :
 
     private suspend fun fetchTrackers(): String = try {
         client.get("https://raw.githubusercontent.com/ngosang/trackerslist/refs/heads/master/trackers_all_http.txt", Headers.headersOf())
-            .body.string().trim()
+            .use { it.body.string() }.trim()
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         FALLBACK_TRACKERS
     }
 
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
     // ============================ Video Links =============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> = listOf(
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
         Hoster(
             hosterName = "Torrent",
             videoList = listOf(
@@ -209,10 +208,6 @@ abstract class PTorrent :
             ),
         ),
     )
-
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
-    override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         SwitchPreferenceCompat(screen.context).apply {
