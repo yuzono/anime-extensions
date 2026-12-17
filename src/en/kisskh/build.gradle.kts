@@ -1,11 +1,13 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "KissKH"
-    versionCode = 10
-    contentWarning = ContentWarning.NSFW
+    versionCode = 13
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
@@ -16,7 +18,6 @@ yuzono {
                 "https://kisskh.do",
                 "https://kisskh.co",
                 "https://kisskh.id",
-                "https://kisskh.la",
                 "https://kisskh.is",
             )
         }

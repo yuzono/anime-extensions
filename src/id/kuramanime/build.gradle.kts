@@ -1,16 +1,18 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "Kuramanime"
-    versionCode = 24
+    versionCode = 27
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
     source {
         lang = "id"
-        baseUrl = "https://v8.kuramanime.tel"
+        baseUrl = "https://v20.kuramanime.ing"
     }
 }
 

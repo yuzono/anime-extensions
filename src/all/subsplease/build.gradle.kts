@@ -1,12 +1,14 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "Subsplease"
-    versionCode = 8
+    versionCode = 9
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     torrent = true
 
     source {

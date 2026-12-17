@@ -1,16 +1,18 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "Animerco"
-    versionCode = 60
+    versionCode = 62
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
     source {
         lang = "ar"
-        baseUrl = "https://zeta.animerco.org"
+        baseUrl = "https://jet.animerco.org"
     }
 }
 

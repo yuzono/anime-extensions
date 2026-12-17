@@ -1,16 +1,18 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "CineCalidad"
-    versionCode = 38
+    versionCode = 41
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
     source {
         lang = "es"
-        baseUrl = "https://www.cinecalidad.ec"
+        baseUrl = "https://www.cinecalidad.am"
     }
 }
 

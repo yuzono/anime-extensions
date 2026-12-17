@@ -1,16 +1,18 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "MhdFlix"
-    versionCode = 25
+    versionCode = 28
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
     source {
         lang = "es"
-        baseUrl = "https://ww1.mhdflix.com"
+        baseUrl = "https://ww2.mhdflix.com"
     }
 }
 

@@ -1,10 +1,12 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "KickAssAnime"
-    versionCode = 63
+    versionCode = 65
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
@@ -15,7 +17,7 @@ yuzono {
         baseUrl {
             mirrors(
                 "https://kaa.lt",
-                "https://kaa.to",
+                // Removed https://kaa.to as it redirects to kaa.lt
                 // Removed https://kaa.si as its certificate expired, leading to SSL errors
                 // Removed https://kaa.rs, https://kickass-anime.ro and https://kickass-anime.ru as their domains expired
             )

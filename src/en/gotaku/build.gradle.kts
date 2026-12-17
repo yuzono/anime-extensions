@@ -1,20 +1,28 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "Gotaku"
-    versionCode = 7
+    versionCode = 13
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
+    // Mirror list: https://igotaku.to
     source {
         lang = "en"
-        baseUrl = "https://gotaku.to"
+        baseUrl {
+            mirrors(
+                "https://gotaku.to",
+                "https://gotaku.ch",
+                "https://gotaku.li",
+            )
+        }
     }
 }
 
 dependencies {
-    implementation("com.github.komikku-app.nanohttpd:nanohttpd:gradle-upgrade-SNAPSHOT")
     implementation(project(":lib:playlistutils"))
 }

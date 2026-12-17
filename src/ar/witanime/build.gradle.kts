@@ -1,10 +1,12 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "WIT ANIME"
-    versionCode = 66
+    versionCode = 68
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -12,10 +14,8 @@ yuzono {
         lang = "ar"
         baseUrl {
             mirrors(
+                "https://www.witanime.net",
                 "https://witanime.site",
-                "https://witanime.cyou",
-                "https://witanime.pics",
-                "https://witanime.com",
             )
         }
     }

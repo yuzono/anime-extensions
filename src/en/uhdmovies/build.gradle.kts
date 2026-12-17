@@ -1,15 +1,24 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "UHD Movies"
-    versionCode = 19
+    versionCode = 22
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
+    // Current domain: https://modlist.in/?type=uhdmovies
     source {
         lang = "en"
-        baseUrl = "https://uhdmovies.vip"
+        baseUrl {
+            custom("https://uhdmovies.ceo")
+        }
     }
+}
+
+dependencies {
+    implementation(project(":lib:drivelinkresolver"))
 }

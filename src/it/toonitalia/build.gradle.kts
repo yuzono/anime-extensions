@@ -1,16 +1,18 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "Toonitalia"
-    versionCode = 38
+    versionCode = 40
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
     source {
         lang = "it"
-        baseUrl = "https://toonitalia.green"
+        baseUrl = "https://toonitalia.xyz"
     }
 }
 

@@ -1,18 +1,20 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "LaMovie"
-    versionCode = 2
+    versionCode = 5
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "dopeflix"
 
     source {
         lang = "es"
         id = 5419283741928374105L
-        baseUrl = "https://la.movie"
+        baseUrl = "https://lamovie.org"
     }
 }
 

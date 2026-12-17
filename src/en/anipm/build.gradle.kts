@@ -1,16 +1,18 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "AniPM"
-    versionCode = 7
+    versionCode = 10
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://ani.pm"
+        baseUrl = "https://anipm.pk"
     }
 }
 

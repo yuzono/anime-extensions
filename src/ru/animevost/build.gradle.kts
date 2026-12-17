@@ -1,10 +1,12 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "Animevost"
-    versionCode = 10
+    versionCode = 12
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
@@ -15,6 +17,6 @@ yuzono {
     source {
         name = "Animevost Mirror"
         lang = "ru"
-        baseUrl = "https://v13.vost.pw"
+        baseUrl = "https://v14.vost.pw"
     }
 }

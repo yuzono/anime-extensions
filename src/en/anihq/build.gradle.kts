@@ -1,10 +1,12 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "AniHQ"
-    versionCode = 4
+    versionCode = 6
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
@@ -22,4 +24,5 @@ yuzono {
 dependencies {
     implementation(project(":lib:voeextractor"))
     implementation(project(":lib:pixeldrainextractor"))
+    implementation(project(":lib:uqloadextractor"))
 }

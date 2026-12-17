@@ -1,16 +1,18 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "Vostfree"
-    versionCode = 43
+    versionCode = 45
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
     source {
         lang = "fr"
-        baseUrl = "https://vostfree.ws"
+        baseUrl = "https://ipv4.vostfree.ws"
     }
 }
 

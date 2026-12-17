@@ -18,7 +18,7 @@ data class BrowseResponse(
         val titles: List<TitleObject> = emptyList(),
         val totalCount: Int? = null,
         val scws_url: String? = null, // https://vixcloud.co
-        val cdn_url: String? = null, // https://cdn.streamingunity.fun
+        val cdn_url: String? = null, // https://cdn.streamingunity.day
     )
 }
 
@@ -215,8 +215,16 @@ data class SingleShowResponse(
 @Serializable
 class StreamServer(
     val url: String,
+    val name: String? = null,
     private val active: JsonPrimitive? = null,
 ) {
     // `active` is not always a keyword - live pages emit the number 1 for the selected mirror.
     val isActive get() = active?.content == "true" || active?.content == "1"
 }
+
+@Serializable
+class HosterData(
+    val playlistUrl: String,
+    val fallbackUrl: String?,
+    val warmUp: Boolean,
+)

@@ -1,11 +1,13 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "AnimeKai (Unoriginal)"
-    versionCode = 0
-    contentWarning = ContentWarning.SAFE
+    versionCode = 3
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
     theme = "anikototheme"
 
@@ -15,8 +17,6 @@ yuzono {
             mirrors(
                 "https://animekaitv.to",
                 "https://anikaitv.to",
-                "https://animekai.se",
-                "https://anikai.se",
             )
         }
     }

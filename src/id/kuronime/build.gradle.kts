@@ -1,16 +1,19 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "Kuronime"
-    versionCode = 13
+    versionCode = 15
     contentWarning = ContentWarning.SAFE
     libVersion = "14"
 
     source {
         lang = "id"
-        baseUrl = "https://tv1.kuronime.vip"
+        // https://kuronime.net is the index page (portal)
+        baseUrl = "https://kuronime.sbs"
     }
 }
 

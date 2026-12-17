@@ -1,16 +1,19 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "Oploverz"
-    versionCode = 29
+    versionCode = 31
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "id"
-        baseUrl = "https://oploverz.site"
+        // Portal: https://oploverz.mov
+        baseUrl = "https://aku.oploverz.diy"
     }
 }
 

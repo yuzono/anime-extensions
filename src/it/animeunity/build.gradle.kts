@@ -1,15 +1,23 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
 plugins {
     alias(kei.plugins.extension)
 }
 
 yuzono {
     name = "AnimeUnity"
-    versionCode = 9
+    versionCode = 11
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "it"
-        baseUrl = "https://www.animeunity.so"
+        baseUrl {
+            custom("https://animeunity.cx")
+        }
     }
+}
+
+dependencies {
+    implementation(project(":lib:playlistutils"))
 }
