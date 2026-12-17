@@ -27,8 +27,8 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
-import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelMapNotNull
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
@@ -213,7 +213,6 @@ abstract class JavGuru :
     }
 
     private fun animeDetailsParse(document: Document): SAnime {
-
         val javId = document.selectFirst(".infoleft li:contains(code)")?.ownText()
         val siteCover = document.select(".large-screenshot img").attr("abs:src")
 
@@ -248,19 +247,19 @@ abstract class JavGuru :
     }
 
     private fun relatedAnimeListParse(document: Document): List<SAnime> = document.select("div.woo-sc-related-posts li").map { element ->
-            SAnime.create().apply {
-                element.select("a.thumbnail").let { a ->
-                    getIDFromUrl(a)?.let { url = it }
-                        ?: setUrlWithoutDomain(a.attr("href"))
+        SAnime.create().apply {
+            element.select("a.thumbnail").let { a ->
+                getIDFromUrl(a)?.let { url = it }
+                    ?: setUrlWithoutDomain(a.attr("href"))
+            }
+            element.select("img").let {
+                title = it.attr("alt").ifBlank {
+                    element.select("a.related-title").attr("title")
                 }
-                element.select("img").let {
-                    title = it.attr("alt").ifBlank {
-                        element.select("a.related-title").attr("title")
-                    }
-                    thumbnail_url = it.attr("abs:src")
-                }
+                thumbnail_url = it.attr("abs:src")
             }
         }
+    }
 
     // ========================= Episodes =========================
 
