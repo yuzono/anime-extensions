@@ -16,16 +16,19 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
@@ -33,7 +36,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 
 @Source
 abstract class BLZone :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -59,10 +62,8 @@ abstract class BLZone :
     }
 
     // ---- POPULAR ----
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/trending/", headers)
-
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val document = client.get("$baseUrl/trending/", headers).use { it.asJsoup() }
         val animeList = document.select("#dt-tvshows .item.tvshows, #dt-movies .item.tvshows")
             .map { popularAnimeFromElement(it) }
         return AnimesPage(animeList, hasNextPage = false)
@@ -80,29 +81,15 @@ abstract class BLZone :
     }
 
     // ---- LATEST ----
-    override fun latestUpdatesRequest(page: Int): Request {
-        val animePageUrl = if (page == 1) "$baseUrl/anime/" else "$baseUrl/anime/page/$page/"
-        return GET(animePageUrl, headers)
-    }
-
-    override fun latestUpdatesParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
-        val animeList = document.select(".items.full .item.tvshows")
-            .map { latestAnimeFromElement(it) }
-        return AnimesPage(animeList, hasNextPage = hasNextPage(document))
-    }
-
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val animePageUrl = if (page == 1) "$baseUrl/anime/" else "$baseUrl/anime/page/$page/"
-        val response = client.get(animePageUrl, headers)
-        val document = response.asJsoup()
+        val document = client.get(animePageUrl, headers).use { it.asJsoup() }
         val animeList = document.select(".items.full .item.tvshows")
             .map { latestAnimeFromElement(it) }.toMutableList()
 
         if (page == 1) {
             try {
-                val doramaResponse = client.get("$baseUrl/dorama/", headers)
-                val doramaItems = doramaResponse.asJsoup()
+                val doramaItems = client.get("$baseUrl/dorama/", headers).use { it.asJsoup() }
                     .select(".items.full .item.tvshows")
                     .map { latestAnimeFromElement(it) }
                 animeList.addAll(doramaItems)
@@ -118,8 +105,8 @@ abstract class BLZone :
     private fun hasNextPage(document: Document): Boolean = document.selectFirst(".pagination span.current + a") != null
 
     // ---- SEARCH ----
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val typeFilter = filters.filterIsInstance<TypeFilter>().firstOrNull()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val typeFilter = filters.firstInstanceOrNull<TypeFilter>()
         val url = baseUrl.toHttpUrl()
             .newBuilder().apply {
                 if (typeFilter != null && !typeFilter.isDefault()) {
@@ -132,11 +119,7 @@ abstract class BLZone :
                 addQueryParameter("s", query.trim())
             }
             .build()
-        return GET(url, headers)
-    }
-
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
+        val document = client.get(url, headers).use { it.asJsoup() }
         val animeList = document.select(".search-page .result-item article").map { searchAnimeFromElement(it) }
         return AnimesPage(animeList, hasNextPage = hasNextPage(document))
     }
@@ -152,9 +135,26 @@ abstract class BLZone :
     }
 
     // ---- DETAILS ----
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
-        val anime = SAnime.create()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val document = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        return SAnimeUpdate(
+            anime = if (fetchDetails) {
+                animeDetailsParse(document, anime.title).apply { url = anime.url }
+            } else {
+                anime
+            },
+            episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
+        )
+    }
+
+    private fun animeDetailsParse(document: Document, currentTitle: String): SAnime {
+        val anime = SAnime.create().apply { title = currentTitle }
         val poster = document.selectFirst(".sheader .poster img")
         (document.selectFirst(".sheader .data h1")?.text() ?: poster?.attr("alt"))?.let {
             anime.title = it
@@ -172,10 +172,7 @@ abstract class BLZone :
     }
 
     // ---- EPISODES ----
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        return document.select("#episodes ul.episodios2 > li").map { episodeFromElement(it) }.reversed()
-    }
+    private fun episodeListParse(document: Document): List<SEpisode> = document.select("#episodes ul.episodios2 > li").map { episodeFromElement(it) }.reversed()
 
     private fun episodeFromElement(element: Element): SEpisode {
         val ep = SEpisode.create()
@@ -187,10 +184,6 @@ abstract class BLZone :
         return ep
     }
 
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
     // ---- VIDEO EXTRACTORS ----
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val streamtapeExtractor by lazy { StreamTapeExtractor(client) }
@@ -200,9 +193,8 @@ abstract class BLZone :
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
 
     // ---- HOSTER LIST ----
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val response = client.get(baseUrl + episode.url)
-        val document = response.asJsoup()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(baseUrl + episode.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
         val serverNames = document.select("#playeroptionsul li span.title").map { it.text() }
         val serverBoxes = document.select(".dooplay_player .source-box").drop(1)
 
@@ -227,11 +219,12 @@ abstract class BLZone :
         }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val embedUrl = hoster.internalData.ifEmpty { hoster.hosterUrl }
         return try {
-            serverVideoResolver(embedUrl)
-        } catch (_: Exception) {
+            withContext(Dispatchers.IO) { serverVideoResolver(embedUrl) }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
             emptyList()
         }
     }
@@ -250,8 +243,7 @@ abstract class BLZone :
 
     private fun resolveRuplay(url: String): List<Video> {
         return try {
-            val response = client.newCall(GET(url, headers)).execute()
-            val body = response.body.string()
+            val body = client.newCall(GET(url, headers)).execute().use { it.body.string() }
             val fileContent = body
                 .substringAfter("Playerjs({", "")
                 .substringAfter("file:\"", "")
