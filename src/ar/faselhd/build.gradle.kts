@@ -6,15 +6,15 @@ plugins {
 
 yuzono {
     name = "FASELHD"
-    versionCode = 31
+    versionCode = 32
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "فاصل اعلاني"
         lang = "ar"
         baseUrl {
-            custom("https://www.faselhds.biz")
+            custom("https://www.faselhd.cc")
         }
     }
 }
