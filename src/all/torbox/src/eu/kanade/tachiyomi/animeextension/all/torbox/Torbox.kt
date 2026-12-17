@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.all.torbox
 import android.content.SharedPreferences
 import android.text.InputType
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.UnmeteredSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -12,39 +13,46 @@ import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.delegate
+import keiyoushi.utils.firstInstance
 import keiyoushi.utils.formatBytes
-import keiyoushi.utils.get
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okio.IOException
 
 @Suppress("unused")
-@keiyoushi.annotation.Source
+@Source
 abstract class Torbox :
-    Source(),
+    AniSource(),
+    ConfigurableAnimeSource,
     UnmeteredSource {
 
     override val supportsLatest = true
 
-    override val client = network.client.newBuilder()
+    private val preferences by getPreferencesLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .addInterceptor { chain ->
             val request = chain.request()
             if ("token" in request.url.queryParameterNames) {
                 return@addInterceptor chain.proceed(request)
             }
 
-            val apiKey = preferences.apiKey.ifEmpty {
-                throw IOException("Please enter api key in extension settings")
-            }
+            val apiKey = requireApiKey()
 
             val authRequest = request.newBuilder()
                 .addHeader("Authorization", "Bearer $apiKey")
@@ -52,7 +60,6 @@ abstract class Torbox :
 
             chain.proceed(authRequest)
         }
-        .build()
 
     // ============================== Popular ===============================
 
@@ -98,8 +105,8 @@ abstract class Torbox :
             hasNextPages.replaceAll { true }
         }
         val filterList = filters.ifEmpty { getFilterList() }
-        val filterTypes = filterList.filterIsInstance<TypeFilter>().first().getSelection()
-        val (sortType, ascending) = filterList.filterIsInstance<SortFilter>().first().getSelection()
+        val filterTypes = filterList.firstInstance<TypeFilter>().getSelection()
+        val (sortType, ascending) = filterList.firstInstance<SortFilter>().getSelection()
 
         val items = coroutineScope {
             TYPES.mapIndexedNotNull { i, type ->
@@ -119,7 +126,7 @@ abstract class Torbox :
                         addQueryParameter("offset", ((page - 1) * LIMIT).toString())
                     }.build()
 
-                    client.get(url).parseAs<DataDto<List<ListDataDto>>>()
+                    client.get(url, CacheControl.FORCE_NETWORK).parseAs<DataDto<List<ListDataDto>>>()
                         .data
                         .map { it.toInfoDataDto(type) }
                         .also {
@@ -214,44 +221,57 @@ abstract class Torbox :
 
     // =========================== Anime Details ============================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
         val info = anime.url.parseAs<InfoDetailsDto>()
-        return getInfo(info.type, info.id).toSAnime(preferences.trimTitleInfo)
+        val data = getInfo(info.type, info.id)
+        return SAnimeUpdate(
+            anime = if (fetchDetails) data.toSAnime(preferences.trimTitleInfo) else anime,
+            episodes = if (fetchEpisodes) data.toEpisodeList(info) else episodes,
+        )
     }
+
+    // baseUrl is the api host
+    override val homePageUrl = "https://torbox.app"
+
+    // There is no web page for an item
+    override fun getAnimeUrl(anime: SAnime): String = throw UnsupportedOperationException()
+
+    override fun getEpisodeUrl(episode: SEpisode): String = throw UnsupportedOperationException()
 
     // ============================== Episodes ==============================
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val info = anime.url.parseAs<InfoDetailsDto>()
-        val files = getInfo(info.type, info.id).files
-
-        return files.reversed()
-            .filter { if (preferences.filterVideos) it.mimetype.startsWith("video", true) else true }
-            .map {
-                val extraInfo = buildList(2) {
-                    if (preferences.epDetails.contains("Size")) {
-                        add(it.size.formatBytes())
-                    }
-                    if (preferences.epDetails.contains("Mime")) {
-                        add(it.mimetype)
-                    }
+    private fun InfoDataDto.toEpisodeList(info: InfoDetailsDto): List<SEpisode> = files.reversed()
+        .filter { if (preferences.filterVideos) it.mimetype.startsWith("video", true) else true }
+        .map {
+            val extraInfo = buildList(2) {
+                if (preferences.epDetails.contains("Size")) {
+                    add(it.size.formatBytes())
                 }
-
-                SEpisode.create().apply {
-                    name = if (preferences.trimEpisodeInfo) it.shortName.trimInfo() else it.shortName
-                    url = VideoDetailsDto(
-                        type = info.type,
-                        seriesId = info.id,
-                        videoId = it.id,
-                    ).toJsonString()
-                    scanlator = extraInfo.joinToString(" • ")
+                if (preferences.epDetails.contains("Mime")) {
+                    add(it.mimetype)
                 }
             }
-    }
+
+            SEpisode.create().apply {
+                name = if (preferences.trimEpisodeInfo) it.shortName.trimInfo() else it.shortName
+                url = VideoDetailsDto(
+                    type = info.type,
+                    seriesId = info.id,
+                    videoId = it.id,
+                ).toJsonString()
+                scanlator = extraInfo.joinToString(" • ")
+            }
+        }
 
     // ============================ Video Links =============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val info = episode.url.parseAs<VideoDetailsDto>()
         val queryParameter = when (info.type) {
             TORRENT -> "torrent_id"
@@ -267,10 +287,11 @@ abstract class Torbox :
             addPathSegment("requestdl")
             addQueryParameter(queryParameter, info.seriesId.toString())
             addQueryParameter("file_id", info.videoId.toString())
-            addQueryParameter("token", preferences.apiKey)
+            // The interceptor skips requests that carry the key as a token
+            addQueryParameter("token", requireApiKey())
         }.build()
 
-        val videoUrl = client.get(url).parseAs<DataDto<String>>().data
+        val videoUrl = client.get(url, CacheControl.FORCE_NETWORK).parseAs<DataDto<String>>().data
 
         return listOf(
             Video(
@@ -282,6 +303,10 @@ abstract class Torbox :
 
     // ============================= Utilities ==============================
 
+    private fun requireApiKey(): String = preferences.apiKey.ifEmpty {
+        throw IOException("Please enter api key in extension settings")
+    }
+
     private suspend fun getInfo(type: String, id: Long): InfoDataDto {
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("v1")
@@ -289,9 +314,11 @@ abstract class Torbox :
             addPathSegment(type)
             addPathSegment("mylist")
             addQueryParameter("id", id.toString())
+            // The api otherwise serves data up to 10 minutes old, and files stay null until a download finishes
+            addQueryParameter("bypass_cache", "true")
         }.build()
 
-        return client.get(url)
+        return client.get(url, CacheControl.FORCE_NETWORK)
             .parseAs<DataDto<ListDataDto>>()
             .data.toInfoDataDto(type)
     }
