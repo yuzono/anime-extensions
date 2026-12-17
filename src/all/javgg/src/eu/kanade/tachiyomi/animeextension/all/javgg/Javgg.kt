@@ -16,33 +16,32 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.post
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
+import org.jsoup.nodes.Document
 
 @Source
 abstract class Javgg :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
-
-    override val supportsRelatedAnimes = false
 
     private val preferences by getPreferencesLazy()
 
@@ -69,8 +68,29 @@ abstract class Javgg :
         )
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val document = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) {
+                animeDetailsParse(document).apply {
+                    url = anime.url
+                    title = anime.title
+                    thumbnail_url = anime.thumbnail_url
+                }
+            } else {
+                anime
+            },
+            episodes = if (fetchEpisodes) episodeListParse(document, anime.url) else episodes,
+        )
+    }
+
+    private fun animeDetailsParse(document: Document): SAnime {
         val animeDetails = SAnime.create().apply {
             status = SAnime.COMPLETED
             description = document.selectFirst("#cover")?.text()
@@ -89,10 +109,9 @@ abstract class Javgg :
         return animeDetails
     }
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/trending/page/$page", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/trending/page/$page", headers).useAsJsoup().let(::popularAnimeParse)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
+    private fun popularAnimeParse(document: Document): AnimesPage {
         val elements = document.select("article[id*=post-]")
         val nextPage = document.select("#nextpagination").any()
         val animeList = elements.map { element ->
@@ -105,17 +124,18 @@ abstract class Javgg :
         return AnimesPage(animeList, nextPage)
     }
 
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get("$baseUrl/new-post/page/$page", headers).useAsJsoup().let(::popularAnimeParse)
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/new-post/page/$page", headers)
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = when {
-        query.isNotBlank() -> GET("$baseUrl/jav/page/$page?s=$query", headers)
-        else -> popularAnimeRequest(page)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        if (query.isBlank()) return getPopularAnime(page)
+        val url = baseUrl.toHttpUrl().newBuilder()
+            .addPathSegments("jav/page/$page")
+            .addQueryParameter("s", query)
+            .build()
+        return client.get(url, headers).useAsJsoup().let(::searchAnimeParse)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
+    private fun searchAnimeParse(document: Document): AnimesPage {
         val elements = document.select(".result-item article")
         val nextPage = document.select("#nextpagination").any()
         val animeList = elements.map { element ->
@@ -128,40 +148,20 @@ abstract class Javgg :
         return AnimesPage(animeList, nextPage)
     }
 
-    override fun String.stripKeywordForRelatedAnimes(): List<String> {
-        val regexWhitespace = Regex("\\s+")
-        val regexSpecialCharacters =
-            Regex("([-!~#$%^&*+_|/\\\\,?:;'“”‘’\"<>(){}\\[\\]。・～：—！？、―«»《》〘〙【】「」｜]|\\s-|-\\s|\\s\\.|\\.\\s)")
-        val regexNumberOnly = Regex("^\\d+$")
-
-        return replace(regexSpecialCharacters, " ")
-            .split(regexWhitespace)
-            .map {
-                // remove number only
-                it.replace(regexNumberOnly, "")
-                    .lowercase()
-            }
-            // exclude single character
-            .filter { it.length > 1 }
-    }
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        return if (document.select(".dooplay_player_option").any()) {
+    private fun episodeListParse(document: Document, animeUrl: String): List<SEpisode> =  if (document.select(".dooplay_player_option").any()) {
             listOf(
                 SEpisode.create().apply {
                     name = "Episode 1"
                     episode_number = 1F
-                    setUrlWithoutDomain(document.location())
+                    url = animeUrl
                 },
             )
         } else {
             emptyList()
         }
-    }
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.get(baseUrl + episode.url, headers).useAsJsoup()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(baseUrl + episode.url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
 
         val hosters = mutableListOf<Hoster>()
 
@@ -223,7 +223,7 @@ abstract class Javgg :
         return hosters.sortHosters()
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val rawUrl = hoster.hosterUrl.trim()
         val url = when {
             rawUrl.startsWith("//") -> "https:$rawUrl"
@@ -239,7 +239,7 @@ abstract class Javgg :
         }
         val prefix = if (part.isNotBlank()) "$part - " else ""
 
-        return when {
+        when {
             url.contains("vidara.so") || url.contains("gasobni.com") || nameLower.contains("vidara") -> {
                 extractVidara(url, prefix)
             }
@@ -373,10 +373,6 @@ abstract class Javgg :
             ),
         )
     }
-
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val rawServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
