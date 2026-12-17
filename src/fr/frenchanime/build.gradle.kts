@@ -8,12 +8,12 @@ yuzono {
     name = "French Anime"
     versionCode = 35
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "datalifeengine"
 
     source {
         lang = "fr"
-        baseUrl = "https://french-anime.com"
+        baseUrl = "https://ww1.french-anime.com"
     }
 }
 

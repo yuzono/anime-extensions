@@ -4,5 +4,5 @@ plugins {
 
 yuzono {
     baseVersionCode = 1
-    libVersion = "14"
+    libVersion = "16"
 }

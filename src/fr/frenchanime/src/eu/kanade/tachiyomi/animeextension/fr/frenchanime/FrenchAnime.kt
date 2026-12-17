@@ -12,15 +12,9 @@ import aniyomi.lib.vidoextractor.VidoExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.vudeoextractor.VudeoExtractor
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.datalifeengine.DataLifeEngine
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.parallelCatchingFlatMap
-import okhttp3.Request
-import okhttp3.Response
-import org.jsoup.nodes.Element
+import org.jsoup.nodes.Document
 
 @Source
 abstract class FrenchAnime : DataLifeEngine() {
@@ -58,12 +52,11 @@ abstract class FrenchAnime : DataLifeEngine() {
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/animes-vostfr/page/$page/")
+    override fun popularAnimeUrl(page: Int): String = "$baseUrl/animes-vostfr/page/$page/"
 
     // ============================== Episodes ==============================
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
+    override fun episodeListParse(document: Document): List<SEpisode> {
         val episodeList = mutableListOf<SEpisode>()
 
         val epsData = document.selectFirst("div.eps")?.text() ?: return emptyList()
@@ -79,10 +72,6 @@ abstract class FrenchAnime : DataLifeEngine() {
         return episodeList.reversed()
     }
 
-    override fun episodeListSelector(): String = throw UnsupportedOperationException()
-
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
-
     // ============================ Video Links =============================
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val upstreamExtractor by lazy { UpstreamExtractor(client) }
@@ -96,43 +85,17 @@ abstract class FrenchAnime : DataLifeEngine() {
     private val vidmolyExtractor by lazy { VidMolyExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val list = episode.url.split(",").filter { it.isNotBlank() }.parallelCatchingFlatMap {
-            with(it) {
-                when {
-                    contains("dood") ||
-                        contains("d0000d") -> doodExtractor.videosFromUrl(this)
-
-                    contains("upstream") -> upstreamExtractor.videosFromUrl(this)
-
-                    contains("vudeo") -> vudeoExtractor.videosFromUrl(this)
-
-                    contains("uqload") -> uqloadExtractor.videosFromUrl(this)
-
-                    contains("guccihide") ||
-                        contains("streamhide") ||
-                        contains("streamvid") -> vidHideExtractor.videosFromUrl(this)
-
-                    contains("vido") -> vidoExtractor.videosFromUrl(this)
-
-                    contains("sibnet") -> sibnetExtractor.videosFromUrl(this)
-
-                    contains("ok.ru") -> okruExtractor.videosFromUrl(this)
-
-                    contains("streamhub.gg") -> streamHubExtractor.videosFromUrl(this)
-
-                    contains("vidmoly") -> vidmolyExtractor.videosFromUrl(this)
-
-                    contains("voe.sx") -> voeExtractor.videosFromUrl(this)
-
-                    else -> emptyList()
-                }
-            }
-        }
-        return list
-    }
-
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException()
-
-    override fun videoListSelector(): String = throw UnsupportedOperationException()
+    override val servers = listOf(
+        Server("dood", "d0000d") { doodExtractor.videosFromUrl(it) },
+        Server("upstream") { upstreamExtractor.videosFromUrl(it) },
+        Server("vudeo") { vudeoExtractor.videosFromUrl(it) },
+        Server("uqload") { uqloadExtractor.videosFromUrl(it) },
+        Server("guccihide", "streamhide", "streamvid") { vidHideExtractor.videosFromUrl(it) },
+        Server("vido") { vidoExtractor.videosFromUrl(it) },
+        Server("sibnet") { sibnetExtractor.videosFromUrl(it) },
+        Server("ok.ru") { okruExtractor.videosFromUrl(it) },
+        Server("streamhub.gg") { streamHubExtractor.videosFromUrl(it) },
+        Server("vidmoly") { vidmolyExtractor.videosFromUrl(it) },
+        Server("voe.sx") { voeExtractor.videosFromUrl(it) },
+    )
 }

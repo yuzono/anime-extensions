@@ -9,13 +9,9 @@ import aniyomi.lib.vidoextractor.VidoExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.vudeoextractor.VudeoExtractor
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.datalifeengine.DataLifeEngine
-import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
-import keiyoushi.utils.parallelCatchingFlatMap
-import okhttp3.Request
-import okhttp3.Response
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 /**
@@ -57,15 +53,18 @@ abstract class Wiflix : DataLifeEngine() {
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/serie-en-streaming/page/$page/")
+    override fun popularAnimeUrl(page: Int): String = "$baseUrl/serie-en-streaming/page/$page/"
+
+    // No #dle-content wrapper; search pages also list recommendations outside div.full-wrap
+    override fun popularAnimeSelector(): String = "div.full-wrap > div.mov"
 
     // ============================== Episodes ==============================
 
-    override fun episodeListSelector(): String = ".hostsblock div:has(a[href*=https])"
+    override fun episodeListParse(document: Document): List<SEpisode> = document.select(".hostsblock div:has(a[href*=https])")
+        .map(::episodeFromElement)
+        .sort()
 
-    override fun episodeListParse(response: Response): List<SEpisode> = super.episodeListParse(response).sort()
-
-    override fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
+    private fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
         episode_number = element.className().filter { it.isDigit() }.toFloat()
         name = "Episode ${episode_number.toInt()}"
         scanlator = if (element.className().contains("vf")) "VF" else "VOSTFR"
@@ -73,28 +72,23 @@ abstract class Wiflix : DataLifeEngine() {
     }
 
     // ============================ Video Links =============================
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val list = episode.url.split(",").filter { it.isNotBlank() }.parallelCatchingFlatMap {
-            with(it) {
-                when {
-                    contains("doods.pro") -> DoodExtractor(client).videosFromUrl(this)
-                    contains("vido.lol") -> VidoExtractor(client).videosFromUrl(this)
-                    contains("uqload.co") -> UqloadExtractor(client).videosFromUrl(this)
-                    contains("waaw1.tv") -> emptyList()
-                    contains("vudeo.co") -> VudeoExtractor(client).videosFromUrl(this)
-                    contains("streamvid.net") -> VidHideExtractor(client, headers).videosFromUrl(this)
-                    contains("upstream.to") -> UpstreamExtractor(client).videosFromUrl(this)
-                    contains("streamdav.com") -> StreamDavExtractor(client).videosFromUrl(this)
-                    contains("voe.sx") -> VoeExtractor(client, headers).videosFromUrl(this)
-                    else -> emptyList()
-                }
-            }
-        }
-        if (list.isEmpty()) throw Exception("no player found")
-        return list
-    }
+    private val doodExtractor by lazy { DoodExtractor(client) }
+    private val vidoExtractor by lazy { VidoExtractor(client) }
+    private val uqloadExtractor by lazy { UqloadExtractor(client) }
+    private val vudeoExtractor by lazy { VudeoExtractor(client) }
+    private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
+    private val upstreamExtractor by lazy { UpstreamExtractor(client) }
+    private val streamDavExtractor by lazy { StreamDavExtractor(client) }
+    private val voeExtractor by lazy { VoeExtractor(client, headers) }
 
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException()
-
-    override fun videoListSelector(): String = throw UnsupportedOperationException()
+    override val servers = listOf(
+        Server("doods.pro") { doodExtractor.videosFromUrl(it) },
+        Server("vido.lol") { vidoExtractor.videosFromUrl(it) },
+        Server("uqload.co") { uqloadExtractor.videosFromUrl(it) },
+        Server("vudeo.co") { vudeoExtractor.videosFromUrl(it) },
+        Server("streamvid.net") { vidHideExtractor.videosFromUrl(it) },
+        Server("upstream.to") { upstreamExtractor.videosFromUrl(it) },
+        Server("streamdav.com") { streamDavExtractor.videosFromUrl(it) },
+        Server("voe.sx") { voeExtractor.videosFromUrl(it) },
+    )
 }
