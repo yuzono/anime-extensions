@@ -19,11 +19,13 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
@@ -37,30 +39,27 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.CacheControl
 import okhttp3.Cookie
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
+import org.jsoup.nodes.Document
 import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class WitAnime :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .addInterceptor(CloudflareInterceptor(network.client))
-            .rateLimit(permits = 1, period = 2.seconds) { url ->
-                val baseHost = runCatching { baseUrl.toHttpUrl().host }.getOrNull()
-                url.host == baseHost
-            }
-            .build()
-    }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(CloudflareInterceptor(network.client))
+        .rateLimit(permits = 1, period = 2.seconds) { url ->
+            val baseHost = runCatching { baseUrl.toHttpUrl().host }.getOrNull()
+            url.host == baseHost
+        }
 
     private val noRedirectClient: OkHttpClient by lazy {
         client.newBuilder()
@@ -103,7 +102,7 @@ abstract class WitAnime :
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val url = "$baseUrl/browse/page/$page"
-        val doc = client.newCall(GET(url, headers)).execute().asJsoup()
+        val doc = client.newCall(GET(url, headers)).await().asJsoup()
 
         val animeList = doc.select("a[href*='/anime/'], a[href*='/movie/']")
             .distinctBy { it.attr("href") }
@@ -137,7 +136,7 @@ abstract class WitAnime :
             .addHeader("Referer", "$baseUrl/")
             .build()
 
-        val response = client.newCall(req).execute()
+        val response = client.newCall(req).await()
         if (!response.isSuccessful) {
             val code = response.code
             response.close()
@@ -216,7 +215,7 @@ abstract class WitAnime :
             }.build().toString()
         }
 
-        val doc = client.newCall(GET(url, headers)).execute().asJsoup()
+        val doc = client.newCall(GET(url, headers)).await().asJsoup()
         val animeList = doc.select("a[href*='/anime/'], a[href*='/movie/']")
             .distinctBy { it.attr("href") }
             .mapNotNull { el ->
@@ -242,8 +241,22 @@ abstract class WitAnime :
     override fun getFilterList(): AnimeFilterList = Filters.build()
 
     // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val request = GET("$baseUrl${anime.url}", headers, CacheControl.FORCE_NETWORK)
+        val doc = client.newCall(request).await().use { it.asJsoup() }
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(doc, anime) else anime,
+            episodes = if (fetchEpisodes) episodeListParse(doc) else episodes,
+        )
+    }
+
+    private fun animeDetailsParse(doc: Document, anime: SAnime): SAnime {
         val title = doc.selectFirst("h1")?.text()?.ifBlank { null } ?: anime.title
         val thumb = doc.selectFirst("img[src*='posters']")?.let { img ->
             img.attr("abs:src").ifBlank { img.attr("src") }
@@ -279,8 +292,7 @@ abstract class WitAnime :
     }
 
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+    private fun episodeListParse(doc: Document): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
 
         val epElements = doc.select("div[data-episode-list] a.group.rounded-xl[href*='/watch/']").distinctBy { it.attr("href") }
@@ -335,17 +347,17 @@ abstract class WitAnime :
     }
 
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val cleanBaseUrl = baseUrl.trimEnd('/')
         val cleanEpUrl = "/" + episode.url.removePrefix(cleanBaseUrl).trimStart('/')
         val watchUrl = "$cleanBaseUrl$cleanEpUrl"
         val httpUrl = watchUrl.toHttpUrl()
 
-        var watchResp = client.newCall(GET(watchUrl, headers)).execute()
+        var watchResp = client.newCall(GET(watchUrl, headers)).await()
         if (watchResp.code == 429) {
             watchResp.close()
             delay(2500)
-            watchResp = client.newCall(GET(watchUrl, headers)).execute()
+            watchResp = client.newCall(GET(watchUrl, headers)).await()
         }
 
         if (!watchResp.isSuccessful) {
@@ -432,11 +444,11 @@ abstract class WitAnime :
             reqBuilder.header("Cookie", combinedCookies)
         }
 
-        var sourcesResp = client.newCall(reqBuilder.build()).execute()
+        var sourcesResp = client.newCall(reqBuilder.build()).await()
         if (sourcesResp.code == 429) {
             sourcesResp.close()
             delay(2500)
-            sourcesResp = client.newCall(reqBuilder.build()).execute()
+            sourcesResp = client.newCall(reqBuilder.build()).await()
         }
 
         if (!sourcesResp.isSuccessful) {
@@ -525,7 +537,7 @@ abstract class WitAnime :
         return sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         if (hoster.internalData.isBlank()) {
             return extractVideosFromUrl(hoster.hosterUrl, hoster.hosterName).sortByPreference()
         }
@@ -559,7 +571,7 @@ abstract class WitAnime :
                 authBuilder.header("Cookie", item.cookies)
             }
 
-            val authResp = runCatching { client.newCall(authBuilder.build()).execute() }.getOrNull()
+            val authResp = runCatching { client.newCall(authBuilder.build()).await() }.getOrNull()
             val authCookies = authResp?.headers("Set-Cookie")?.joinToString("; ") { it.substringBefore(";") } ?: ""
             val gateCookies = buildString {
                 if (item.cookies.isNotBlank()) append(item.cookies)
@@ -591,7 +603,7 @@ abstract class WitAnime :
                     gateBuilder.header("Cookie", gateCookies)
                 }
 
-                val resp = runCatching { noRedirectClient.newCall(gateBuilder.build()).execute() }.getOrNull()
+                val resp = runCatching { noRedirectClient.newCall(gateBuilder.build()).await() }.getOrNull()
                     ?: break
 
                 val (location, html) = resp.use { r ->
@@ -644,7 +656,7 @@ abstract class WitAnime :
             }
 
             url.contains("mediafire.com") -> {
-                val doc = client.newCall(GET(url, headers)).execute().asJsoup()
+                val doc = client.newCall(GET(url, headers)).await().asJsoup()
                 val directUrl = doc.selectFirst("a#downloadButton")?.attr("abs:href")
                     ?: doc.selectFirst("a[href*='download']")?.attr("abs:href")
                 if (!directUrl.isNullOrBlank()) {
@@ -714,17 +726,6 @@ abstract class WitAnime :
         ).reversed()
     }
 
-    override fun popularAnimeRequest(page: Int): Request = throw UnsupportedOperationException()
-    override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = throw UnsupportedOperationException()
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-    override fun videoListParse(response: Response, hoster: Hoster): List<Video> = throw UnsupportedOperationException()
 
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
