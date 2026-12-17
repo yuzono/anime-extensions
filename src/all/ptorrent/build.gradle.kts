@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "PTorrent (Torrent)"
-    versionCode = 6
+    versionCode = 7
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
     torrent = true
