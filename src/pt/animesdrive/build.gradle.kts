@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimesDrive"
-    versionCode = 9
+    versionCode = 10
     contentWarning = ContentWarning.MIXED
     libVersion = "14"
     theme = "dooplay"
@@ -27,4 +27,5 @@ yuzono {
 dependencies {
     implementation(project(":lib:bloggerextractor"))
     implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:universalextractor"))
 }
