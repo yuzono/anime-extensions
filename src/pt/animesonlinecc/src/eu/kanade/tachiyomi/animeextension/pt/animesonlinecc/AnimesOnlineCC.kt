@@ -3,14 +3,11 @@ package eu.kanade.tachiyomi.animeextension.pt.animesonlinecc
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.bloggerextractor.BloggerExtractor
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
-import keiyoushi.utils.useAsJsoup
-import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -19,8 +16,6 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     // ============================== Popular ===============================
     override fun popularAnimeSelector() = "article.w_item_b > a"
-
-    override fun popularAnimeRequest(page: Int) = GET(baseUrl, headers)
 
     // =============================== Latest ===============================
     override fun latestUpdatesNextPageSelector() = "div.pagination > a.arrow_pag > i.icon-caret-right"
@@ -33,10 +28,9 @@ abstract class AnimesOnlineCC : DooPlay() {
     override val additionalInfoSelector = "div.wp-content"
 
     override fun animeDetailsParse(document: Document): SAnime {
-        val doc = getRealAnimeDoc(document)
-        val sheader = doc.selectFirst("div.sheader")!!
+        val sheader = document.selectFirst("div.sheader")!!
         return SAnime.create().apply {
-            setUrlWithoutDomain(doc.location())
+            setUrlWithoutDomain(document.location())
             sheader.selectFirst("div.poster > img")!!.let {
                 thumbnail_url = it.getImageUrl()
                 title = it.attr("alt").ifEmpty {
@@ -48,15 +42,20 @@ abstract class AnimesOnlineCC : DooPlay() {
                 .eachText()
                 .joinToString()
 
-            description = doc.getDescription()
+            description = document.getDescription()
         }
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.useAsJsoup()
-        val players = document.select("#playex iframe")
-        return players.parallelCatchingFlatMapBlocking(::getPlayerVideos)
+    override val playerOptionSelector = "#playex iframe"
+
+    override fun playerName(player: Element): String {
+        val id = player.parent()!!.attr("id")
+        return player.ownerDocument()!!
+            .selectFirst("a.options[href=\"#$id\"]")
+            ?.text()
+            ?.trim()
+            .orEmpty()
     }
 
     override val prefQualityValues = arrayOf("360p", "720p")
@@ -64,17 +63,9 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     private val bloggerExtractor by lazy { BloggerExtractor(client) }
 
-    private suspend fun getPlayerVideos(player: Element): List<Video> {
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
         val url = player.attr("src")
-
-        val id = player.parent()!!.attr("id")
-        val language =
-            player.ownerDocument()!!
-                .selectFirst("a.options[href=\"#$id\"]")
-                ?.text()
-                ?.trim().takeIf {
-                    it?.lowercase() == "legendado" || it?.lowercase() == "dublado"
-                } ?: ""
+        val language = name.takeIf { it.equals("legendado", true) || it.equals("dublado", true) }.orEmpty()
 
         return when {
             "blogger.com" in url -> bloggerExtractor.videosFromUrl(url, headers, language)
@@ -83,7 +74,7 @@ abstract class AnimesOnlineCC : DooPlay() {
     }
 
     // ============================== Filters ===============================
-    override fun genresListRequest() = GET("$baseUrl/generos/", headers)
+    override fun genresListUrl() = "$baseUrl/generos/"
     override fun genresListSelector() = "a.genre-link"
 
     // ============================== Settings ==============================
@@ -103,6 +94,11 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     // ============================= Utilities ==============================
     override val animeMenuSelector = "div.pag_episodes div.item a[href] i.icon-bars"
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val language = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
+        return sortedByDescending { it.hosterName.equals(language, true) }
+    }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(videoSortPrefKey, videoSortPrefDefault)!!

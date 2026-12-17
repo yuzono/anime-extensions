@@ -7,26 +7,19 @@ import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.bodyString
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
-import keiyoushi.utils.useAsJsoup
-import okhttp3.FormBody
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
 
 @Source
 abstract class Animenix : DooPlay() {
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/ratings/$page")
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/ratings/$page"
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
@@ -37,26 +30,9 @@ abstract class Animenix : DooPlay() {
     // ============================== Episodes ==============================
     override val episodeMovieText = "Película"
 
-    override fun videoListParse(response: Response): List<Video> {
-        val players = response.useAsJsoup().select("li.dooplay_player_option")
-        return players.parallelCatchingFlatMapBlocking { player ->
-            val link = getPlayerUrl(player)
-            getPlayerVideos(link)
-        }
-    }
-
-    private suspend fun getPlayerUrl(player: Element): String {
-        val body = FormBody.Builder()
-            .add("action", "doo_player_ajax")
-            .add("post", player.attr("data-post"))
-            .add("nume", player.attr("data-nume"))
-            .add("type", player.attr("data-type"))
-            .build()
-        return client.newCall(POST("$baseUrl/wp-admin/admin-ajax.php", headers, body))
-            .awaitSuccess().bodyString()
-            .substringAfter("\"embed_url\":\"")
-            .substringBefore("\",")
-            .replace("\\", "")
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
+        val link = getPlayerUrl(player) ?: return emptyList()
+        return getPlayerVideos(link)
     }
 
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
@@ -80,12 +56,12 @@ abstract class Animenix : DooPlay() {
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/ver/page/$page", headers)
+    override fun latestUpdatesUrl(page: Int) = "$baseUrl/ver/page/$page"
 
     override fun latestUpdatesNextPageSelector() = "div.pagination > *:last-child:not(span):not(.current)"
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = AnimenixFilters.getSearchParameters(filters)
         val path = when {
             params.genre.isNotBlank() -> {
@@ -111,7 +87,7 @@ abstract class Animenix : DooPlay() {
             else -> buildString {
                 append(
                     when {
-                        query.isNotBlank() -> "/?s=$query"
+                        query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
                         params.letter.isNotBlank() -> "/letra/${params.letter}/?"
                         else -> "/tendencias/?"
                     },
@@ -134,13 +110,13 @@ abstract class Animenix : DooPlay() {
         }
 
         return if (path.startsWith("/?s=")) {
-            GET("$baseUrl/page/$page$path")
+            "$baseUrl/page/$page$path"
         } else if (path.startsWith("/letra") || path.startsWith("/tendencias")) {
             val before = path.substringBeforeLast("/")
             val after = path.substringAfterLast("/")
-            GET("$baseUrl$before/page/$page/$after")
+            "$baseUrl$before/page/$page/$after"
         } else {
-            GET("$baseUrl$path/page/$page")
+            "$baseUrl$path/page/$page"
         }
     }
 
@@ -174,6 +150,11 @@ abstract class Animenix : DooPlay() {
     }
 
     // ============================= Utilities ==============================
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val lang = preferences.getString(PREF_LANG_KEY, PREF_LANG_DEFAULT)!!
+        return sortedByDescending { it.hosterName.contains(lang) }
+    }
+
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(prefQualityKey, prefQualityDefault)!!
         val lang = preferences.getString(PREF_LANG_KEY, PREF_LANG_DEFAULT)!!

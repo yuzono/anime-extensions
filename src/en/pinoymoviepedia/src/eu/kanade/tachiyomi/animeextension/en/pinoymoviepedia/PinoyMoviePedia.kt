@@ -5,32 +5,25 @@ import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.mixdropextractor.MixDropExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.parallelFlatMapBlocking
-import okhttp3.FormBody
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
 
 @Source
 abstract class PinoyMoviePedia : DooPlay() {
     override val supportsLatest = false
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/ratings/$page")
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/ratings/page/$page"
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
     override fun popularAnimeNextPageSelector() = latestUpdatesNextPageSelector()
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/ano/2024/page/$page", headers)
-
-    override fun videoListSelector() = "li.dooplay_player_option" // ul#playeroptionsul
+    override fun latestUpdatesUrl(page: Int) = "$baseUrl/ano/2024/page/$page"
 
     override val episodeMovieText = "Movie"
 
@@ -41,15 +34,11 @@ abstract class PinoyMoviePedia : DooPlay() {
     private val mixDropExtractor by lazy { MixDropExtractor(client) }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        val players = document.select("ul#playeroptionsul li")
-        return players.parallelFlatMapBlocking { player ->
-            val name = player.selectFirst("span.title")!!.text()
-            val url = getPlayerUrl(player)
-                ?: return@parallelFlatMapBlocking emptyList<Video>()
-            extractVideos(url, name)
-        }
+    override val playerOptionSelector = "ul#playeroptionsul li"
+
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
+        val url = getPlayerUrl(player) ?: return emptyList()
+        return extractVideos(url, name)
     }
 
     private fun extractVideos(url: String, lang: String): List<Video> = when {
@@ -58,28 +47,12 @@ abstract class PinoyMoviePedia : DooPlay() {
         else -> null
     } ?: emptyList()
 
-    private fun getPlayerUrl(player: Element): String? {
-        val body = FormBody.Builder()
-            .add("action", "doo_player_ajax")
-            .add("post", player.attr("data-post"))
-            .add("nume", player.attr("data-nume"))
-            .add("type", player.attr("data-type"))
-            .build()
-
-        return client.newCall(POST("$baseUrl/wp-admin/admin-ajax.php", headers, body))
-            .execute().body.string()
-            .substringAfter("\"embed_url\":\"")
-            .substringBefore("\",")
-            .replace("\\", "")
-            .takeIf(String::isNotBlank)
-    }
-
     // ============================== Filters ===============================
     override val fetchGenres = false
 
     override fun getFilterList() = PinoyMoviePediaFilters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = PinoyMoviePediaFilters.getSearchParameters(filters)
         val path = when {
             params.genre.isNotBlank() -> {
@@ -93,7 +66,7 @@ abstract class PinoyMoviePedia : DooPlay() {
             else -> buildString {
                 append(
                     when {
-                        query.isNotBlank() -> "/?s=$query"
+                        query.isNotBlank() -> "/?s=${URLEncoder.encode(query, "UTF-8")}"
                         else -> "/"
                     },
                 )
@@ -101,9 +74,9 @@ abstract class PinoyMoviePedia : DooPlay() {
         }
 
         return if (path.startsWith("/?s=")) {
-            GET("$baseUrl/page/$page$path")
+            "$baseUrl/page/$page$path"
         } else {
-            GET("$baseUrl$path/page/$page")
+            "$baseUrl$path/page/$page"
         }
     }
 
@@ -129,6 +102,11 @@ abstract class PinoyMoviePedia : DooPlay() {
 
     // ============================= Utilities ==============================
     override fun String.toDate() = 0L
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        return sortedByDescending { it.hosterName.contains(server, true) }
+    }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(prefQualityKey, prefQualityDefault)!!
