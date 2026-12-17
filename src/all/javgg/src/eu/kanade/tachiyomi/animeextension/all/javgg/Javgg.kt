@@ -148,17 +148,17 @@ abstract class Javgg :
         return AnimesPage(animeList, nextPage)
     }
 
-    private fun episodeListParse(document: Document, animeUrl: String): List<SEpisode> =  if (document.select(".dooplay_player_option").any()) {
-            listOf(
-                SEpisode.create().apply {
-                    name = "Episode 1"
-                    episode_number = 1F
-                    url = animeUrl
-                },
-            )
-        } else {
-            emptyList()
-        }
+    private fun episodeListParse(document: Document, animeUrl: String): List<SEpisode> = if (document.select(".dooplay_player_option").any()) {
+        listOf(
+            SEpisode.create().apply {
+                name = "Episode 1"
+                episode_number = 1F
+                url = animeUrl
+            },
+        )
+    } else {
+        emptyList()
+    }
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(baseUrl + episode.url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
