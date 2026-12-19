@@ -12,11 +12,12 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -45,26 +46,26 @@ private val mediaHosts = setOf("streampeaker.org")
 
 @Source
 abstract class AnimeSaturn :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
     private val preferences by getPreferencesLazy()
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/toplist/$page", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/toplist/$page", headers))
+        .awaitSuccess()
+        .use { parseAnimePage(it, RANKED_ANIME_SELECTOR) }
 
-    override fun popularAnimeParse(response: Response): AnimesPage = parseAnimePage(response, RANKED_ANIME_SELECTOR)
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun parseEpisodeList(response: Response): List<SEpisode> {
         val document = response.asJsoup()
         return document.select("a.ep-tile").map { episodeFromElement(it) }.reversed()
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val episodes = client.newCall(episodeListRequest(anime))
+    private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
+        val episodes = client.newCall(GET(baseUrl + anime.url, headers))
             .awaitSuccess()
-            .use(::episodeListParse)
+            .use(::parseEpisodeList)
 
         val latestDate = try {
             episodes.firstOrNull()?.let { getEpisodeDate(it) }
@@ -78,6 +79,23 @@ abstract class AnimeSaturn :
             episodes.forEach { it.date_upload = latestDate }
         }
         return episodes
+    }
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers))
+                .awaitSuccess()
+                .use { parseAnimeDetails(it).apply { url = anime.url } }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) fetchEpisodeList(anime) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     fun episodeFromElement(element: Element): SEpisode {
@@ -116,22 +134,22 @@ abstract class AnimeSaturn :
         val datePublished: String? = null,
     )
 
-    override fun hosterListRequest(episode: SEpisode): Request = GET(baseUrl + episodePageUrl(episode.url), headers)
-
-    override fun hosterListParse(response: Response): List<Hoster> {
-        val episodePage = response.asJsoup()
-        val url = episodePage.selectFirst("iframe")?.attr("src")
-            ?.takeIf { it.isNotBlank() }
-            ?.takeIf(::isAllowedIframeUrl)
-            ?: return emptyList()
-        return listOf(
-            Hoster(
-                hosterName = "AnimeSaturn Server",
-                hosterUrl = url.replace("?", "/playlist?"),
-                internalData = url,
-            ),
-        )
-    }
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episodePageUrl(episode.url), headers))
+        .awaitSuccess()
+        .use { response ->
+            val episodePage = response.asJsoup()
+            val url = episodePage.selectFirst("iframe")?.attr("src")
+                ?.takeIf { it.isNotBlank() }
+                ?.takeIf(::isAllowedIframeUrl)
+                ?: return emptyList()
+            return listOf(
+                Hoster(
+                    hosterName = "AnimeSaturn Server",
+                    hosterUrl = url.replace("?", "/playlist?"),
+                    internalData = url,
+                ),
+            )
+        }
 
     private val redirectClient by lazy {
         client.newBuilder()
@@ -192,7 +210,7 @@ abstract class AnimeSaturn :
         return null
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         if (!isAllowedIframeUrl(hoster.internalData) ||
             !isAllowedIframeUrl(hoster.hosterUrl)
         ) {
@@ -248,14 +266,16 @@ abstract class AnimeSaturn :
         return anime
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val url = "$baseUrl/filter/$page".toHttpUrl().newBuilder()
             .addQueryParameter("key", query)
         getSearchParameters(url, filters)
         return GET(url.build(), headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = parseAnimePage(response, ANIME_SELECTOR)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters))
+        .awaitSuccess()
+        .use { parseAnimePage(it, ANIME_SELECTOR) }
 
     private fun parseAnimePage(response: Response, selector: String): AnimesPage {
         val document = response.asJsoup()
@@ -263,7 +283,7 @@ abstract class AnimeSaturn :
         return AnimesPage(anime, document.selectFirst(NEXT_PAGE_SELECTOR) != null)
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun parseAnimeDetails(response: Response): SAnime {
         val document = response.asJsoup()
         val anime = SAnime.create()
         anime.title = document.selectFirst("h1")!!.text()
@@ -316,10 +336,9 @@ abstract class AnimeSaturn :
         else -> SAnime.UNKNOWN
     }
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/newest/$page", headers)
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseAnimePage(response, ANIME_SELECTOR)
-
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET("$baseUrl/newest/$page", headers))
+        .awaitSuccess()
+        .use { parseAnimePage(it, ANIME_SELECTOR) }
 
     // Filters
     private class FilterCheckbox(val id: String, name: String) : AnimeFilter.CheckBox(name)
