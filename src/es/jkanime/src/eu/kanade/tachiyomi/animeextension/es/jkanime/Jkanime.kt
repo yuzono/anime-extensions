@@ -17,14 +17,18 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.catchingFlatMapBlocking
@@ -35,6 +39,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
@@ -44,7 +49,7 @@ import java.util.Locale
 
 @Source
 abstract class Jkanime :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -78,14 +83,13 @@ abstract class Jkanime :
             response
         }.build()
 
-    override val client = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request()
-            if (request.url.pathSegments.first() == "buscar") {
-                return@addInterceptor noRedirectClient.newCall(request).execute()
-            }
-            chain.proceed(request)
-        }.build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
+        val request = chain.request()
+        if (request.url.pathSegments.first() == "buscar") {
+            return@addInterceptor noRedirectClient.newCall(request).execute()
+        }
+        chain.proceed(request)
+    }
 
     private val preferences by getPreferencesLazy {
         clearOldPrefs()
@@ -136,11 +140,15 @@ abstract class Jkanime :
         }
     }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/directorio?filtro=popularidad&p=$page", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeParse(response: Response) = searchAnimeParse(response)
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/directorio?filtro=popularidad&p=$page", headers)
 
-    override fun latestUpdatesRequest(page: Int): Request = if (page == 1) {
+    private fun popularParse(response: Response) = searchParse(response)
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestRequest(page: Int): Request = if (page == 1) {
         GET(baseUrl, headers)
     } else {
         GET("$baseUrl/directorio?p=${page - 1}", headers)
@@ -154,10 +162,10 @@ abstract class Jkanime :
         thumbnail_url = element.select("img").attr("abs:src")
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    private fun latestParse(response: Response): AnimesPage {
         val location = response.request.url.encodedPath
         return when {
-            location.startsWith("/directorio") -> searchAnimeParse(response)
+            location.startsWith("/directorio") -> searchParse(response)
 
             else -> {
                 val document = response.asJsoup()
@@ -167,7 +175,9 @@ abstract class Jkanime :
         }
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val dayFilter = filters.find { it is DayFilter } as DayFilter
         val url = baseUrl.toHttpUrl().newBuilder().apply {
@@ -196,7 +206,7 @@ abstract class Jkanime :
         return GET(url.build(), headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val location = document.location().toHttpUrl().encodedPath
         return when {
@@ -266,7 +276,7 @@ abstract class Jkanime :
         return AnimesPage(animeList, false)
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val document = response.asJsoup()
         val anime = SAnime.create()
         document.selectFirst("div.anime__details__content div.anime_pic img")?.attr("abs:src")?.let { anime.thumbnail_url = it }
@@ -297,7 +307,28 @@ abstract class Jkanime :
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            updatedAnime = client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        }
+        if (fetchEpisodes) {
+            updatedEpisodes = client.newCall(episodesRequest(anime)).awaitSuccess().use(::episodesParse)
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+
+    private fun episodesRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+
+    private fun episodesParse(response: Response): List<SEpisode> {
         val animeUrl = response.request.url.toString().trim('/')
         val pageBody = response.asJsoup()
         val token = pageBody.selectFirst("meta[name=csrf-token]")?.attr("content") ?: return emptyList()
@@ -405,7 +436,11 @@ abstract class Jkanime :
     private val jkanimeExtractor by lazy { JkanimeExtractor(client, baseUrl) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode) = GET(baseUrl + episode.url, headers)
+
+    private fun videosParse(response: Response): List<Video> {
         val document = response.asJsoup()
         return getVideoLinks(document).catchingFlatMapBlocking { (url, lang, name) ->
             val matched = serverMatching.firstOrNull { (_, names) -> names.any { it.lowercase() in url.lowercase() } }?.first ?: name.lowercase()

@@ -6,6 +6,8 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -14,8 +16,9 @@ import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.torrentutils.TorrentUtils
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
 import keiyoushi.source.CustomUrlPreferences
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferences
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -30,7 +33,7 @@ import java.util.Locale
 
 @Source
 abstract class NyaaTorrent :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     private val extId: Int
@@ -57,25 +60,28 @@ abstract class NyaaTorrent :
         return anime
     }
 
+    private fun animeListParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        val animes = document.select(animeSelector).map(::animeFromElement)
+        val hasNextPage = document.selectFirst(animeNextPageSelector) != null
+        return AnimesPage(animes, hasNextPage)
+    }
+
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::animeListParse)
+
+    private fun popularRequest(page: Int): Request {
         val categoryParam = if (extId == 1) "1_0" else "1_1"
         return GET("$baseUrl/?f=0&c=$categoryParam&p=$page&s=seeders&o=desc")
     }
 
-    override fun popularAnimeSelector(): String = animeSelector
-    override fun popularAnimeFromElement(element: Element): SAnime = animeFromElement(element)
-    override fun popularAnimeNextPageSelector(): String = animeNextPageSelector
-
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::animeListParse)
+
+    private fun latestRequest(page: Int): Request {
         val categoryParam = if (extId == 1) "1_0" else "1_1"
         return GET("$baseUrl/?f=0&c=$categoryParam&p=$page")
     }
-
-    override fun latestUpdatesSelector(): String = animeSelector
-    override fun latestUpdatesFromElement(element: Element): SAnime = animeFromElement(element)
-    override fun latestUpdatesNextPageSelector(): String = animeNextPageSelector
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -94,15 +100,15 @@ abstract class NyaaTorrent :
                 .awaitSuccess()
                 .use(::searchAnimeByIdParse)
         }
-        return super.getSearchAnime(page, query, filters)
+        return client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
     }
 
     private fun searchAnimeByIdParse(response: Response): AnimesPage {
-        val details = animeDetailsParse(response.use { it.asJsoup() })
+        val details = detailsParse(response.use { it.asJsoup() })
         return AnimesPage(listOf(details), false)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val encodedQuery = URLEncoder.encode(query, "UTF-8")
         var sortParam = "id"
         var sortDirection = "desc"
@@ -125,12 +131,31 @@ abstract class NyaaTorrent :
         return GET("$baseUrl/?f=$filterParam&c=$categoryParam&s=$sortParam&o=$sortDirection&q=$encodedQuery&p=$page")
     }
 
-    override fun searchAnimeSelector() = animeSelector
-    override fun searchAnimeFromElement(element: Element) = animeFromElement(element)
-    override fun searchAnimeNextPageSelector() = animeNextPageSelector
+    private fun searchParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        val animes = document.select(animeSelector).map(::animeFromElement)
+        val hasNextPage = document.selectFirst(animeNextPageSelector) != null
+        return AnimesPage(animes, hasNextPage)
+    }
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val document = client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { it.asJsoup() }
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+        )
+    }
+
+    private fun detailsParse(document: Document): SAnime {
         val anime = SAnime.create()
 
         val category = document.select("div.panel-body > div:nth-child(1) > div:nth-child(2)").text()
@@ -156,10 +181,7 @@ abstract class NyaaTorrent :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListSelector() = "div.torrent-file-list ul li li"
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
+    private fun episodesParse(document: Document): List<SEpisode> {
         // val torrentMagnet = document.select("a.card-footer-item:contains(Magnet)").attr("href")
         val torrentFile = document.selectFirst("div.panel-footer a")?.absUrl("href").orEmpty()
         val torrentDate = parseDate(document.select("div.panel-body > div:nth-child(1) > div:nth-child(4)").text())
@@ -211,16 +233,10 @@ abstract class NyaaTorrent :
         }
     }
 
-    override fun episodeFromElement(element: Element) = throw Exception("Not used")
-
     // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(Video(videoUrl = episode.url, videoTitle = episode.name)).toHosterList()
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> = listOf(Video(videoUrl = episode.url, videoTitle = episode.name))
-
-    override fun videoListSelector() = throw Exception("Not used")
-
-    override fun videoFromElement(element: Element) = throw Exception("Not used")
-
+    // ============================== Preferences ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         SwitchPreferenceCompat(screen.context).apply {
             key = IS_FILENAME_KEY

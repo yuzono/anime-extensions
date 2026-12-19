@@ -13,11 +13,13 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.delegate
@@ -45,7 +47,7 @@ import javax.crypto.spec.SecretKeySpec
 
 @Source
 abstract class HexaWatch :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     private val animeUrl = "$baseUrl/details"
@@ -62,7 +64,7 @@ abstract class HexaWatch :
     private val capTokenProvider by lazy { CapTokenProvider("$baseUrl/") }
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request {
+    private fun popularRequest(page: Int): Request {
         val url = apiUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("trending")
             addPathSegment("all")
@@ -73,7 +75,9 @@ abstract class HexaWatch :
         return GET(url, headers)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage = parseMediaPage(response)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage = parseMediaPage(response)
 
     // =============================== Latest ===============================
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
@@ -81,10 +85,10 @@ abstract class HexaWatch :
         val types = if (preferredLatest == "movie") listOf("movie", "tv") else listOf("tv", "movie")
         return types.parallelMapNotNull { mediaType ->
             runCatching {
-                client.newCall(latestUpdatesRequest(page, mediaType))
+                client.newCall(latestRequest(page, mediaType))
                     .awaitSuccess()
                     .use { response ->
-                        latestUpdatesParse(response)
+                        latestParse(response)
                     }
             }.getOrNull()
         }.let { animePages ->
@@ -94,8 +98,7 @@ abstract class HexaWatch :
         }
     }
 
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-    private fun latestUpdatesRequest(page: Int, mediaType: String): Request {
+    private fun latestRequest(page: Int, mediaType: String): Request {
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val url = apiUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("discover")
@@ -109,7 +112,7 @@ abstract class HexaWatch :
         return GET(url, headers)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseMediaPage(response)
+    private fun latestParse(response: Response): AnimesPage = parseMediaPage(response)
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -118,10 +121,10 @@ abstract class HexaWatch :
             val types = if (preferredLatest == "movie") listOf("movie", "tv") else listOf("tv", "movie")
             return types.parallelMapNotNull { mediaType ->
                 runCatching {
-                    client.newCall(searchAnimeRequest(page, query, mediaType))
+                    client.newCall(searchRequest(page, query, mediaType))
                         .awaitSuccess()
                         .use { response ->
-                            searchAnimeParse(response)
+                            searchParse(response)
                         }
                 }.getOrNull()
             }.let { animePages ->
@@ -130,11 +133,11 @@ abstract class HexaWatch :
                 AnimesPage(animes, hasNextPage)
             }
         } else {
-            return super.getSearchAnime(page, query, filters)
+            return client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
         }
     }
 
-    private fun searchAnimeRequest(page: Int, query: String, mediaType: String): Request {
+    private fun searchRequest(page: Int, query: String, mediaType: String): Request {
         val url = apiUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("search")
             addPathSegment(mediaType)
@@ -145,7 +148,7 @@ abstract class HexaWatch :
         return GET(url, headers)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val type = filters.filterIsInstance<Filters.TypeFilter>().first().state.let {
             if (it == 0) "movie" else "tv"
         }
@@ -188,7 +191,7 @@ abstract class HexaWatch :
         return GET(url, headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = parseMediaPage(response)
+    private fun searchParse(response: Response): AnimesPage = parseMediaPage(response)
 
     // ============================== Filters ===============================
 
@@ -197,14 +200,33 @@ abstract class HexaWatch :
     // ============================== Details ===============================
     override fun getAnimeUrl(anime: SAnime): String = animeUrl + anime.url
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url } else anime,
+        episodes = if (fetchEpisodes) fetchEpisodeList(anime) else episodes,
+    )
+
+    private fun detailsRequest(anime: SAnime): Request {
         val url = (apiUrl + anime.url).toHttpUrl().newBuilder().apply {
             addQueryParameter("append_to_response", "external_ids")
         }.build()
         return GET(url, headers)
     }
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
+    override val hasRelatedAnime = true
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        val animes = client.newCall(relatedRequest(anime)).awaitSuccess().use { response ->
+            parseMediaPage(response).animes
+        }
+        return listOf(Related("Recommendations", animes))
+    }
+
+    private fun relatedRequest(anime: SAnime): Request {
         val url = (apiUrl + anime.url).toHttpUrl().newBuilder().apply {
             addPathSegment("recommendations")
             addQueryParameter("page", "1")
@@ -212,7 +234,7 @@ abstract class HexaWatch :
         return GET(url, headers)
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val responseBody = response.body.string()
         return try {
             if ("/movie/" in response.request.url.toString()) {
@@ -309,16 +331,15 @@ abstract class HexaWatch :
     }
 
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = client.newCall(episodeListRequest(anime))
+    private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> = client.newCall(episodesRequest(anime))
         .awaitSuccess()
         .use { response ->
-            episodeListParseAsync(response)
+            episodesParse(response)
         }
 
-    override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
+    private fun episodesRequest(anime: SAnime): Request = detailsRequest(anime)
 
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-    private suspend fun episodeListParseAsync(response: Response): List<SEpisode> {
+    private suspend fun episodesParse(response: Response): List<SEpisode> {
         val responseBody = response.body.string()
         return if ("/tv/" in response.request.url.toString()) {
             val tv = responseBody.parseAs<TvDetailDto>()
@@ -356,7 +377,7 @@ abstract class HexaWatch :
     }
 
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val requestUrl = videoRequestUrl(episode)
         val key = randomHex(32)
 
@@ -448,9 +469,7 @@ abstract class HexaWatch :
             ?: throw Exception("Failed to decrypt sources: ${response.error ?: "empty result"}")
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val data = hoster.internalData.parseAs<HosterData>()
         val playlistUrl = data.url
             ?: fetchSources(data.requestUrl, data.key, Headers.headersOf("X-Only-Sources", "1", "X-Server", data.server))
@@ -507,8 +526,6 @@ abstract class HexaWatch :
             video.copy(preferred = video.videoTitle.contains(preferredQuality))
         }.sortedByDescending { it.preferred }
     }
-
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
 
     @Serializable
     private class HosterData(val requestUrl: String, val server: String, val key: String, val url: String?)

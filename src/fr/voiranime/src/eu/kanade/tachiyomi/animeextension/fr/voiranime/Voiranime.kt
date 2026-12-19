@@ -13,9 +13,11 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.get
 import keiyoushi.utils.post
 import keiyoushi.utils.useAsJsoup
@@ -30,7 +32,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Source
-abstract class Voiranime : AnimeHttpSource() {
+abstract class Voiranime : AniSource() {
 
     override val supportsLatest = true
 
@@ -47,17 +49,23 @@ abstract class Voiranime : AnimeHttpSource() {
     private val extractorHeaders by lazy { headers.newBuilder().removeAll("Referer").build() }
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/page/$page/?s&post_type=wp-manga&m_orderby=trending", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeParse(response: Response): AnimesPage = catalogueParse(response)
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/page/$page/?s&post_type=wp-manga&m_orderby=trending", headers)
+
+    private fun popularParse(response: Response): AnimesPage = catalogueParse(response)
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/page/$page/?s&post_type=wp-manga&m_orderby=new-manga", headers)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = catalogueParse(response)
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/page/$page/?s&post_type=wp-manga&m_orderby=new-manga", headers)
+
+    private fun latestParse(response: Response): AnimesPage = catalogueParse(response)
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val url = "$baseUrl/page/$page/".toHttpUrl().newBuilder()
             .addQueryParameter("s", query)
             .addQueryParameter("post_type", "wp-manga")
@@ -65,7 +73,7 @@ abstract class Voiranime : AnimeHttpSource() {
         return GET(url.toString(), headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = catalogueParse(response)
+    private fun searchParse(response: Response): AnimesPage = catalogueParse(response)
 
     private fun catalogueParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
@@ -86,12 +94,36 @@ abstract class Voiranime : AnimeHttpSource() {
     }
 
     // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val document = client.get("$baseUrl${anime.url}", headers).useAsJsoup()
-        return detailsFromDocument(document, anime.url)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            val document = client.get("$baseUrl${anime.url}", headers).useAsJsoup()
+            updatedAnime = detailsFromDocument(document, anime.url)
+        }
+        if (fetchEpisodes) {
+            // Madara serves the chapter list through an XHR endpoint that requires this header.
+            val ajaxHeaders = headersBuilder()
+                .add("X-Requested-With", "XMLHttpRequest")
+                .build()
+            val chaptersUrl = anime.url.resolvePageUrl()
+                ?.newBuilder()
+                ?.addPathSegments("ajax/chapters/")
+                ?.build()
+            updatedEpisodes = if (chaptersUrl != null) {
+                val response = client.post(chaptersUrl.toString(), ajaxHeaders)
+                response.useAsJsoup().let(::episodesFromDocument)
+            } else {
+                emptyList()
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
-
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
 
     private fun detailsFromDocument(document: Document, animeUrl: String): SAnime = SAnime.create().apply {
         url = animeUrl
@@ -119,24 +151,6 @@ abstract class Voiranime : AnimeHttpSource() {
     }
 
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        // Madara serves the chapter list through an XHR endpoint that requires this header.
-        val ajaxHeaders = headersBuilder()
-            .add("X-Requested-With", "XMLHttpRequest")
-            .build()
-        val chaptersUrl = anime.url.resolvePageUrl()
-            ?.newBuilder()
-            ?.addPathSegments("ajax/chapters/")
-            ?.build()
-            ?: return emptyList()
-        val response = client.post(chaptersUrl.toString(), ajaxHeaders)
-        return response.useAsJsoup().let(::episodesFromDocument)
-    }
-
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
     private fun episodesFromDocument(document: Document): List<SEpisode> = document.select("li.wp-manga-chapter").map { element ->
         val link = element.selectFirst("a")!!
         val href = link.attr("abs:href")
@@ -164,7 +178,7 @@ abstract class Voiranime : AnimeHttpSource() {
     }
 
     // ============================== Hosters ===============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val pageUrl = episode.url.resolvePageUrl()?.toString() ?: return emptyList()
         val document = client.get(pageUrl, headers).useAsJsoup()
         return document.select("select.host-select option").mapNotNull { option ->
@@ -175,10 +189,8 @@ abstract class Voiranime : AnimeHttpSource() {
         }.distinctBy { it.internalData }
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
     // ========================= Video Extraction ===========================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val pageUrl = hoster.internalData.resolvePageUrl()?.toString() ?: return emptyList()
         val iframe = client.get(pageUrl, headers).useAsJsoup()
             .selectFirst("iframe")?.attr("abs:src") ?: return emptyList()

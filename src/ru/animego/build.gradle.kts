@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimeGO.studio"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

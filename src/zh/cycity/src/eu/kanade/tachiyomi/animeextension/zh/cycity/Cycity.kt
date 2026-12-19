@@ -7,28 +7,33 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.lib.cryptoaes.CryptoAES
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toHex
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Calendar
 
 @Source
 abstract class Cycity :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
     override val supportsLatest = true
     private val apiUrl = "$baseUrl/index.php/ds_api"
@@ -127,18 +132,22 @@ abstract class Cycity :
 
     // Latest Updates ==============================================================================
 
-    override fun latestUpdatesRequest(page: Int) = vodListRequest("time", page)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun latestUpdatesParse(response: Response) = vodListParse(response)
+    private fun latestRequest(page: Int) = vodListRequest("time", page)
+
+    private fun latestParse(response: Response) = vodListParse(response)
 
     // Popular Anime ===============================================================================
 
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int): Request {
         val switch = preferences.getBoolean(POPULAR_PREF, false)
         return if (switch) weeklyScheduleRequest() else vodListRequest("hits", page)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         if (response.header("Content-Type")?.startsWith("text/html") == true) {
             return vodListParse(response)
         }
@@ -154,7 +163,9 @@ abstract class Cycity :
         YearFilter(),
     )
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filters = filters.ifEmpty { getFilterList() }
         val url = baseUrl.toHttpUrl().newBuilder()
         if (query.isNotBlank()) {
@@ -176,7 +187,7 @@ abstract class Cycity :
         return GET(url.build())
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         if (response.request.url.pathSegments.contains("search")) {
             val document = response.asJsoup()
             document.selectFirst(".ft6")?.let { throw Exception("请在 WebView 中输入验证码") }
@@ -200,7 +211,24 @@ abstract class Cycity :
 
     // Anime Details ===============================================================================
 
-    override fun animeDetailsParse(response: Response) = response.asJsoup().let { doc ->
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+
+        client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val document = response.asJsoup()
+            return SAnimeUpdate(
+                anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) episodesFromDocument(document) else episodes,
+            )
+        }
+    }
+
+    private fun detailsParse(document: Document) = document.let { doc ->
         val infos = doc.select(".slide-info")
         val remark = doc.select(".slide-info-remarks").first()?.text()
         SAnime.create().apply {
@@ -216,11 +244,9 @@ abstract class Cycity :
         }
     }
 
-    override fun episodeListRequest(anime: SAnime) = animeDetailsRequest(anime)
-
     override fun getEpisodeUrl(episode: SEpisode) = baseUrl + episode.url
 
-    override fun episodeListParse(response: Response) = response.asJsoup().let { doc ->
+    private fun episodesFromDocument(document: Document) = document.let { doc ->
         val hosts = doc.select(".anthology-tab a").map {
             it.text().substringBefore(it.selectFirst("span")?.text() ?: "").trim()
         }
@@ -237,17 +263,22 @@ abstract class Cycity :
 
     // Video List ==================================================================================
 
-    override fun videoListRequest(episode: SEpisode) = GET(getEpisodeUrl(episode))
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(getEpisodeUrl(episode))).awaitSuccess().use(::videoParse).toHosterList()
 
-    override fun videoListParse(response: Response) = response.asJsoup().let {
+    private fun videoParse(response: Response) = response.asJsoup().let {
         val origin = VIDEO_URL_REGEX.find(it.select(".player-left").html())!!.groups[1]!!.value
         val base64 = Base64.decode(origin, Base64.DEFAULT).toString(Charsets.UTF_8)
         listOf(Video(url = URLDecoder.decode(base64, "UTF-8"), quality = "默认", videoUrl = null))
     }
 
-    override fun videoUrlRequest(video: Video) = GET(PARSE_URL + video.videoUrl)
+    override suspend fun fetchResolvedVideo(video: Video): Video? {
+        val url = client.newCall(urlRequest(video)).awaitSuccess().use(::urlParse)
+        return video.copy(videoUrl = url, initialized = true)
+    }
 
-    override fun videoUrlParse(response: Response): String {
+    private fun urlRequest(video: Video) = GET(PARSE_URL + video.videoUrl)
+
+    private fun urlParse(response: Response): String {
         val body = response.body.string()
         val matches = KEY_REGEX.findAll(body).toList()
         check(matches.size == 2) { "视频URL解析失败！" }
