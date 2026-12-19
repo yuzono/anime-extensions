@@ -5,13 +5,18 @@ import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import okhttp3.Headers
 import okhttp3.Request
@@ -21,20 +26,35 @@ import org.jsoup.nodes.Element
 
 @Source
 abstract class HentaiSaturn :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
     private val preferences by getPreferencesLazy()
 
-    override fun popularAnimeSelector(): String = "div.col-md-2.float-left.hentai-img-box-col.hentai-padding-top"
+    private fun popularAnimeSelector(): String = "div.col-md-2.float-left.hentai-img-box-col.hentai-padding-top"
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/toplist")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/toplist", headers)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage = response.asJsoup().toAnimesPage(
+        popularAnimeSelector(),
+        popularAnimeNextPageSelector(),
+        ::popularAnimeFromElement,
+    )
+
+    private fun Document.toAnimesPage(
+        selector: String,
+        nextPageSelector: String?,
+        fromElement: (Element) -> SAnime,
+    ): AnimesPage = AnimesPage(
+        animes = select(selector).map(fromElement),
+        hasNextPage = nextPageSelector?.let { selectFirst(it) } != null,
+    )
 
     private fun formatTitle(titlestring: String): String = titlestring.replace("(ITA) ITA", "Dub ITA").replace("(ITA)", "Dub ITA").replace("Sub ITA", "")
 
-    override fun popularAnimeFromElement(element: Element): SAnime {
+    private fun popularAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         anime.setUrlWithoutDomain(element.selectFirst("a")!!.attr("href"))
         anime.title = formatTitle(element.selectFirst("a img.img-fluid.w-100.rounded.hentai-img")!!.attr("title"))
@@ -42,16 +62,37 @@ abstract class HentaiSaturn :
         return anime
     }
 
-    override fun popularAnimeNextPageSelector(): String = "li.page-item.active:not(li:last-child)"
+    private fun popularAnimeNextPageSelector(): String = "li.page-item.active:not(li:last-child)"
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedAnime = animeDetailsParse(response.asJsoup()).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun episodesParse(response: Response): List<SEpisode> {
         val document = response.asJsoup()
         return document.select(episodeListSelector()).map { episodeFromElement(it) }.reversed()
     }
 
-    override fun episodeListSelector() = "div.btn-group.episodes-button.episodi-link-button"
+    private fun episodeListSelector() = "div.btn-group.episodes-button.episodi-link-button"
 
-    override fun episodeFromElement(element: Element): SEpisode {
+    private fun episodeFromElement(element: Element): SEpisode {
         val episode = SEpisode.create()
         episode.setUrlWithoutDomain(element.selectFirst("a.btn.btn-dark.mb-1.bottone-ep")!!.attr("href"))
         val epText = element.selectFirst("a.btn.btn-dark.mb-1.bottone-ep")!!.text()
@@ -65,7 +106,9 @@ abstract class HentaiSaturn :
         return episode
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
         val standardVideos = videosFromElement(document)
         val videoList = mutableListOf<Video>()
@@ -73,15 +116,11 @@ abstract class HentaiSaturn :
         return videoList
     }
 
-    override fun videoListRequest(episode: SEpisode): Request {
+    private fun videoRequest(episode: SEpisode): Request {
         val episodePage = client.newCall(GET(baseUrl + episode.url)).execute().asJsoup()
         val watchUrl = episodePage.select("a[href*=/watch]").attr("href")
         return GET("$watchUrl&s=alt")
     }
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
 
     private fun videosFromElement(document: Document): List<Video> {
         val url = if (document.html().contains("jwplayer(")) {
@@ -132,7 +171,7 @@ abstract class HentaiSaturn :
         return qualityList
     }
 
-    override fun searchAnimeFromElement(element: Element): SAnime {
+    private fun searchAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         if (filterSearch) {
             // filter search
@@ -148,28 +187,31 @@ abstract class HentaiSaturn :
         return anime
     }
 
-    override fun searchAnimeNextPageSelector(): String = "li.page-item.active:not(li:last-child)"
+    private fun searchAnimeNextPageSelector(): String = "li.page-item.active:not(li:last-child)"
 
     private var filterSearch = false
 
-    override fun searchAnimeSelector(): String = if (filterSearch) {
+    private fun searchAnimeSelector(): String = if (filterSearch) {
         "div.hentai-card-newhentai.main-hentai-card" // filter search
     } else {
         "div.item-archivio" // regular search
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val parameters = getSearchParameters(filters)
-        return if (parameters.isEmpty()) {
+        val request = if (parameters.isEmpty()) {
             filterSearch = false
-            GET("$baseUrl/hentailist?search=$query") // regular search
+            GET("$baseUrl/hentailist?search=$query", headers) // regular search
         } else {
             filterSearch = true
-            GET("$baseUrl/filter?$parameters&page=$page") // with filters
+            GET("$baseUrl/filter?$parameters&page=$page", headers) // with filters
+        }
+        return client.newCall(request).awaitSuccess().use { response ->
+            response.asJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
         }
     }
 
-    override fun animeDetailsParse(document: Document): SAnime {
+    private fun animeDetailsParse(document: Document): SAnime {
         val anime = SAnime.create()
         anime.title = formatTitle(document.select("div.container.hentai-title-as.mb-3.w-100 b").text())
         val tempDetails = document.select("div.container.shadow.rounded.bg-dark-as-box.mb-3.p-3.w-100.text-white").text()
@@ -220,18 +262,17 @@ abstract class HentaiSaturn :
         }
     }
 
-    override fun latestUpdatesSelector(): String = "div.card.mb-4.shadow-sm"
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET("$baseUrl/newest?page=$page", headers)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(LATEST_SELECTOR, LATEST_NEXT_PAGE_SELECTOR, ::latestUpdatesFromElement)
+    }
 
-    override fun latestUpdatesFromElement(element: Element): SAnime {
+    private fun latestUpdatesFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         anime.setUrlWithoutDomain(element.selectFirst("a")!!.attr("href"))
         anime.title = formatTitle(element.selectFirst("a")!!.attr("title"))
         anime.thumbnail_url = element.selectFirst("a img.new-hentai")!!.attr("src")
         return anime
     }
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/newest?page=$page")
-
-    override fun latestUpdatesNextPageSelector(): String = "li.page-item.active:not(li:last-child)"
 
     // Filters
     internal class Genre(val id: String) : AnimeFilter.CheckBox(id)
@@ -422,5 +463,10 @@ abstract class HentaiSaturn :
             }
         }
         screen.addPreference(videoQualityPref)
+    }
+
+    companion object {
+        private const val LATEST_SELECTOR = "div.card.mb-4.shadow-sm"
+        private const val LATEST_NEXT_PAGE_SELECTOR = "li.page-item.active:not(li:last-child)"
     }
 }

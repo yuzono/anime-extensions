@@ -15,10 +15,14 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeSeasonUpdate
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
@@ -35,7 +39,7 @@ import java.util.TimeZone
 
 @Source
 abstract class AnimeFire :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
     override val supportsLatest = true
 
@@ -54,21 +58,25 @@ abstract class AnimeFire :
         .newBuilder()
         .addQueryParameter("v", "3")
 
-    override fun popularAnimeRequest(page: Int) = GET(
+    // ============================== Popular ===============================
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int) = GET(
         apiEndpoint("/animes").addQueryParameter("page", page.toString()).build(),
         headers,
     )
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val result = response.parseAs<AFResponse<List<AFAnime>>>()
         val meta = result.meta
         return AnimesPage(result.data.map { it.toSAnime() }, meta != null && meta.currentPage < meta.lastPage)
     }
 
-    override fun latestUpdatesRequest(page: Int) = GET(apiEndpoint("/home").build(), headers)
+    // =============================== Latest ===============================
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val result = client.get(latestUpdatesRequest(page).url).parseAs<AFResponse<AFHome>>()
+        val result = client.get(latestRequest(page).url).parseAs<AFResponse<AFHome>>()
         val episodes =
             result.data.carousels
                 .firstOrNull { it.key == "new-episodes" }
@@ -91,7 +99,9 @@ abstract class AnimeFire :
         return AnimesPage(animes.values.drop(offset).take(LATEST_PAGE_SIZE), animes.size > offset + LATEST_PAGE_SIZE)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
+    private fun latestRequest(page: Int) = GET(apiEndpoint("/home").build(), headers)
+
+    // =============================== Search ===============================
 
     override suspend fun getSearchAnime(
         page: Int,
@@ -104,14 +114,14 @@ abstract class AnimeFire :
             val path = url.pathSegments
             return when (path.firstOrNull()) {
                 "anime" -> getSearchAnime(page, "$PREFIX_SEARCH${path.getOrNull(1).orEmpty()}", filters)
-                "animes" -> super.getSearchAnime(page, legacySearch(path.getOrNull(1).orEmpty()), filters)
+                "animes" -> searchAnimes(page, legacySearch(path.getOrNull(1).orEmpty()), filters)
                 else -> throw Exception("URL não suportada")
             }
         }
         if (query.startsWith(PREFIX_SEARCH)) {
             val id = query.removePrefix(PREFIX_SEARCH)
             if (id.endsWith(LEGACY_SUFFIX)) {
-                return super.getSearchAnime(page, legacySearch(id), filters)
+                return searchAnimes(page, legacySearch(id), filters)
             }
             require(id.isNotBlank() && '/' !in id) { "ID não suportado" }
             val anime =
@@ -122,15 +132,21 @@ abstract class AnimeFire :
                     .toSAnime(details = true)
             return AnimesPage(listOf(anime), false)
         }
-        return super.getSearchAnime(page, query, filters)
+        return searchAnimes(page, query, filters)
     }
+
+    private suspend fun searchAnimes(
+        page: Int,
+        query: String,
+        filters: AnimeFilterList,
+    ): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
 
     private fun legacySearch(slug: String): String = slug
         .removeSuffix(LEGACY_SUFFIX)
         .removeSuffix("-dublado")
         .replace('-', ' ')
 
-    override fun searchAnimeRequest(
+    private fun searchRequest(
         page: Int,
         query: String,
         filters: AnimeFilterList,
@@ -161,7 +177,7 @@ abstract class AnimeFire :
         headers,
     )
 
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
+    private fun searchParse(response: Response) = popularParse(response)
 
     override fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url
 
@@ -179,9 +195,29 @@ abstract class AnimeFire :
             }.build()
     }
 
-    override fun animeDetailsRequest(anime: SAnime) = GET(animeApiUrl(anime), headers)
+    // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        },
+    )
+
+    private fun detailsRequest(anime: SAnime) = GET(animeApiUrl(anime), headers)
+
+    private fun detailsParse(response: Response): SAnime {
         val details = response.parseAs<AFResponse<AFDetails>>().data
         return details.hero.toSAnime(details = true).apply {
             response.request.url.queryParameter("season")?.let {
@@ -214,9 +250,11 @@ abstract class AnimeFire :
         }
     }
 
-    override fun episodeListRequest(anime: SAnime) = animeDetailsRequest(anime)
+    // ============================== Episodes ==============================
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodeRequest(anime: SAnime) = detailsRequest(anime)
+
+    private fun episodesParse(response: Response): List<SEpisode> {
         val details = response.parseAs<AFResponse<AFDetails>>().data
         val selectedSeason =
             response.request.url
@@ -250,9 +288,28 @@ abstract class AnimeFire :
             }
     }
 
-    override fun seasonListRequest(anime: SAnime) = animeDetailsRequest(anime)
+    // =============================== Seasons ==============================
 
-    override fun seasonListParse(response: Response): List<SAnime> {
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate {
+        var updatedAnime = anime
+        var updatedSeasons = seasons
+        if (fetchDetails) {
+            updatedAnime = client.newCall(seasonRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        }
+        if (fetchSeasons) {
+            updatedSeasons = client.newCall(seasonRequest(anime)).awaitSuccess().use(::seasonsParse)
+        }
+        return SAnimeSeasonUpdate(updatedAnime, updatedSeasons)
+    }
+
+    private fun seasonRequest(anime: SAnime) = detailsRequest(anime)
+
+    private fun seasonsParse(response: Response): List<SAnime> {
         val details = response.parseAs<AFResponse<AFDetails>>().data
         if (details.seasons.size <= 1) return emptyList()
         return details.seasons.map { season ->
@@ -264,7 +321,18 @@ abstract class AnimeFire :
         }
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+    // =============================== Related ==============================
+
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = true
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = listOf(
+        Related("Related", client.newCall(relatedRequest(anime)).awaitSuccess().use(::relatedParse)),
+    )
+
+    private fun relatedRequest(anime: SAnime) = detailsRequest(anime)
+
+    private fun relatedParse(response: Response): List<SAnime> {
         val details = response.parseAs<AFResponse<AFDetails>>().data
         return (details.relations?.items.orEmpty() + details.recommendations?.items.orEmpty())
             .filter { it.id != details.hero.id }
@@ -272,17 +340,19 @@ abstract class AnimeFire :
             .map { it.toSAnime() }
     }
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    // ============================ Video Links =============================
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val id =
             getEpisodeUrl(episode).toHttpUrl().queryParameter("episode")
                 ?: throw Exception("Atualize a lista de episódios ou migre este anime para o novo site.")
         return client
             .get(apiEndpoint("/episode").addPathSegment(id).build(), CacheControl.FORCE_NETWORK)
-            .use(::hosterListParse)
+            .use(::hostersParse)
             .sortHosters()
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = response
+    private fun hostersParse(response: Response): List<Hoster> = response
         .parseAs<AFResponse<AFPlayback>>()
         .data.streams
         .filter { !it.isOffline && !it.url.isNullOrBlank() }
@@ -297,7 +367,7 @@ abstract class AnimeFire :
             )
         }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val masterUrl = hoster.hosterUrl.toHttpUrl()
         val lines = client.get(masterUrl, headers).bodyString().lines()
         val videos = mutableListOf<Video>()
@@ -335,7 +405,7 @@ abstract class AnimeFire :
         }
     }
 
-    override suspend fun resolveVideo(video: Video): Video = video.copy(
+    override suspend fun fetchResolvedVideo(video: Video): Video? = video.copy(
         videoUrl = streamServer.localUrl(video.videoUrl),
         initialized = true,
     )
