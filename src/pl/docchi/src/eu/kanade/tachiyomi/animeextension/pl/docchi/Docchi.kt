@@ -23,19 +23,15 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.HttpException
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
-import keiyoushi.network.rateLimit
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import okhttp3.Request
 import okhttp3.Response
-import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -47,12 +43,6 @@ abstract class Docchi :
     private val baseApiUrl = "https://api.docchi.pl"
 
     override val supportsLatest = true
-
-    override val client by lazy {
-        network.client.newBuilder()
-            .rateLimit(3) { it.host == "api.jikan.moe" }
-            .build()
-    }
 
     private val preferences by getPreferencesLazy()
 
@@ -116,15 +106,12 @@ abstract class Docchi :
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
         val slug = anime.url.substringBefore('?').trimEnd('/').substringAfterLast('/')
         val animeDetail = client.get("$baseApiUrl/v1/series/find/$slug").parseAs<ApiDetail>()
-        val myanimeListDetail = myanimelistApi(animeDetail.mal_id)
 
         return SAnime.create().apply {
             url = anime.url
             title = animeDetail.title
             description = animeDetail.description
             thumbnail_url = animeDetail.cover
-            author = myanimeListDetail?.studios?.joinToString(", ") { it.name }?.takeIf(String::isNotBlank)
-            status = parseStatus(myanimeListDetail?.status.orEmpty())
             genre = animeDetail.genres.joinToString(", ")
         }
     }
@@ -145,7 +132,7 @@ abstract class Docchi :
     private val dailymotionExtractor by lazy { DailymotionExtractor(client, headers) }
     private val sibnetExtractor by lazy { SibnetExtractor(client) }
     private val doodExtractor by lazy { DoodExtractor(client) }
-    private val lycorisExtractor by lazy { LycorisExtractor(client) }
+    private val lycorisExtractor by lazy { LycorisExtractor(client, headers) }
     private val luluExtractor by lazy { LuluExtractor(client, headers) }
     private val googledriveExtractor by lazy { GoogleDriveExtractor(client, headers) }
     private val streamupExtractor by lazy { StreamupExtractor(client) }
@@ -280,19 +267,6 @@ abstract class Docchi :
         )
     }
 
-    private suspend fun myanimelistApi(id: Int): MyAnimeListApi? {
-        if (id <= 0) return null
-        return try {
-            client.get("https://api.jikan.moe/v4/anime/$id").parseAs<MyAnimeListResponse>().data
-        } catch (_: HttpException) {
-            null
-        } catch (_: IOException) {
-            null
-        } catch (_: SerializationException) {
-            null
-        }
-    }
-
     private val dateFormat by lazy { SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.getDefault()) }
 
     private fun parseStatus(statusString: String): Int = when {
@@ -322,17 +296,6 @@ abstract class Docchi :
         screen.addPreference(videoQualityPref)
         screen.addPreference(videoServerPref)
     }
-
-    @Serializable
-    class MyAnimeListResponse(
-        val data: MyAnimeListApi? = null,
-    )
-
-    @Serializable
-    class MyAnimeListApi(
-        val status: String? = null,
-        val studios: List<StudiosMAL> = emptyList(),
-    )
 
     @Serializable
     class StudiosMAL(

@@ -6,14 +6,14 @@ plugins {
 
 yuzono {
     name = "Anime4up"
-    versionCode = 81
+    versionCode = 83
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "Anime4Up"
         lang = "ar"
-        baseUrl = "https://w1.anime4up.rest"
+        baseUrl = "https://animee4up.com"
     }
 }
 
