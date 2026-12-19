@@ -107,8 +107,9 @@ abstract class SushiAnimes :
 
     private suspend fun handlePathSearch(query: String): AnimesPage {
         val path = query.removePrefix(PREFIX_SEARCH)
-        val response = client.newCall(GET("$baseUrl/$path", headers)).awaitSuccess()
-        val document = response.useAsJsoup()
+        val request = GET("$baseUrl/$path", headers)
+        val response = client.newCall(request).awaitSuccess()
+        val document = passAdultGateIfNeeded(response.request, response.useAsJsoup())
         val doc = resolveRealDoc(document)
         val details = parseAnimeDetails(doc).apply {
             setUrlWithoutDomain(response.request.url.toString())
@@ -259,15 +260,17 @@ abstract class SushiAnimes :
      */
     private suspend fun parseEmbedVideos(body: String, fallbackName: String = ""): List<Video> {
         val doc = Jsoup.parse(body, baseUrl)
-        val srcIframes = doc.select("iframe[src]")
-        if (srcIframes.isNotEmpty()) {
-            return parseIframeVideos(srcIframes)
-        }
 
         val srcdocIframe = doc.selectFirst("iframe[srcdoc]")
         if (srcdocIframe != null) {
             val title = srcdocIframe.attr("title").ifBlank { fallbackName }
-            return parseScriptVideos(srcdocIframe.attr("srcdoc"), title)
+            val srcdocVideos = parseScriptVideos(srcdocIframe.attr("srcdoc"), title)
+            if (srcdocVideos.isNotEmpty()) return srcdocVideos
+        }
+
+        val srcIframes = doc.select("iframe[src]")
+        if (srcIframes.isNotEmpty()) {
+            return parseIframeVideos(srcIframes)
         }
 
         return parseScriptVideos(body, fallbackName)
@@ -327,9 +330,15 @@ abstract class SushiAnimes :
     /**
      * Decides how to extract videos based on the player URL.
      */
-    private suspend fun getVideosFromUrl(url: String): List<Video> = when {
-        url.contains("blogger.com") -> bloggerExtractor.videosFromUrl(url, headers)
-        else -> emptyList()
+    private suspend fun getVideosFromUrl(url: String): List<Video> {
+        val httpUrl = url.toHttpUrlOrNull() ?: return emptyList()
+        val isHttpsOrHttp = httpUrl.scheme == "https" || httpUrl.scheme == "http"
+        val isBloggerHost = httpUrl.host == "blogger.com" || httpUrl.host == "www.blogger.com"
+
+        return when {
+            isHttpsOrHttp && isBloggerHost -> bloggerExtractor.videosFromUrl(httpUrl.toString(), headers)
+            else -> emptyList()
+        }
     }
 
     /**
@@ -370,7 +379,11 @@ abstract class SushiAnimes :
             .awaitSuccess()
             .close()
 
-        return client.newCall(request).awaitSuccess().useAsJsoup()
+        val retriedDoc = client.newCall(request).awaitSuccess().useAsJsoup()
+        if (retriedDoc.selectFirst("#adultGate") != null) {
+            throw Exception("Failed to bypass adult age verification gate")
+        }
+        return retriedDoc
     }
 
     private suspend fun resolveRealDoc(document: Document): Document {
