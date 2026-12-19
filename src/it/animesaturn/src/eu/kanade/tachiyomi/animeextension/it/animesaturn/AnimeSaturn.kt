@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
@@ -339,6 +340,25 @@ abstract class AnimeSaturn :
     override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET("$baseUrl/newest/$page", headers))
         .awaitSuccess()
         .use { parseAnimePage(it, ANIME_SELECTOR) }
+
+    override val hasRelatedAnime = true
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = client.newCall(GET(getAnimeUrl(anime), headers))
+        .awaitSuccess()
+        .use { response ->
+            val document = response.asJsoup()
+            val similarSection = document.select("section.mt-section").firstOrNull {
+                it.selectFirst("h2.section-title")?.text() == "Anime simili"
+            } ?: return emptyList()
+            val relatedAnime = similarSection.select(ANIME_SELECTOR)
+                .map(::searchAnimeFromElement)
+                .filterNot { it.url == anime.url }
+            if (relatedAnime.isEmpty()) {
+                emptyList()
+            } else {
+                listOf(Related("Anime simili", relatedAnime))
+            }
+        }
 
     // Filters
     private class FilterCheckbox(val id: String, name: String) : AnimeFilter.CheckBox(name)
