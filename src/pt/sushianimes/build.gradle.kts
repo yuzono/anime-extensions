@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "SushiAnimes"
-    versionCode = 4
+    versionCode = 5
     contentWarning = ContentWarning.MIXED
     libVersion = "14"
 
