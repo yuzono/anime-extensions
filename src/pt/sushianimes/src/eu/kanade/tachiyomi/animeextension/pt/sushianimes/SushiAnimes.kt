@@ -296,7 +296,10 @@ abstract class SushiAnimes :
         // The site escapes slashes (e.g. "https:\/\/..."); normalize before use.
         val directUrl = rawUrl.replace("\\/", "/")
 
-        val quality = (PLAYER_NAME_REGEX.find(body)?.groupValues?.get(1) ?: fallbackName)
+        val quality = (
+            PLAYER_NAME_REGEX.find(body)?.groupValues?.get(1)?.takeIf(String::isNotBlank)
+                ?: fallbackName
+            )
             .takeIf(String::isNotBlank)
             ?.let(::qualityFromLabel)
             .orEmpty()
