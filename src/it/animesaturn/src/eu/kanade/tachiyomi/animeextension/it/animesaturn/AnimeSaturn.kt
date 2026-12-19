@@ -16,6 +16,7 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
@@ -28,6 +29,7 @@ import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Element
@@ -35,6 +37,8 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import kotlin.io.encoding.Base64
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 private const val ANIME_SELECTOR = "a.group[href]:not(.flex)"
 private const val RANKED_ANIME_SELECTOR = "a:is([class*=\"gap-3\"], [class*=\"gap-4\"])[href]"
@@ -53,6 +57,10 @@ abstract class AnimeSaturn :
     override val supportsLatest = true
 
     private val preferences by getPreferencesLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 2, period = 1.seconds, interval = 500.milliseconds) {
+        it.host == baseUrl.toHttpUrl().host
+    }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/toplist/$page", headers))
         .awaitSuccess()
