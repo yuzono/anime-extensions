@@ -47,23 +47,21 @@ import java.net.URLDecoder
 
 @Source
 abstract class FlixLatam : DooPlay() {
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/pelicula/page/$page")
+    override fun popularRequest(page: Int) = GET("$baseUrl/pelicula/page/$page")
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
     override fun popularAnimeNextPageSelector() = latestUpdatesNextPageSelector()
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/lanzamiento/2024/page/$page")
+    override fun latestRequest(page: Int) = GET("$baseUrl/lanzamiento/2024/page/$page")
 
     override val episodeMovieText = "Película"
 
     override val episodeSeasonPrefix = "Temporada"
     override val prefQualityTitle = "Calidad preferida"
 
-    override fun videoListSelector() = "li.dooplay_player_option" // ul#playeroptionsul
-
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val players = document.select("ul#playeroptionsul li")
         val referer = response.request.url.toString()
@@ -307,7 +305,7 @@ abstract class FlixLatam : DooPlay() {
 
     override fun getFilterList() = FlixLatamFilters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = FlixLatamFilters.getSearchParameters(filters)
         val path = when {
             params.genre.isNotBlank() -> {

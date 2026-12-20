@@ -2,14 +2,18 @@ package eu.kanade.tachiyomi.animeextension.zh.iyf
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toHex
 import kotlinx.serialization.json.Json
@@ -29,7 +33,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Source
-abstract class Iyf : AnimeHttpLegacySource() {
+abstract class Iyf : AniSource() {
     override val supportsLatest: Boolean
         get() = true
 
@@ -68,7 +72,31 @@ abstract class Iyf : AnimeHttpLegacySource() {
         SortFilter(listOf("匹配度" to "4"))
     }
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
+                detailsParse(response).apply { url = anime.url }
+            }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(anime = updatedAnime, episodes = updatedEpisodes)
+    }
+
+    private fun detailsRequest(anime: SAnime): Request {
         val vid = "$baseUrl${anime.url}".toHttpUrl().pathSegments.last()
         val detailUrl = "https://m10.iyf.tv/v3/video/detail".toHttpUrl().newBuilder()
         detailUrl.addQueryParameter("cinema", "1")
@@ -84,7 +112,7 @@ abstract class Iyf : AnimeHttpLegacySource() {
         return GET(detailUrl.build(), headers)
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val resp = response.parseAs<CommonResponse<VideoDetail>>()
         val detail = resp.data.info[0]
         return SAnime.create().apply {
@@ -106,7 +134,8 @@ abstract class Iyf : AnimeHttpLegacySource() {
         }
     }
 
-    override fun episodeListRequest(anime: SAnime): Request {
+    // ============================== Episodes ==============================
+    private fun episodeRequest(anime: SAnime): Request {
         val httpUrl = "$baseUrl${anime.url}".toHttpUrl()
         val vid = httpUrl.pathSegments.last()
         val cid = httpUrl.fragment
@@ -120,7 +149,7 @@ abstract class Iyf : AnimeHttpLegacySource() {
         return GET(playlistUrl.build(), headers)
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val resp = response.parseAs<CommonResponse<PlayList>>()
         val playList = resp.data.info[0].playList
         return playList.map {
@@ -133,7 +162,10 @@ abstract class Iyf : AnimeHttpLegacySource() {
         }.asReversed()
     }
 
-    override fun videoListRequest(episode: SEpisode): Request {
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode): Request {
         val vid = "$baseUrl${episode.url}".toHttpUrl().pathSegments.last()
         val playUrl = "https://m10.iyf.tv/v3/video/play".toHttpUrl().newBuilder()
         playUrl.addQueryParameter("cinema", "1")
@@ -148,7 +180,7 @@ abstract class Iyf : AnimeHttpLegacySource() {
         return GET(playUrl.build(), headers)
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videosParse(response: Response): List<Video> {
         val resp = response.parseAs<CommonResponse<Play>>()
         val play = resp.data.info[0]
         return play.clarity.filter { it.path != null }.map {
@@ -158,15 +190,22 @@ abstract class Iyf : AnimeHttpLegacySource() {
         }
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = searchAnimeParse(response)
+    // =============================== Latest ===============================
+    private fun latestParse(response: Response): AnimesPage = searchParse(response)
 
-    override fun latestUpdatesRequest(page: Int): Request = searchAnimeRequest(page, "", latestAnimeFilterList)
+    private fun latestRequest(page: Int): Request = searchRequest(page, "", latestAnimeFilterList)
 
-    override fun popularAnimeParse(response: Response): AnimesPage = searchAnimeParse(response)
+    // ============================== Popular ===============================
+    private fun popularParse(response: Response): AnimesPage = searchParse(response)
 
-    override fun popularAnimeRequest(page: Int): Request = searchAnimeRequest(page, "", popularAnimeFilterList)
+    private fun popularRequest(page: Int): Request = searchRequest(page, "", popularAnimeFilterList)
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    // =============================== Search ===============================
+    private fun searchParse(response: Response): AnimesPage {
         val resp = response.parseAs<CommonResponse<SearchResult>>()
         val result = resp.data.info[0].result
         return AnimesPage(
@@ -201,7 +240,7 @@ abstract class Iyf : AnimeHttpLegacySource() {
         )
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotEmpty()) {
             return keywordSearchRequest(page, query)
         }
@@ -224,6 +263,8 @@ abstract class Iyf : AnimeHttpLegacySource() {
         searchUrl.appendSignature()
         return GET(searchUrl.build(), headers)
     }
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
 
     private fun HttpUrl.Builder.appendSignature(): HttpUrl.Builder {
         addQueryParameter("vv", signature(build().query ?: "", pConfig))

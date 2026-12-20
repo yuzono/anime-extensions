@@ -16,9 +16,11 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
@@ -35,7 +37,7 @@ import okhttp3.Response
 
 @Source
 abstract class YummyAnime :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -65,12 +67,14 @@ abstract class YummyAnime :
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request {
+    private fun popularRequest(page: Int): Request {
         val offset = (page - 1) * 20
         return GET("$apiUrl/anime/catalog?limit=20&offset=$offset", headers)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage {
         val data = response.parseAs<YummyResponse<YummyCatalogDto>>().response
         val animes = data?.data?.map { it.toSAnime() } ?: emptyList()
         return AnimesPage(animes, animes.size == 20)
@@ -78,9 +82,11 @@ abstract class YummyAnime :
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$apiUrl/anime/schedule", headers)
+    private fun latestRequest(page: Int): Request = GET("$apiUrl/anime/schedule", headers)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestParse(response: Response): AnimesPage {
         val data = response.parseAs<YummyResponse<List<YummyAnimeDto>>>().response
         val animes = data?.map { it.toSAnime() } ?: emptyList()
         return AnimesPage(animes, false)
@@ -88,14 +94,16 @@ abstract class YummyAnime :
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val url = "$apiUrl/search".toHttpUrl().newBuilder()
             .addQueryParameter("q", query)
             .build()
         return GET(url, headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchParse(response: Response): AnimesPage {
         val data = response.parseAs<YummyResponse<List<YummyAnimeDto>>>().response
         val animes = data?.map { it.toSAnime() } ?: emptyList()
         return AnimesPage(animes, false)
@@ -103,11 +111,11 @@ abstract class YummyAnime :
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET("$apiUrl/anime/${anime.url.substringAfterLast('/')}", headers)
+    private fun detailsRequest(anime: SAnime): Request = GET("$apiUrl/anime/${anime.url.substringAfterLast('/')}", headers)
 
     override fun getAnimeUrl(anime: SAnime): String = "$baseUrl/catalog/item/${anime.url.substringAfterLast('/')}"
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val data = response.parseAs<YummyResponse<YummyDetailsDto>>().response ?: return SAnime.create()
 
         return SAnime.create().apply {
@@ -126,9 +134,28 @@ abstract class YummyAnime :
 
     // ============================== Episodes ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request = GET("$apiUrl/anime/${anime.url.substringAfterLast('/')}?need_videos=true", headers)
+    private fun episodeRequest(anime: SAnime): Request = GET("$apiUrl/anime/${anime.url.substringAfterLast('/')}?need_videos=true", headers)
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun episodesParse(response: Response): List<SEpisode> {
         val animeSlug = response.request.url.pathSegments.last()
         val data = response.parseAs<YummyResponse<YummyDetailsDto>>().response ?: return emptyList()
 
@@ -156,11 +183,6 @@ abstract class YummyAnime :
 
     // ============================ Video Links =============================
 
-    // Lib 16 drops the episode-level video request/parse pair: videos are produced per
-    // hoster in getVideoList(hoster). Only the hoster/season stubs remain.
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
     private fun episodeVideosRequest(episode: SEpisode): Request {
         val parts = episode.url.split("|", limit = 2)
         val animeSlug = parts.getOrElse(0) { "" }
@@ -177,7 +199,7 @@ abstract class YummyAnime :
      * round-trips it through its own storage, so a plain absolute url (no separator, no
      * control characters) is what is safe to store.
      */
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val videos = episodeVideos(episode)
         val (cvh, others) = videos.partition { playerOf(it.iframeUrl?.fixProtocol().orEmpty()) == "CVH" }
         val cvhHosters = catching { cvhHosters(cvh) }
@@ -199,7 +221,7 @@ abstract class YummyAnime :
         )
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val playerUrl = hoster.hosterUrl.ifBlank { hoster.internalData }
         if (playerUrl.isBlank()) return emptyList()
         val dubbing = hoster.hosterName.substringBeforeLast(" (").ifBlank { "Озвучка" }
