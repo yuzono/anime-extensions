@@ -5,13 +5,18 @@ import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -25,31 +30,118 @@ import kotlin.io.encoding.Base64
 
 @Source
 abstract class AnimeSaturn :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
     private val preferences by getPreferencesLazy()
 
-    override fun popularAnimeSelector(): String = "a.group[href]:not(.flex)"
+    // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/ongoing/$page")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
+    }
+
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/ongoing/$page")
+
+    private fun popularAnimeSelector(): String = "a.group[href]:not(.flex)"
 
     private fun formatTitle(titlestring: String): String = titlestring.replace("(ITA)", "Dub ITA")
 
-    override fun popularAnimeFromElement(element: Element): SAnime = searchAnimeFromElement(element)
+    private fun popularAnimeFromElement(element: Element): SAnime = searchAnimeFromElement(element)
 
-    override fun popularAnimeNextPageSelector(): String = "a[rel=\"next\"]"
+    private fun popularAnimeNextPageSelector(): String = "a[rel=\"next\"]"
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        return document.select(episodeListSelector()).map { episodeFromElement(it) }.reversed()
+    private fun Document.toAnimesPage(selector: String, nextPageSelector: String?, from: (Element) -> SAnime): AnimesPage = AnimesPage(select(selector).map(from), nextPageSelector?.let { selectFirst(it) } != null)
+
+    // =============================== Latest ===============================
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(latestUpdatesSelector(), latestUpdatesNextPageSelector(), ::latestUpdatesFromElement)
     }
 
-    override fun episodeListSelector() = "a.ep-tile"
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/newest/$page")
 
-    override fun episodeFromElement(element: Element): SEpisode {
+    private fun latestUpdatesSelector(): String = "a.group[href]:not(.flex)"
+
+    private fun latestUpdatesFromElement(element: Element): SAnime = searchAnimeFromElement(element)
+
+    private fun latestUpdatesNextPageSelector(): String = "a[rel=\"next\"]"
+
+    // =============================== Search ===============================
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
+    }
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+        val parameters = getSearchParameters(filters)
+        return GET("$baseUrl/filter/$page?key=$query$parameters")
+    }
+
+    private fun searchAnimeFromElement(element: Element): SAnime {
+        val anime = SAnime.create()
+        anime.setUrlWithoutDomain(element.attr("href"))
+        anime.title = formatTitle(element.selectFirst("h3")!!.text())
+        anime.thumbnail_url = element.selectFirst("img")?.attr("src")
+        return anime
+    }
+
+    private fun searchAnimeNextPageSelector(): String = "a[rel=\"next\"]"
+
+    private fun searchAnimeSelector(): String = "a.group[href]:not(.flex)"
+
+    // =========================== Anime Details ============================
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use { detailsParse(it.asJsoup()) }.apply { url = anime.url }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use { response ->
+                response.asJsoup().select(episodeListSelector()).map(::episodeFromElement).reversed()
+            }
+        } else {
+            episodes
+        },
+    )
+
+    private fun detailsRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
+
+    private fun detailsParse(document: Document): SAnime {
+        val anime = SAnime.create()
+        anime.title = formatTitle(document.selectFirst("h1")!!.text())
+        anime.author = document.selectFirst("div a[href*=studios]")?.text()
+        anime.status = parseStatus(document.selectFirst("div a[href*=states]")?.text().orEmpty())
+        anime.genre = document.select("div a[href*=categories]").joinToString { it.text() }
+        anime.thumbnail_url = document.selectFirst("img[src*=locandine]")?.attr("src")
+        val alterTitle = formatTitle(
+            document.selectFirst("p.mt-1")?.text().orEmpty(),
+        ).replace("(ITA)", "").trim()
+        anime.description = document.selectFirst("section:has(h2) div")?.text()?.trim().orEmpty()
+        if (!anime.title.contains(alterTitle, true) && !alterTitle.isEmpty()) anime.description = anime.description + "\n\nTitolo Alternativo: " + alterTitle
+        return anime
+    }
+
+    private fun parseStatus(statusString: String): Int = when {
+        statusString.contains("In corso") -> SAnime.ONGOING
+        statusString.contains("Finito") -> SAnime.COMPLETED
+        else -> SAnime.UNKNOWN
+    }
+
+    private fun episodeRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
+
+    private fun episodeListSelector() = "a.ep-tile"
+
+    private fun episodeFromElement(element: Element): SEpisode {
         val episode = SEpisode.create()
         episode.setUrlWithoutDomain(element.attr("href").replace("episode/", "anime/").replace("watch/", "stream/"))
         val epText = element.attr("title")
@@ -58,9 +150,22 @@ abstract class AnimeSaturn :
         return episode
     }
 
+    // ============================ Video Links =============================
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode): Request {
+        val episodePage = client.newCall(GET(baseUrl + episode.url)).execute().asJsoup()
+        val url = episodePage.selectFirst("iframe")!!.attr("src")
+        return Request.Builder()
+            .url(url.replace("?", "/playlist?"))
+            .header("Referer", url)
+            .build()
+    }
+
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videoParse(response: Response): List<Video> {
         if (response.code != 200) {
             return emptyList()
         }
@@ -89,19 +194,6 @@ abstract class AnimeSaturn :
         return builder.toString()
     }
 
-    override fun videoListRequest(episode: SEpisode): Request {
-        val episodePage = client.newCall(GET(baseUrl + episode.url)).execute().asJsoup()
-        val url = episodePage.selectFirst("iframe")!!.attr("src")
-        return Request.Builder()
-            .url(url.replace("?", "/playlist?"))
-            .header("Referer", url)
-            .build()
-    }
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
     override fun List<Video>.sortVideos(): List<Video> {
         val prQuality = preferences.getString(PREF_QUALITY, QUALITY_DEFAULT)!!
 
@@ -110,52 +202,8 @@ abstract class AnimeSaturn :
         )
     }
 
-    override fun searchAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.attr("href"))
-        anime.title = formatTitle(element.selectFirst("h3")!!.text())
-        anime.thumbnail_url = element.selectFirst("img")?.attr("src")
-        return anime
-    }
+    // ============================== Filters ===============================
 
-    override fun searchAnimeNextPageSelector(): String = "a[rel=\"next\"]"
-
-    override fun searchAnimeSelector(): String = "a.group[href]:not(.flex)"
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val parameters = getSearchParameters(filters)
-        return GET("$baseUrl/filter/$page?key=$query$parameters")
-    }
-
-    override fun animeDetailsParse(document: Document): SAnime {
-        val anime = SAnime.create()
-        anime.title = formatTitle(document.selectFirst("h1")!!.text())
-        anime.author = document.selectFirst("div a[href*=studios]")?.text()
-        anime.status = parseStatus(document.selectFirst("div a[href*=states]")?.text().orEmpty())
-        anime.genre = document.select("div a[href*=categories]").joinToString { it.text() }
-        anime.thumbnail_url = document.selectFirst("img[src*=locandine]")?.attr("src")
-        val alterTitle = formatTitle(
-            document.selectFirst("p.mt-1")?.text().orEmpty(),
-        ).replace("(ITA)", "").trim()
-        anime.description = document.selectFirst("section:has(h2) div")?.text()?.trim().orEmpty()
-        if (!anime.title.contains(alterTitle, true) && !alterTitle.isEmpty()) anime.description = anime.description + "\n\nTitolo Alternativo: " + alterTitle
-        return anime
-    }
-
-    private fun parseStatus(statusString: String): Int = when {
-        statusString.contains("In corso") -> SAnime.ONGOING
-        statusString.contains("Finito") -> SAnime.COMPLETED
-        else -> SAnime.UNKNOWN
-    }
-
-    override fun latestUpdatesSelector(): String = "a.group[href]:not(.flex)"
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = searchAnimeFromElement(element)
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/newest/$page")
-
-    override fun latestUpdatesNextPageSelector(): String = "a[rel=\"next\"]"
-
-    // Filters
     internal class Genre(val id: String) : AnimeFilter.CheckBox(id)
     private class GenreList(genres: List<Genre>) : AnimeFilter.Group<Genre>("Generi", genres)
     private fun getGenres() = listOf(
@@ -283,6 +331,8 @@ abstract class AnimeSaturn :
         }
         return totalstring
     }
+
+    // ============================= Preferences =============================
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addListPreference(

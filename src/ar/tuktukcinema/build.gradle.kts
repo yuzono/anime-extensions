@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Tuktuk Cinema"
-    versionCode = 13
+    versionCode = 14
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "توك توك سينما"

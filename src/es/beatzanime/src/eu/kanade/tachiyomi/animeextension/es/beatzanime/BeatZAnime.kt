@@ -2,12 +2,16 @@ package eu.kanade.tachiyomi.animeextension.es.beatzanime
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.useAsJsoup
 import okhttp3.Request
 import okhttp3.Response
@@ -17,27 +21,29 @@ import java.net.URLDecoder
 import java.text.Normalizer
 
 @Source
-abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
+abstract class BeatZAnime : AniSource() {
 
     override val supportsLatest = true
 
     // ============================== Popular ===============================
     // "Top 7 most viewed" marquee on the home page.
     // The marquee duplicates every card for CSS infinite-scroll animation,
-    // so popularAnimeParse() deduplicates by href.
+    // so popularParse() deduplicates by href.
 
-    override fun popularAnimeRequest(page: Int): Request = GET(baseUrl, headers)
+    private fun popularRequest(page: Int): Request = GET(baseUrl, headers)
 
-    override fun popularAnimeSelector(): String = "article.top-views-card"
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+    private fun popularAnimeSelector(): String = "article.top-views-card"
+
+    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
         val anchor = element.selectFirst("a.top-views-poster")!!
         setUrlWithoutDomain(anchor.attr("href"))
         thumbnail_url = anchor.selectFirst("img")?.attr("abs:src")
         title = element.selectFirst("h3.top-views-title")!!.text()
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val animes = response.useAsJsoup()
             .select(popularAnimeSelector())
             .map { popularAnimeFromElement(it) }
@@ -45,18 +51,26 @@ abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
         return AnimesPage(animes, hasNextPage = false)
     }
 
-    override fun popularAnimeNextPageSelector() = throw UnsupportedOperationException()
-
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    private fun latestRequest(page: Int): Request {
         val url = if (page > 1) "$baseUrl/index.php?pagina=$page" else "$baseUrl/"
         return GET(url, headers)
     }
 
-    override fun latestUpdatesSelector(): String = ".row > div:has(a.titulo-largo)"
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun latestUpdatesFromElement(element: Element): SAnime = SAnime.create().apply {
+    private fun latestParse(response: Response): AnimesPage {
+        val document = response.useAsJsoup()
+        return AnimesPage(
+            document.select(latestUpdatesSelector()).map { latestUpdatesFromElement(it) },
+            document.selectFirst(latestUpdatesNextPageSelector()) != null,
+        )
+    }
+
+    private fun latestUpdatesSelector(): String = ".row > div:has(a.titulo-largo)"
+
+    private fun latestUpdatesFromElement(element: Element): SAnime = SAnime.create().apply {
         with(element.selectFirst("a.titulo-largo")!!) {
             setUrlWithoutDomain(attr("abs:href"))
             title = text()
@@ -64,7 +78,7 @@ abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
         }
     }
 
-    override fun latestUpdatesNextPageSelector(): String = "ul.pagination > li.active + li:not(.disabled)"
+    private fun latestUpdatesNextPageSelector(): String = "ul.pagination > li.active + li:not(.disabled)"
 
     // =============================== Search ===============================
 
@@ -74,8 +88,10 @@ abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
     //
     // To avoid relying on mutable instance fields (which would break under
     // concurrent source calls), the filter state is encoded into the Request
-    // tag as a SearchParams data class and recovered inside searchAnimeParse().
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    // tag as a SearchParams data class and recovered inside searchParse().
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = SearchParams(
             query = query,
             fuente = filters.filterIsInstance<SourceFilter>().firstOrNull()?.getValue() ?: "",
@@ -87,9 +103,9 @@ abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
             .build()
     }
 
-    override fun searchAnimeSelector(): String = "div.anime-card"
+    private fun searchAnimeSelector(): String = "div.anime-card"
 
-    override fun searchAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+    private fun searchAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
         val anchor = element.selectFirst("a.anime-poster-link")!!
         setUrlWithoutDomain(anchor.attr("href"))
         thumbnail_url = anchor.selectFirst("img.anime-poster")?.attr("abs:src")
@@ -108,10 +124,10 @@ abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
      *
      * Both the filter values and the data attributes are accent-normalised
      * before comparison so that e.g. "En Emision" matches "en emisión".
-     * Filter state travels from searchAnimeRequest via the Request tag to
+     * Filter state travels from searchRequest via the Request tag to
      * avoid any concurrency issues with mutable instance fields.
      */
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val params = response.request.tag(SearchParams::class.java) ?: SearchParams()
         val document = response.useAsJsoup()
         val query = params.query.normalizeAccents()
@@ -137,7 +153,7 @@ abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
         }
         return AnimesPage(animes, hasNextPage = false)
     }
-    override fun searchAnimeNextPageSelector(): String? = null
+    private fun searchAnimeNextPageSelector(): String? = null
 
     // ============================== Filters ===============================
 
@@ -149,7 +165,23 @@ abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val document = response.useAsJsoup()
+            return SAnimeUpdate(
+                anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+            )
+        }
+    }
+
+    private fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
         title = document.selectFirst("h1")!!.text()
         thumbnail_url = document.selectFirst("div.poster-card img")?.attr("abs:src")
         genre = document.selectFirst("p.post-text span:has(b:contains(Generos))")?.ownText()
@@ -174,9 +206,6 @@ abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
 
     // ============================== Episodes ==============================
 
-    override fun episodeListSelector(): String = throw UnsupportedOperationException()
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
-
     /**
      * Parses the file table embedded in the anime page (#collapseExampled tbody tr).
      *
@@ -189,10 +218,9 @@ abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
      * as checksum archives are skipped — ExoPlayer cannot open them.
      *
      * The full absolute download URL is stored in episode.url so that
-     * getVideoList() can return a Video object without an extra HTTP call.
+     * videosForEpisode() can return a Video object without an extra HTTP call.
      */
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.useAsJsoup()
+    private fun episodesParse(document: Document): List<SEpisode> {
         val rows = document.select("#collapseExampled tbody tr")
         if (rows.isEmpty()) return emptyList()
 
@@ -280,7 +308,9 @@ abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
      * automatically, and setting it manually can cause it to appear twice,
      * breaking the request on some CDN configurations.
      */
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = videosForEpisode(episode).toHosterList()
+
+    private fun videosForEpisode(episode: SEpisode): List<Video> {
         val fileUrl = episode.url
         val qualityLabel = RESOLUTION_REGEX.find(episode.name)?.value
             ?: fileUrl.substringAfterLast(".").uppercase()
@@ -292,9 +322,6 @@ abstract class BeatZAnime : ParsedAnimeHttpLegacySource() {
 
         return listOf(Video(videoUrl = fileUrl, videoTitle = qualityLabel, headers = videoHeaders))
     }
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
 
     // ============================= Utilities ==============================
 

@@ -22,9 +22,12 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeSeasonUpdate
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.LazyMutable
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
@@ -47,7 +50,7 @@ import org.jsoup.nodes.Element
 
 @Source
 abstract class AnimeSama :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -58,7 +61,7 @@ abstract class AnimeSama :
 
     override var baseUrl by LazyMutable { preferences.customDomain.ifBlank { PREF_URL_DEFAULT }.sanitizeDomain() }
 
-    override val client: OkHttpClient = super.client.newBuilder()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .followRedirects(false)
         .addInterceptor { chain ->
             val maxRedirects = 10
@@ -95,10 +98,12 @@ abstract class AnimeSama :
                 throw java.io.IOException("Too many redirects: $maxRedirects")
             }
             response
-        }.build()
+        }
 
     // ============================== Popular ===============================
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage {
         val doc = response.useAsJsoup()
         val page = response.request.url.fragment?.toIntOrNull() ?: 0
         val chunks = doc.select("#containerPepites > div").chunked(5)
@@ -106,16 +111,18 @@ abstract class AnimeSama :
         return AnimesPage(animes, page < chunks.size)
     }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/#$page", headers)
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/#$page", headers)
 
     // =============================== Latest ===============================
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestParse(response: Response): AnimesPage {
         val animes = response.useAsJsoup()
             .select("#containerAjoutsAnimes > div")
             .mapNotNull(::animeFromCard)
         return AnimesPage(animes, false)
     }
-    override fun latestUpdatesRequest(page: Int): Request = GET(baseUrl, headers)
+    private fun latestRequest(page: Int): Request = GET(baseUrl, headers)
 
     // =============================== Search ===============================
     override fun getFilterList() = Filters.FILTER_LIST
@@ -136,10 +143,10 @@ abstract class AnimeSama :
             val parent = parentEntry(res.request.url.encodedPath, parseAnimePage(res))
             return AnimesPage(listOf(parent), false)
         }
-        return super.getSearchAnime(page, query, filters)
+        return client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val url = "$baseUrl/catalogue/".toHttpUrl().newBuilder()
         val params = Filters.getSearchFilters(filters)
         params.types.forEach { url.addQueryParameter("type[]", it) }
@@ -154,7 +161,7 @@ abstract class AnimeSama :
         return GET(url.build(), headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
         val anime = document.select("#list_catalog > div").mapNotNull(::animeFromCard)
         val page = response.request.url.queryParameterValues("page").firstOrNull() ?: "1"
@@ -164,7 +171,7 @@ abstract class AnimeSama :
     }
 
     // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    private suspend fun detailsParse(anime: SAnime): SAnime {
         val segments = anime.url.trim('/').split("/")
         return if (segments.size <= 2) {
             parentDetails(anime)
@@ -182,7 +189,25 @@ abstract class AnimeSama :
         }
     }
 
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) detailsParse(anime) else anime,
+        episodes = if (fetchEpisodes) episodesParse(anime) else episodes,
+    )
+
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate = SAnimeSeasonUpdate(
+        anime = if (fetchDetails) detailsParse(anime) else anime,
+        seasons = if (fetchSeasons) seasonsParse(anime) else seasons,
+    )
 
     private suspend fun parentDetails(anime: SAnime): SAnime {
         val res = client.get("$baseUrl/${anime.url.trim('/')}")
@@ -190,15 +215,13 @@ abstract class AnimeSama :
     }
 
     // ============================== Seasons ===============================
-    override suspend fun getSeasonList(anime: SAnime): List<SAnime> {
+    private suspend fun seasonsParse(anime: SAnime): List<SAnime> {
         val res = client.get("$baseUrl/${anime.url.trim('/')}")
         return seasonEntries(res, "")
     }
 
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun episodesParse(anime: SAnime): List<SEpisode> {
         val url = anime.url.removeSuffix("/")
         val slotIdx = url.split("#").getOrElse(1) { "" }.toIntOrNull()
         val cleanUrl = url.substringBefore("#")
@@ -278,8 +301,6 @@ abstract class AnimeSama :
         }
         return episodes.reversed()
     }
-
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
 
     // Brief cache so one open (getEpisodeList then getHosterList) doesn't re-probe every
     // voice folder within seconds.
@@ -383,7 +404,7 @@ abstract class AnimeSama :
     }
 
     // ============================= Hosters ================================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> = when {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = when {
         episode.url.startsWith("[{") -> hosterListFromVoiceData(episode.url)
         else -> emptyList()
     }
@@ -400,8 +421,6 @@ abstract class AnimeSama :
             }
         }
         .distinctBy { it.internalData }
-
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val voices = preferences.getString(PREF_VOICES_KEY, PREF_VOICES_DEFAULT)!!
@@ -426,7 +445,7 @@ abstract class AnimeSama :
 
     private val universalMutex = Mutex()
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val parts = hoster.internalData.split("|||")
         val voice = parts.getOrElse(0) { "" }
         val jeton = parts.getOrElse(1) { "" }

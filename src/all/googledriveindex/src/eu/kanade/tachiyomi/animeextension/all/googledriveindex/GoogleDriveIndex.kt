@@ -14,6 +14,8 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -22,7 +24,8 @@ import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.formatBytes
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -32,6 +35,7 @@ import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -40,7 +44,7 @@ import java.net.URLEncoder
 
 @Source
 abstract class GoogleDriveIndex :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val baseUrl by lazy {
@@ -55,34 +59,33 @@ abstract class GoogleDriveIndex :
 
     private val preferences by getPreferencesLazy()
 
-    override val client = network.client.newBuilder()
-        .addInterceptor { chain ->
-            var request = chain.request()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
+        var request = chain.request()
 
-            if (request.url.username.isNotBlank() && request.url.password.isNotBlank()) {
+        if (request.url.username.isNotBlank() && request.url.password.isNotBlank()) {
+            val credential = Credentials.basic(request.url.username, request.url.password)
+            request = request.newBuilder()
+                .header("Authorization", credential)
+                .build()
 
-                val credential = Credentials.basic(request.url.username, request.url.password)
-                request = request.newBuilder()
-                    .header("Authorization", credential)
-                    .build()
+            val newUrl = request.url.newBuilder()
+                .username("")
+                .password("")
+                .build()
 
-                val newUrl = request.url.newBuilder()
-                    .username("")
-                    .password("")
-                    .build()
-
-                request = request.newBuilder()
-                    .url(newUrl)
-                    .build()
-            }
-
-            chain.proceed(request)
+            request = request.newBuilder()
+                .url(newUrl)
+                .build()
         }
-        .build()
+
+        chain.proceed(request)
+    }
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int): Request {
         require(baseUrl.isNotEmpty()) { "Enter drive path(s) in extension settings." }
         require(baseUrl.toHttpUrl().host != "drive.google.com") {
             "This extension is only for Google Drive Index sites, not drive.google.com folders."
@@ -103,17 +106,9 @@ abstract class GoogleDriveIndex :
         return POST(baseUrl, body = popBody, headers = popHeaders)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage = parsePage(response, baseUrl)
-
-    // =============================== Latest ===============================
-
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
+    private fun popularParse(response: Response): AnimesPage = parsePage(response, baseUrl)
 
     // =============================== Search ===============================
-
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchAnime(
         page: Int,
@@ -124,10 +119,10 @@ abstract class GoogleDriveIndex :
         val urlFilter = filterList.find { it is URLFilter } as URLFilter
 
         return if (urlFilter.state.isEmpty()) {
-            val req = searchAnimeRequest(page, query, filters)
+            val req = searchRequest(page, query, filters)
             client.newCall(req).awaitSuccess()
                 .let { response ->
-                    searchAnimeParse(response, req.url.toString())
+                    searchParse(response, req.url.toString())
                 }
         } else {
             addSinglePage(urlFilter.state)
@@ -148,7 +143,7 @@ abstract class GoogleDriveIndex :
         return AnimesPage(listOf(anime), false)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         require(baseUrl.isNotEmpty()) { "Enter drive path(s) in extension settings." }
         require(baseUrl.toHttpUrl().host != "drive.google.com") {
             "This extension is only for Google Drive Index sites, not drive.google.com folders."
@@ -191,7 +186,7 @@ abstract class GoogleDriveIndex :
         }
     }
 
-    private fun searchAnimeParse(response: Response, url: String): AnimesPage = parsePage(response, url)
+    private fun searchParse(response: Response, url: String): AnimesPage = parsePage(response, url)
 
     // ============================== FILTERS ===============================
 
@@ -226,7 +221,17 @@ abstract class GoogleDriveIndex :
 
     // =========================== Anime Details ============================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) details(anime) else anime,
+        episodes = if (fetchEpisodes) episodeList(anime) else episodes,
+    )
+
+    private suspend fun details(anime: SAnime): SAnime {
         val parsed = json.decodeFromString<LinkData>(anime.url)
         val newParsed = if (parsed.type != "search") {
             parsed
@@ -301,11 +306,9 @@ abstract class GoogleDriveIndex :
         return anime
     }
 
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
-
     // ============================== Episodes ==============================
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun episodeList(anime: SAnime): List<SEpisode> {
         val episodeList = mutableListOf<SEpisode>()
         val parsed = json.decodeFromString<LinkData>(anime.url)
         var counter = 1
@@ -438,11 +441,11 @@ abstract class GoogleDriveIndex :
         return episodeList.reversed()
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
     // ============================ Video Links =============================
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = videoList(episode).toHosterList()
+
+    private suspend fun videoList(episode: SEpisode): List<Video> {
         val url = episode.url
 
         val doc = client.newCall(

@@ -17,13 +17,17 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.catchingFlatMapBlocking
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
@@ -41,7 +45,7 @@ import okhttp3.Response
 
 @Source
 abstract class Hentaila :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -79,21 +83,27 @@ abstract class Hentaila :
         private val PREF_SERVER_DEFAULT = SERVER_LIST.first()
     }
 
-    override fun popularAnimeRequest(page: Int) = GET(
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int) = GET(
         "$baseUrl/catalogo/__data.json?order=popular&page=$page",
         headers,
     )
 
-    override fun popularAnimeParse(response: Response) = getAnimes(response)
+    private fun popularParse(response: Response) = getAnimes(response)
 
-    override fun latestUpdatesRequest(page: Int) = GET(
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestRequest(page: Int) = GET(
         "$baseUrl/catalogo/__data.json?order=latest_released&page=$page",
         headers,
     )
 
-    override fun latestUpdatesParse(response: Response) = getAnimes(response)
+    private fun latestParse(response: Response) = getAnimes(response)
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val urlBuilder = "$baseUrl/catalogo/__data.json".toHttpUrl().newBuilder()
         urlBuilder.addQueryParameter("page", page.toString())
 
@@ -127,7 +137,7 @@ abstract class Hentaila :
         return GET(urlBuilder.build().toString(), headers)
     }
 
-    override fun searchAnimeParse(response: Response) = getAnimes(response)
+    private fun searchParse(response: Response) = getAnimes(response)
 
     private fun getAnimes(response: Response): AnimesPage {
         val document = response.parseAs<HentailaJsonDto>()
@@ -175,7 +185,7 @@ abstract class Hentaila :
         return AnimesPage(emptyList(), false)
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val document = response.asJsoup()
         val statusData = document.select("div.flex.flex-wrap.items-center.text-sm span")
 
@@ -195,7 +205,28 @@ abstract class Hentaila :
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            updatedAnime = client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        }
+        if (fetchEpisodes) {
+            updatedEpisodes = client.newCall(episodesRequest(anime)).awaitSuccess().use(::episodesParse)
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+
+    private fun episodesRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+
+    private fun episodesParse(response: Response): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
         val animeId = Regex("""media/([^/?#]+)""")
             .find(response.request.url.toString())?.groupValues?.get(1)?.lowercase() ?: ""
@@ -230,12 +261,14 @@ abstract class Hentaila :
     private val vidhideExtractor by lazy { VidHideExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
-    override fun videoListRequest(episode: SEpisode): Request {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode): Request {
         val url = "$baseUrl${episode.url}/__data.json"
         return GET(url, headers)
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videosParse(response: Response): List<Video> {
         val document = response.parseAs<HentailaJsonDto>()
         val serverList = mutableListOf<VideoData>()
 

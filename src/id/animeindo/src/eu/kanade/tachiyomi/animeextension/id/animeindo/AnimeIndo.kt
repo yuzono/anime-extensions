@@ -33,13 +33,13 @@ abstract class AnimeIndo : AnimeStream() {
     override val animeListUrl = "$baseUrl/browse"
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/browse?sort=view&page=$page")
+    override fun popularRequest(page: Int) = GET("$baseUrl/browse?sort=view&page=$page")
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/browse?sort=created_at&page=$page")
+    override fun latestRequest(page: Int) = GET("$baseUrl/browse?sort=created_at&page=$page")
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = AnimeIndoFilters.getSearchParameters(filters)
         val multiString = buildString {
             if (params.genres.isNotEmpty()) append(params.genres + "&")
