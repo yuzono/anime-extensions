@@ -12,13 +12,11 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.network.get
-import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
 import okhttp3.CacheControl
-import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
@@ -66,27 +64,20 @@ abstract class DataLifeEngine :
             query.isNotBlank() -> {
                 if (query.length < 4) throw Exception("La recherche est suspendue! La chaîne de recherche est vide ou contient moins de 4 caractères.")
 
-                val postHeaders = headers.newBuilder()
-                    .add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-                    .add("Host", baseUrl.toHttpUrl().host)
-                    .add("Origin", baseUrl)
-                    .add("Referer", "$baseUrl/")
-                    .build()
-
-                val postBody = FormBody.Builder()
-                    .add("do", "search")
-                    .add("subaction", "search")
+                // The origin answers a POST from the app with 403 "Access denied"; the same search as a GET passes.
+                val searchUrl = "$baseUrl/index.php".toHttpUrl().newBuilder()
+                    .addQueryParameter("do", "search")
+                    .addQueryParameter("subaction", "search")
                     .apply {
                         if (page > 1) {
-                            add("search_start", page.toString())
-                            add("full_search", "0")
-                            add("result_from", "11")
+                            addQueryParameter("search_start", page.toString())
+                            addQueryParameter("full_search", "0")
+                            addQueryParameter("result_from", "11")
                         }
                     }
-                    .add("story", query)
+                    .addQueryParameter("story", query)
                     .build()
-                val searchUrl = if (page == 1) "$baseUrl/" else "$baseUrl/index.php?do=search"
-                client.post(searchUrl, postHeaders, postBody)
+                client.get(searchUrl)
             }
 
             genreFilter.state != 0 -> client.get("$baseUrl${genreFilter.toUriPart()}page/$page/")
