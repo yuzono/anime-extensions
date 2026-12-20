@@ -10,8 +10,10 @@ import aniyomi.lib.mixdropextractor.MixDropExtractor
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
+import aniyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.animeextension.all.javguru.extractors.EmTurboExtractor
 import eu.kanade.tachiyomi.animeextension.all.javguru.extractors.MaxStreamExtractor
+import eu.kanade.tachiyomi.animeextension.all.javguru.extractors.VidaraExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -56,9 +58,11 @@ abstract class JavGuru :
         .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .set("Accept-Language", "en-GB,en-US;q=0.9,en;q=0.8")
 
-    private val noRedirectClient = client.newBuilder()
-        .followRedirects(false)
-        .build()
+    private val noRedirectClient by lazy {
+        client.newBuilder()
+            .followRedirects(false)
+            .build()
+    }
 
     private val preferences by getPreferencesLazy()
 
@@ -333,8 +337,8 @@ abstract class JavGuru :
     private suspend fun resolveHosterUrl(iframeUrl: String): Hoster? = runCatching {
         val httpUrl = iframeUrl.toHttpUrlOrNull()
         val queryParam = httpUrl?.queryParameterNames?.firstOrNull { it.endsWith("d") && it.length == 2 }
-        val finalUrl = if (httpUrl != null && queryParam != null) {
-            val token = httpUrl.queryParameter(queryParam) ?: return null
+        val token = queryParam?.let { httpUrl.queryParameter(it) }?.takeIf { it.isNotEmpty() }
+        val finalUrl = if (httpUrl != null && queryParam != null && token != null) {
             val rtype = "${queryParam[0]}r"
             httpUrl.newBuilder()
                 .removeAllQueryParameters(queryParam)
@@ -398,6 +402,9 @@ abstract class JavGuru :
             .build()
         VidHideExtractor(client, jcHeaders)
     }
+    private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val luluExtractor by lazy { LuluExtractor(client, headers) }
+    private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val mixDropExtractor by lazy { MixDropExtractor(client) }
@@ -409,14 +416,8 @@ abstract class JavGuru :
         val host = hosterUrl.toHttpUrlOrNull()?.host?.lowercase() ?: return emptyList()
 
         return when {
-            listOf("javplaya", "javclan", "javlesbians", "ashleyhardat", "streamhg", "vide0").any { host.contains(it) } -> {
-                val label = when {
-                    host.contains("javclan") || host.contains("javplaya") -> "JavClan"
-                    host.contains("javlesbians") -> "JavLesbians"
-                    host.contains("streamhg") -> "StreamHG"
-                    host.contains("ashleyhardat") -> "AshleyHardAt"
-                    else -> "VidHide"
-                }
+            listOf("javplaya", "javclan", "streamhg").any { host.contains(it) } -> {
+                val label = if (host.contains("streamhg")) "StreamHG" else "JavClan"
                 val videos = runCatching {
                     vidHideExtractor.videosFromUrl(hosterUrl) { quality ->
                         "$label - $quality"
@@ -424,31 +425,37 @@ abstract class JavGuru :
                 }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
 
                 videos.ifEmpty {
-                    runCatching {
-                        streamWishExtractor.videosFromUrl(hosterUrl) { quality ->
-                            "$label - $quality"
-                        }.map { video ->
-                            val newHeaders = (video.headers ?: headers).newBuilder()
-                                .set("Referer", "$baseUrl/")
-                                .set("Origin", baseUrl)
-                                .build()
-                            video.copy(
-                                headers = newHeaders,
-                            )
-                        }
-                    }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+                    streamWishExtractor.videosFromUrl(hosterUrl) { quality ->
+                        "$label - $quality"
+                    }.map { video ->
+                        val newHeaders = (video.headers ?: headers).newBuilder()
+                            .set("Referer", "$baseUrl/")
+                            .set("Origin", baseUrl)
+                            .build()
+                        video.copy(
+                            headers = newHeaders,
+                        )
+                    }
                 }
             }
 
+            host.contains("javlesbians") -> {
+                voeExtractor.videosFromUrl(hosterUrl, "JavLesbians")
+            }
+
             listOf("streamhihi", "lulustream").any { host.contains(it) } -> {
-                LuluExtractor(client, headers).videosFromUrl(hosterUrl, "")
+                luluExtractor.videosFromUrl(hosterUrl, "")
+            }
+
+            host.contains("vidara") -> {
+                vidaraExtractor.videosFromUrl(hosterUrl)
             }
 
             host.contains("streamtape") -> {
                 streamTapeExtractor.videoFromUrl(hosterUrl).let(::listOfNotNull)
             }
 
-            listOf("dood", "ds2play").any { host.contains(it) } -> {
+            listOf("dood", "ds2play", "vide0").any { host.contains(it) } -> {
                 doodExtractor.videosFromUrl(hosterUrl)
             }
 
@@ -469,7 +476,7 @@ abstract class JavGuru :
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> = sortedWith(
-        compareByDescending { listOf("javclan", "javplaya", "javlesbians", "ashleyhardat").any { s -> it.hosterName.contains(s, true) } },
+        compareByDescending { listOf("javclan", "javplaya", "javlesbians").any { s -> it.hosterName.contains(s, true) } },
     )
 
     override fun List<Video>.sortVideos(): List<Video> {
@@ -477,7 +484,7 @@ abstract class JavGuru :
 
         return sortedWith(
             compareByDescending<Video> {
-                listOf("javclan", "javplaya", "javlesbians", "ashleyhardat", "streamwish", "wishembed").any { host ->
+                listOf("javclan", "javplaya", "javlesbians", "streamwish", "wishembed").any { host ->
                     it.videoTitle.contains(host, ignoreCase = true) || it.videoUrl.contains(host, ignoreCase = true)
                 }
             }.thenByDescending {
