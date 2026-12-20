@@ -14,6 +14,8 @@ import keiyoushi.utils.parseAs
 import keiyoushi.utils.toHex
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -128,12 +130,15 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
         val referer = "$origin/"
         val hlsVideos = hlsUrl?.let { url ->
             try {
-                playlistUtils.extractFromHls(
-                    url,
-                    referer = referer,
-                    videoNameGen = { quality -> videoNameGen("$quality (hls)") },
-                    subtitleList = subtitleList,
-                )
+                // The playlist is fetched with blocking calls
+                withContext(Dispatchers.IO) {
+                    playlistUtils.extractFromHls(
+                        url,
+                        referer = referer,
+                        videoNameGen = { quality -> videoNameGen("$quality (hls)") },
+                        subtitleList = subtitleList,
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

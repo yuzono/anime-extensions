@@ -27,6 +27,7 @@ class MixDropExtractor(private val client: OkHttpClient) {
         val doc = client.newCall(GET(url, headers)).execute().asJsoup()
         val unpacked = doc.selectFirst("script:containsData(eval):containsData(MDCore)")
             ?.data()
+            ?.let(::firstPackedCall)
             ?.let(::autoUnpacker)
             // Values may be single-quoted, which stay escaped after unpacking
             ?.replace("\\'", "\"")
@@ -40,7 +41,7 @@ class MixDropExtractor(private val client: OkHttpClient) {
             ?.toString()
             ?: return emptyList()
 
-        val subs = unpacked.substringAfter("Core.remotesub=\"").substringBefore('"')
+        val subs = unpacked.substringAfter("Core.remotesub=\"", "").substringBefore('"')
             .takeIf(String::isNotBlank)
             ?.let { listOf(Track(URLDecoder.decode(it, "utf-8"), "sub")) }
             ?: emptyList()
@@ -63,3 +64,14 @@ class MixDropExtractor(private val client: OkHttpClient) {
 }
 
 private const val DEFAULT_REFERER = "https://mixdrop.co/"
+
+private const val PACKED_START = "eval(function(p,a,c,k,e,"
+private const val PACKED_END = ".split('|'),0,{}))"
+
+// The unpacker's payload match is greedy, so a later packed call on the same line would replace
+// the player's dictionary: keep only the first call.
+private fun firstPackedCall(script: String): String {
+    val start = script.indexOf(PACKED_START).takeIf { it >= 0 } ?: return script
+    val end = script.indexOf(PACKED_END, start).takeIf { it >= 0 } ?: return script
+    return script.substring(start, end + PACKED_END.length)
+}
