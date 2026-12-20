@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Pi Fansubs"
-    versionCode = 32
+    versionCode = 33
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
     theme = "dooplay"
