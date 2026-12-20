@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "Egy Dead"
-    versionCode = 34
+    versionCode = 35
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "ar"
-        baseUrl = "https://tv11.egydead.live"
+        baseUrl = "https://tv10.egydead.live"
     }
 }
 
