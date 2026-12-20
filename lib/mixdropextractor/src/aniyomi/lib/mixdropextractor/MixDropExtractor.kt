@@ -19,7 +19,7 @@ class MixDropExtractor(private val client: OkHttpClient) {
         referer: String = DEFAULT_REFERER,
     ): List<Video> {
         val targetUrl = normalizeUrl(url)
-        // Dead mirrors redirect nowhere, so refer to the embed's own (normalized) host by default
+        // Refer to the embed's own (normalized) host unless the caller passes a referer
         val effectiveReferer = referer.takeUnless { it.isBlank() || it == DEFAULT_REFERER }
             ?: targetUrl.toHttpUrlOrNull()?.let { "https://${it.host}/" }
             ?: DEFAULT_REFERER
@@ -72,7 +72,8 @@ private const val DEFAULT_REFERER = "https://mixdrop.ag/"
 
 private val DEAD_MIRROR_REGEX = Regex("""mixdrop\.(co|to|sx|bz|ch)\b""")
 
-// Old mirrors no longer resolve; file pages (/f/) need the embed page (/e/) for the player script
+// mixdrop.co no longer resolves and mixdrop.ch is parked, while mixdrop.ag still redirects to the live
+// mirror; file pages (/f/) need the embed page (/e/) for the player script
 private fun normalizeUrl(url: String): String = url
     .replace(DEAD_MIRROR_REGEX, "mixdrop.ag")
     .replace("/f/", "/e/")

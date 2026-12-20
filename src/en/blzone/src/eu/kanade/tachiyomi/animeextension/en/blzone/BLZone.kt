@@ -121,10 +121,12 @@ abstract class BLZone :
             .newBuilder().apply {
                 if (typeFilter != null && !typeFilter.isDefault()) {
                     addPathSegment(typeFilter.toUriPart())
+                    addPathSegment("")
                 }
                 if (page > 1) {
                     addPathSegment("page")
                     addPathSegment(page.toString())
+                    addPathSegment("")
                 }
                 addQueryParameter("s", query.trim())
             }
@@ -232,20 +234,15 @@ abstract class BLZone :
             } else {
                 src
             }
-            Hoster(
-                hosterUrl = embedUrl,
-                hosterName = matchedServerName,
-                internalData = embedUrl,
-            )
+            Hoster(hosterUrl = embedUrl, hosterName = matchedServerName)
         }
     }
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).await().use(::hostersParse)
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val embedUrl = hoster.internalData.ifEmpty { hoster.hosterUrl }
         return try {
-            withContext(Dispatchers.IO) { serverVideoResolver(embedUrl) }
+            withContext(Dispatchers.IO) { serverVideoResolver(hoster.hosterUrl) }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             emptyList()
