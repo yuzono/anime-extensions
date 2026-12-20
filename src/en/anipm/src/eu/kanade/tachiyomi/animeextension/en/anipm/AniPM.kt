@@ -15,10 +15,13 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
@@ -30,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.nanohttpd.protocols.http.NanoHTTPD
@@ -40,7 +44,7 @@ import java.util.TimeZone
 
 @Source
 abstract class AniPM :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -48,9 +52,7 @@ abstract class AniPM :
     // Status: https://anipm.tv/
     private val apiUrl get() = "$baseUrl/api"
 
-    override val client = network.client.newBuilder()
-        .rateLimit(5)
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(5)
 
     private val preferences: SharedPreferences by getPreferencesLazy()
 
@@ -80,11 +82,17 @@ abstract class AniPM :
         .addQueryParameter("limit", PAGE_SIZE.toString())
         .apply { if (hideAdult) addQueryParameter("sfw", "1") }
 
-    override fun popularAnimeRequest(page: Int): Request = GET(catalogUrl(page).addQueryParameter("sort", "popular").build(), apiHeaders())
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun latestUpdatesRequest(page: Int): Request = GET(catalogUrl(page).addQueryParameter("sort", "newest").build(), apiHeaders())
+    private fun popularRequest(page: Int): Request = GET(catalogUrl(page).addQueryParameter("sort", "popular").build(), apiHeaders())
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestRequest(page: Int): Request = GET(catalogUrl(page).addQueryParameter("sort", "newest").build(), apiHeaders())
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val url = catalogUrl(page).addQueryParameter("q", query.trim())
 
         filters.forEach { f ->
@@ -115,9 +123,9 @@ abstract class AniPM :
         return GET(url.build(), apiHeaders())
     }
 
-    override fun popularAnimeParse(response: Response) = parseCatalog(response)
-    override fun latestUpdatesParse(response: Response) = parseCatalog(response)
-    override fun searchAnimeParse(response: Response) = parseCatalog(response)
+    private fun popularParse(response: Response) = parseCatalog(response)
+    private fun latestParse(response: Response) = parseCatalog(response)
+    private fun searchParse(response: Response) = parseCatalog(response)
 
     private fun parseCatalog(response: Response): AnimesPage {
         val dto = response.parseAs<CatalogResponseDto>()
@@ -198,9 +206,9 @@ abstract class AniPM :
     }
 
     // ============================== Details ===============================
-    override fun animeDetailsRequest(anime: SAnime): Request = GET(seriesUrl(anime.url), apiHeaders("$baseUrl/"))
+    private fun detailsRequest(anime: SAnime): Request = GET(seriesUrl(anime.url), apiHeaders("$baseUrl/"))
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val dto = response.parseAs<SeriesResponseDto>()
         dto.routeId?.takeIf(String::isNotBlank)?.let { routeId ->
             val handle = stableMainHandle(dto.source, dto.id, dto.anilistId, dto.routeId)
@@ -213,8 +221,23 @@ abstract class AniPM :
         return dto.toSAnime(baseUrl)
     }
 
-    /** Re-bound entries that 404 to the same anime automatically */
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime = resolveSeries(anime.url, anime.title).toSAnime(baseUrl)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        // Re-bound entries that 404 to the same anime automatically
+        if (fetchDetails) {
+            updatedAnime = resolveSeries(anime.url, anime.title).toSAnime(baseUrl).apply { url = anime.url }
+        }
+        if (fetchEpisodes) {
+            updatedEpisodes = fetchEpisodeList(anime)
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
     override fun getAnimeUrl(anime: SAnime): String {
         val fresh = cachedHandle(anime.url) ?: anime.url
@@ -225,9 +248,9 @@ abstract class AniPM :
     }
 
     // ============================ Related ============================
-    override val disableRelatedAnimesBySearch = true
+    override val hasRelatedAnime = true
 
-    override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val series = resolveSeries(anime.url, anime.title)
 
         val relationPriority = mapOf(
@@ -259,11 +282,16 @@ abstract class AniPM :
 
         val recommended = fetchRecommendations(series)
 
-        return buildList {
-            val seen = HashSet<String>()
-            related.forEach { if (seen.add(it.url)) add(it) }
-            recommended.forEach { if (seen.add(it.url)) add(it) }
-        }
+        return listOf(
+            Related(
+                "Related",
+                buildList {
+                    val seen = HashSet<String>()
+                    related.forEach { if (seen.add(it.url)) add(it) }
+                    recommended.forEach { if (seen.add(it.url)) add(it) }
+                },
+            ),
+        )
     }
 
     private suspend fun fetchRecommendations(series: SeriesResponseDto): List<SAnime> = try {
@@ -282,10 +310,8 @@ abstract class AniPM :
         emptyList()
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
         val dto = resolveSeries(anime.url, anime.title)
         val handle = stableMainHandle(dto.source, dto.id, dto.anilistId, dto.routeId) ?: anime.url
 
@@ -328,12 +354,8 @@ abstract class AniPM :
         return "$baseUrl/$prefix/$path?ep=$epRoute"
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
-    override fun seasonListParse(response: Response) = throw UnsupportedOperationException()
-
     // ============================== Hosters ===============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val handle = episode.url.substringBefore('/')
         val epNum = episode.url.substringAfterLast('/')
         val dto = resolveSeries(handle)
@@ -371,8 +393,6 @@ abstract class AniPM :
         }
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
     // ========================== Hoster Sorting ==========================
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val (primary, secondary) = when (preferredAudio) {
@@ -395,7 +415,7 @@ abstract class AniPM :
         .set("Referer", "$baseUrl/")
         .build()
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val parts = hoster.internalData.removePrefix("anipm::").split("/")
         val provider = parts[0]
         val id = parts[1]

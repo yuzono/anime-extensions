@@ -11,11 +11,14 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeSeasonUpdate
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
@@ -31,6 +34,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.text.SimpleDateFormat
@@ -40,12 +44,10 @@ import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class Movy :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val client = network.client.newBuilder()
-        .rateLimit(1, 2.seconds) { it.host.contains("wecollege.net") }
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(1, 2.seconds) { it.host.contains("wecollege.net") }
 
     private val preferences: SharedPreferences by getPreferencesLazy {
         clearOldPrefs()
@@ -56,14 +58,17 @@ abstract class Movy :
 
     private fun apiOrigin(url: String): String = url.toHttpUrl().run { "$scheme://$host" }
 
-    override val disableRelatedAnimesBySearch = true
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = false
 
     override val supportsLatest = true
 
     private val extractor by lazy { MovyExtractor(client, headers) }
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int): Request {
         val url = apiUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("trending")
             addPathSegment("all")
@@ -74,16 +79,16 @@ abstract class Movy :
         return GET(url)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage = parseMediaPage(response)
+    private fun popularParse(response: Response): AnimesPage = parseMediaPage(response)
 
     // =============================== Latest ===============================
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val types = if (preferences.latestPref == "movie") listOf("movie", "tv") else listOf("tv", "movie")
 
         return types.parallelCatchingMapNotNull { mediaType ->
-            client.newCall(latestUpdatesRequest(page, mediaType))
+            client.newCall(latestRequest(page, mediaType))
                 .awaitSuccess()
-                .use { latestUpdatesParse(it) }
+                .use { latestParse(it) }
         }.let { animePages ->
             val animes = animePages.flatMap { it.animes }
             val hasNextPage = animePages.any { it.hasNextPage }
@@ -91,9 +96,7 @@ abstract class Movy :
         }
     }
 
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    private fun latestUpdatesRequest(page: Int, mediaType: String): Request {
+    private fun latestRequest(page: Int, mediaType: String): Request {
         val sortBy = if (mediaType == "movie") "primary_release_date.desc" else "first_air_date.desc"
         val dateField = if (mediaType == "movie") "primary_release_date.lte" else "first_air_date.lte"
 
@@ -109,7 +112,7 @@ abstract class Movy :
         return GET(url)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseMediaPage(response)
+    private fun latestParse(response: Response): AnimesPage = parseMediaPage(response)
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(
@@ -185,9 +188,11 @@ abstract class Movy :
             .parseAs<PageDto<MediaItemDto>>()
     }.getOrNull()
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = throw UnsupportedOperationException("Not used; getSearchAnime is overridden")
+    @Suppress("unused")
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request = throw UnsupportedOperationException("Not used; getSearchAnime is overridden")
 
-    override fun searchAnimeParse(response: Response): AnimesPage = parseMediaPage(response)
+    @Suppress("unused")
+    private fun searchParse(response: Response): AnimesPage = parseMediaPage(response)
 
     private fun textSearchRequest(page: Int, query: String, mediaType: String): Request {
         val url = apiUrl.toHttpUrl().newBuilder().apply {
@@ -295,7 +300,35 @@ abstract class Movy :
         type to rawId
     } ?: throw IllegalArgumentException("Invalid anime URL: ${anime.url}")
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) episodeList(anime) else episodes,
+    )
+
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate = SAnimeSeasonUpdate(
+        anime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        },
+        seasons = if (fetchSeasons) seasonList(anime) else seasons,
+    )
+
+    private fun detailsRequest(anime: SAnime): Request {
         val (type, id) = animeUrlToId(anime)
         val url = apiUrl.toHttpUrl().newBuilder().apply {
             addPathSegment(type)
@@ -305,7 +338,7 @@ abstract class Movy :
         return GET(url)
     }
 
-    override fun animeDetailsParse(response: Response): SAnime = try {
+    private fun detailsParse(response: Response): SAnime = try {
         if ("/movie/" in response.request.url.toString()) {
             movieDetailsParse(response)
         } else {
@@ -397,7 +430,11 @@ abstract class Movy :
     }
 
     // ========================== Related Titles ============================
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = client.newCall(relatedRequest(anime)).awaitSuccess().use { response ->
+        listOf(Related("Related", relatedParse(response)))
+    }
+
+    private fun relatedRequest(anime: SAnime): Request {
         val (type, id) = animeUrlToId(anime)
         val url = apiUrl.toHttpUrl().newBuilder().apply {
             addPathSegment(type)
@@ -408,11 +445,11 @@ abstract class Movy :
         return GET(url, headers)
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> = parseMediaPage(response).animes
+    private fun relatedParse(response: Response): List<SAnime> = parseMediaPage(response).animes
 
     // ============================== Seasons ===============================
-    override suspend fun getSeasonList(anime: SAnime): List<SAnime> {
-        val response = client.get(animeDetailsRequest(anime).url.toString())
+    private suspend fun seasonList(anime: SAnime): List<SAnime> {
+        val response = client.get(detailsRequest(anime).url.toString())
         val tv = response.parseAs<TvDetailDto>()
 
         return tv.seasons
@@ -435,10 +472,8 @@ abstract class Movy :
             }
     }
 
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException("Not used")
-
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun episodeList(anime: SAnime): List<SEpisode> {
         val path = anime.url.trimStart('/')
         val parts = path.split('/')
 
@@ -515,7 +550,7 @@ abstract class Movy :
                 )
             }
             else -> {
-                val response = client.get(animeDetailsRequest(anime).url.toString())
+                val response = client.get(detailsRequest(anime).url.toString())
                 val movie = response.parseAs<MovieDetailDto>()
                 val extraData = Triple(
                     movie.title,
@@ -537,10 +572,8 @@ abstract class Movy :
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException("Not used")
-
     // ============================= Hosters ===============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val (path, extraDataEncoded) = episode.url.split("#", limit = 2)
         val isMovie = path.startsWith("movie")
 
@@ -558,10 +591,8 @@ abstract class Movy :
         }
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException("Not used")
-
     // ============================ Video Links ============================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val parts = hoster.internalData.split("|||", limit = 3)
         if (parts.size < 3) return emptyList()
 

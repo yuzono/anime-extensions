@@ -22,7 +22,7 @@ abstract class Hds : DooPlay() {
     private val json: Json by injectLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/tendance/page/$page/", headers)
+    override fun popularRequest(page: Int) = GET("$baseUrl/tendance/page/$page/", headers)
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
@@ -51,7 +51,7 @@ abstract class Hds : DooPlay() {
     private val fileMoonExtractor by lazy { FilemoonExtractor(client) }
     private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
         val players = document.select("#playeroptions li:not(#player-option-trailer)")
         return players.parallelCatchingFlatMapBlocking { it ->
