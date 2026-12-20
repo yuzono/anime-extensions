@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.fr.jetanime
 
+import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import eu.kanade.tachiyomi.animeextension.fr.jetanime.extractors.HdsplayExtractor
 import eu.kanade.tachiyomi.animeextension.fr.jetanime.extractors.SentinelExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
@@ -127,7 +128,9 @@ abstract class JetAnime : DooPlay() {
 
     private fun getPlayerVideos(url: String, name: String): List<Video> = when {
         url.contains("https://sentinel") -> SentinelExtractor(client).videoFromUrl(url, name)
+        // hdsplay2 serves a Byse player, which FilemoonExtractor handles
         url.contains("https://hdsplay") -> HdsplayExtractor(client).videoFromUrl(url, name)
+            .ifEmpty { FilemoonExtractor(client).videosFromUrl(url, "Hdsplay ($name) - ") }
         else -> emptyList()
     }
 
