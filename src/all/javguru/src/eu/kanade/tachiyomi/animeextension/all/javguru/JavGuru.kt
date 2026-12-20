@@ -31,6 +31,7 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelMapNotNullBlocking
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.CancellationException
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -420,7 +421,7 @@ abstract class JavGuru :
                     vidHideExtractor.videosFromUrl(hosterUrl) { quality ->
                         "$label - $quality"
                     }
-                }.getOrDefault(emptyList())
+                }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
 
                 videos.ifEmpty {
                     runCatching {
@@ -435,7 +436,7 @@ abstract class JavGuru :
                                 headers = newHeaders,
                             )
                         }
-                    }.getOrDefault(emptyList())
+                    }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
                 }
             }
 
