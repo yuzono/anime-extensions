@@ -12,7 +12,7 @@ yuzono {
 
     source {
         lang = "ar"
-        baseUrl = "https://tv11.egydead.live"
+        baseUrl = "https://tv10.egydead.live"
     }
 }
 
