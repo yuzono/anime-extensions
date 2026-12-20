@@ -142,6 +142,7 @@ abstract class AnimeBlkom :
         val document = client.get(getEpisodeUrl(episode), headers, CacheControl.FORCE_NETWORK)
             .use { it.asJsoup() }
         return document.select("span.server a").mapNotNull { element ->
+            if (element.attr("data-src").isBlank()) return@mapNotNull null
             val url = element.absUrl("data-src").replace("http://", "https://")
                 .takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val name = element.text()
@@ -177,6 +178,7 @@ abstract class AnimeBlkom :
     }
 
     private fun videoFromElement(element: Element): Video? {
+        if (element.attr("src").isBlank()) return null
         val videoUrl = element.absUrl("src").takeIf { it.isNotEmpty() } ?: return null
         return Video(videoUrl = videoUrl, videoTitle = "Blkom - " + element.attr("label"), headers = headers)
     }
