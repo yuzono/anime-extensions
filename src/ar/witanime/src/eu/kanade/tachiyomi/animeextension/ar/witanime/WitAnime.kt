@@ -57,7 +57,17 @@ abstract class WitAnime :
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
 
-    private val preferences by getPreferencesLazy()
+    private val preferences by getPreferencesLazy {
+        // Carries over the quality picked before the site moved to quality tiers.
+        getString(LEGACY_QUALITY_KEY, null)?.let { legacy ->
+            val tier = when {
+                legacy.toIntOrNull()?.let { it >= 1080 } == true -> "FHD"
+                legacy == "720" -> "HD"
+                else -> "SD"
+            }
+            edit().putString(PREF_QUALITY_KEY, tier).remove(LEGACY_QUALITY_KEY).apply()
+        }
+    }
 
     private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
     private val doodExtractor by lazy { DoodExtractor(client) }
@@ -207,7 +217,7 @@ abstract class WitAnime :
         ).parseAs<SourcesDto>()
 
         fun hosters(entries: Map<String, List<SourceDto>>, download: Boolean) = entries
-            .flatMap { (quality, list) -> list.map { quality to it } }
+            .flatMap { (quality, list) -> list.filter { TOKEN_REGEX.matches(it.token) }.map { quality to it } }
             .groupBy { (_, source) -> serverName(source, download) }
             .map { (name, list) ->
                 Hoster(
@@ -352,10 +362,12 @@ abstract class WitAnime :
     companion object {
         private val EMPTY_BODY = ByteArray(0).toRequestBody()
         private val SOURCES_REGEX = Regex("""sourcesUrl:\s*'([^']+)'""")
+        private val TOKEN_REGEX = Regex("""[a-f0-9]{64}""")
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""")
         private val DOOD_REGEX = Regex("""dood|ds2play|d000d""")
         private val QUALITY_RESOLUTION = mapOf("4K" to 2160, "FHD" to 1080, "HD" to 720, "SD" to 480)
 
+        private const val LEGACY_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_DEFAULT = "FHD"
         private const val PREF_SERVER_KEY = "pref_server"
