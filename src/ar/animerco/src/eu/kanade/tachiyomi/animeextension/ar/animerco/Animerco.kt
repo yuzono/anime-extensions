@@ -25,8 +25,8 @@ import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingMapNotNull
+import keiyoushi.utils.parallelFlatMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
@@ -176,7 +176,8 @@ abstract class Animerco :
             )
         }
 
-        return document.select(EPISODE_SELECTOR).parallelCatchingFlatMap { el ->
+        // Fail the update if a season fails: a list without it would make the app drop its episodes
+        return document.select(EPISODE_SELECTOR).parallelFlatMap { el ->
             val doc = client.get(el.absUrl("href"), CacheControl.FORCE_NETWORK).useAsJsoup()
             val seasonName = doc.selectFirst("div.media-title h1")?.text() ?: "Season"
             // Specials are season 0 here, and their titles don't end in a number
