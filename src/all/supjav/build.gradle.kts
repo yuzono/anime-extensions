@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "SupJav"
-    versionCode = 32
+    versionCode = 34
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 

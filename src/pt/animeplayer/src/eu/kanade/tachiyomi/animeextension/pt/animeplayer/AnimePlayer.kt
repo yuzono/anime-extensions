@@ -20,7 +20,7 @@ abstract class AnimePlayer : DooPlay() {
     // ============================== Popular ===============================
     override fun popularAnimeSelector() = "div#archive-content article div.poster"
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/animes/")
+    override fun popularRequest(page: Int) = GET("$baseUrl/animes/")
 
     override fun popularAnimeNextPageSelector() = "a > i#nextpagination"
 
@@ -46,7 +46,7 @@ abstract class AnimePlayer : DooPlay() {
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response) = super.episodeListParse(response).reversed()
+    override fun episodesParse(response: Response) = super.episodesParse(response).reversed()
 
     override fun getSeasonEpisodes(season: Element): List<SEpisode> {
         val seasonName = season.selectFirst("span.title")!!.text()
@@ -75,7 +75,7 @@ abstract class AnimePlayer : DooPlay() {
     override val prefQualityValues = arrayOf("360p", "720p")
     override val prefQualityEntries = prefQualityValues
 
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val playerUrl = document
             .selectFirst("div.playex iframe")

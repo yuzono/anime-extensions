@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Hstream"
-    versionCode = 14
+    versionCode = 15
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 

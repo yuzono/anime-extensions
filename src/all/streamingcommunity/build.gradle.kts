@@ -8,7 +8,7 @@ yuzono {
     name = "StreamingCommunity"
     versionCode = 26
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     // The published IDs, so a renamed source keeps users' libraries
     source {
@@ -48,5 +48,4 @@ yuzono {
 dependencies {
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:i18n"))
-    implementation("com.github.komikku-app.nanohttpd:nanohttpd:gradle-upgrade-SNAPSHOT")
 }
