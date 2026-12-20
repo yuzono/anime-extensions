@@ -94,7 +94,8 @@ abstract class SushiAnimes :
                 SushiAnimesFilters.toJson(filters)?.let { addQueryParameter("filter", it) }
             }
             .build()
-        val document = client.newCall(GET(url, headers)).awaitSuccess().useAsJsoup()
+        val request = GET(url, headers)
+        val document = passAdultGateIfNeeded(request, client.newCall(request).awaitSuccess().useAsJsoup())
         val anime = document.select("div.list-movie").map { element ->
             SAnime.create().apply {
                 setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
@@ -257,15 +258,13 @@ abstract class SushiAnimes :
                 hosterUrl = episodeUrl,
                 hosterName = playerName,
                 internalData = "$id|$csrfToken",
+                lazy = true,
             )
         }
         if (preferredQuality == PREF_QUALITY_DEFAULT) return hosters
 
-        val preferFullHd = preferredQuality == "1080p"
         return hosters.sortedByDescending { hoster ->
-            val isFullHd = hoster.hosterName.contains("FullHD", ignoreCase = true) ||
-                hoster.hosterName.contains("HLS", ignoreCase = true)
-            if (preferFullHd) isFullHd else !isFullHd
+            qualityFromLabel(hoster.hosterName) == preferredQuality
         }
     }
 
@@ -303,7 +302,14 @@ abstract class SushiAnimes :
         val srcdocIframe = doc.selectFirst("iframe[srcdoc]")
         if (srcdocIframe != null) {
             val title = srcdocIframe.attr("title").ifBlank { fallbackName }
-            val srcdocVideos = parseScriptVideos(srcdocIframe.attr("srcdoc"), title)
+            val srcdocBody = srcdocIframe.attr("srcdoc")
+            val srcdocDoc = Jsoup.parse(srcdocBody, baseUrl)
+            val nestedIframes = srcdocDoc.select("iframe[src]")
+            val srcdocVideos = if (nestedIframes.isNotEmpty()) {
+                parseIframeVideos(nestedIframes)
+            } else {
+                parseScriptVideos(srcdocBody, title)
+            }
             if (srcdocVideos.isNotEmpty()) return srcdocVideos
         }
 
