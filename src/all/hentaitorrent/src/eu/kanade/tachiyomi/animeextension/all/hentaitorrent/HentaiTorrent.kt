@@ -85,17 +85,9 @@ abstract class HentaiTorrent :
             url = path
             title = document.selectFirst("h1")?.text()?.takeIf { it.isNotEmpty() }
                 ?: throw Exception("Anime title not found")
-            thumbnail_url = document.selectFirst("div.categories ~ img")?.absUrl("src")?.toListingThumbnail()
+            thumbnail_url = document.selectFirst("div.categories ~ img")?.absUrl("src")
         }
         return AnimesPage(listOf(anime), false)
-    }
-
-    // ".../pic/<yyyymm>/<dd>/<name>.<ext>" -> the listing's "$baseUrl/mini/<yyyymm>/<name>-500.<ext>"
-    private fun String.toListingThumbnail(): String {
-        val segments = toHttpUrlOrNull()?.pathSegments ?: return this
-        if (segments.size != 4 || segments[0] != "pic" || '.' !in segments[3]) return this
-        val file = segments[3]
-        return "$baseUrl/mini/${segments[1]}/${file.substringBeforeLast('.')}-500.${file.substringAfterLast('.')}"
     }
 
     private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
