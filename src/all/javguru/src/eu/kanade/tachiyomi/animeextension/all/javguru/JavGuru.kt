@@ -423,6 +423,10 @@ abstract class JavGuru :
                         "$label - $quality"
                     }
                 }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+                    // The embed host's own /stream/ playlists list segments on TikTok's image CDN, which the player can't decode
+                    .filterNot { video ->
+                        video.videoUrl.toHttpUrlOrNull()?.let { it.host == host && it.pathSegments.firstOrNull() == "stream" } == true
+                    }
 
                 videos.ifEmpty {
                     streamWishExtractor.videosFromUrl(hosterUrl) { quality ->
