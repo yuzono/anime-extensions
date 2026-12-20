@@ -14,10 +14,14 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
-import keiyoushi.network.get
+import eu.kanade.tachiyomi.network.await
+import eu.kanade.tachiyomi.network.awaitSuccess
+import eu.kanade.tachiyomi.network.get
 import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
@@ -30,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.nanohttpd.protocols.http.NanoHTTPD
@@ -39,14 +44,14 @@ import java.util.Locale
 import java.util.TimeZone
 
 class AniPM(private val config: LangConfig) :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val name: String get() = "AniPM"
 
     override val lang: String get() = config.lang
 
-    override val baseUrl: String = "https://ani.pm"
+    override val baseUrl: String = "https://anipm.pk"
 
     private val dubLang: String? get() = config.dubLang
 
@@ -55,9 +60,8 @@ class AniPM(private val config: LangConfig) :
     // Status: https://anipm.tv/
     private val apiUrl get() = "$baseUrl/api"
 
-    override val client = network.client.newBuilder()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .rateLimit(5)
-        .build()
 
     private val preferences: SharedPreferences by getPreferencesLazy()
 
@@ -91,11 +95,15 @@ class AniPM(private val config: LangConfig) :
             dubLang?.let { addQueryParameter("dublang", it) }
         }
 
-    override fun popularAnimeRequest(page: Int): Request = GET(catalogUrl(page).addQueryParameter("sort", "popular").build(), apiHeaders())
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::parseCatalog)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::parseCatalog)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).await().use(::parseCatalog)
 
-    override fun latestUpdatesRequest(page: Int): Request = GET(catalogUrl(page).addQueryParameter("sort", "newest").build(), apiHeaders())
+    fun popularRequest(page: Int): Request = GET(catalogUrl(page).addQueryParameter("sort", "popular").build(), apiHeaders())
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    fun latestRequest(page: Int): Request = GET(catalogUrl(page).addQueryParameter("sort", "newest").build(), apiHeaders())
+
+    fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val url = catalogUrl(page).addQueryParameter("q", query.trim())
 
         filters.forEach { f ->
@@ -131,10 +139,6 @@ class AniPM(private val config: LangConfig) :
 
         return GET(url.build(), apiHeaders())
     }
-
-    override fun popularAnimeParse(response: Response) = parseCatalog(response)
-    override fun latestUpdatesParse(response: Response) = parseCatalog(response)
-    override fun searchAnimeParse(response: Response) = parseCatalog(response)
 
     private fun parseCatalog(response: Response): AnimesPage {
         val dto = response.parseAs<CatalogResponseDto>()
@@ -215,23 +219,50 @@ class AniPM(private val config: LangConfig) :
     }
 
     // ============================== Details ===============================
-    override fun animeDetailsRequest(anime: SAnime): Request = GET(seriesUrl(anime.url), apiHeaders("$baseUrl/"))
-
-    override fun animeDetailsParse(response: Response): SAnime {
-        val dto = response.parseAs<SeriesResponseDto>()
-        dto.routeId?.takeIf(String::isNotBlank)?.let { routeId ->
-            val handle = stableMainHandle(dto.source, dto.id, dto.anilistId, dto.routeId)
-            if (handle != null) {
-                cacheRouteId(handle, routeId)
-                cacheRouteId("set-${dto.id}", routeId)
-                dto.anilistId?.toLongOrNull()?.let { cacheRouteId("ani-$it", routeId) }
-            }
-        }
-        return dto.toSAnime(baseUrl)
-    }
 
     /** Re-bound entries that 404 to the same anime automatically */
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime = resolveSeries(anime.url, anime.title).toSAnime(baseUrl)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val series = resolveSeries(anime.url, anime.title)
+        val updatedAnime = if (fetchDetails) series.toSAnime(baseUrl) else anime
+        val updatedEpisodes = if (fetchEpisodes) {
+            val handle = stableMainHandle(series.source, series.id, series.anilistId, series.routeId) ?: anime.url
+            val fillerSet = fetchFillerSet(series.anilistId?.toLongOrNull(), series.title)
+
+            series.episodes.map { ep ->
+                SEpisode.create().apply {
+                    val numStr = fmtNum(ep.number)
+                    episode_number = ep.number.toFloat()
+                    url = "$handle/$numStr"
+                    if (!ep.routeId.isNullOrBlank()) {
+                        cacheEpisodeRouteId(handle, numStr, ep.routeId)
+                    }
+                    val realTitle = ep.title?.takeIf { it.isNotBlank() && !it.startsWith("Episode ", true) }
+                    name = buildString {
+                        append("Episode $numStr")
+                        realTitle?.let { append(" - $it") }
+                    }
+                    summary = ep.description
+                    preview_url = episodePreviewUrl(baseUrl, series.source, series.anilistId, series.routeId, numStr, ep.thumbnail)
+                    fillermark = ep.number in fillerSet
+                    scanlator = when {
+                        ep.sub == true && ep.dub == true -> "Sub & Dub"
+                        ep.sub == true -> "Sub"
+                        ep.dub == true -> "Dub"
+                        else -> null
+                    }
+                    date_upload = dateFormat.tryParse(ep.aired)
+                }
+            }.reversed()
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
     override fun getAnimeUrl(anime: SAnime): String {
         val fresh = cachedHandle(anime.url) ?: anime.url
@@ -242,9 +273,9 @@ class AniPM(private val config: LangConfig) :
     }
 
     // ============================ Related ============================
-    override val disableRelatedAnimesBySearch = true
+    override val hasRelatedAnime = true
 
-    override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val series = resolveSeries(anime.url, anime.title)
 
         val relationPriority = mapOf(
@@ -276,11 +307,12 @@ class AniPM(private val config: LangConfig) :
 
         val recommended = fetchRecommendations(series)
 
-        return buildList {
+        val list = buildList {
             val seen = HashSet<String>()
             related.forEach { if (seen.add(it.url)) add(it) }
             recommended.forEach { if (seen.add(it.url)) add(it) }
         }
+        return listOf(Related("Related", list)).filter { it.animes.isNotEmpty() }
     }
 
     private suspend fun fetchRecommendations(series: SeriesResponseDto): List<SAnime> = try {
@@ -299,41 +331,7 @@ class AniPM(private val config: LangConfig) :
         emptyList()
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val dto = resolveSeries(anime.url, anime.title)
-        val handle = stableMainHandle(dto.source, dto.id, dto.anilistId, dto.routeId) ?: anime.url
-
-        val fillerSet = fetchFillerSet(dto.anilistId?.toLongOrNull(), dto.title)
-
-        return dto.episodes.map { ep ->
-            SEpisode.create().apply {
-                val numStr = fmtNum(ep.number)
-                episode_number = ep.number.toFloat()
-                url = "$handle/$numStr"
-                if (!ep.routeId.isNullOrBlank()) {
-                    cacheEpisodeRouteId(handle, numStr, ep.routeId)
-                }
-                val realTitle = ep.title?.takeIf { it.isNotBlank() && !it.startsWith("Episode ", true) }
-                name = buildString {
-                    append("Episode $numStr")
-                    realTitle?.let { append(" - $it") }
-                }
-                summary = ep.description
-                preview_url = episodePreviewUrl(baseUrl, dto.source, dto.anilistId, dto.routeId, numStr, ep.thumbnail)
-                fillermark = ep.number in fillerSet
-                scanlator = when {
-                    ep.sub == true && ep.dub == true -> "Sub & Dub"
-                    ep.sub == true -> "Sub"
-                    ep.dub == true -> "Dub"
-                    else -> null
-                }
-                date_upload = dateFormat.tryParse(ep.aired)
-            }
-        }.reversed()
-    }
 
     override fun getEpisodeUrl(episode: SEpisode): String {
         val (handle, num) = episode.url.split("/").let { it[0] to it.getOrElse(1) { "" } }
@@ -344,10 +342,6 @@ class AniPM(private val config: LangConfig) :
         val epRoute = cachedEpisodeRouteId(handle, num) ?: num
         return "$baseUrl/$prefix/$path?ep=$epRoute"
     }
-
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
-    override fun seasonListParse(response: Response) = throw UnsupportedOperationException()
 
     // ============================ Beta Server =============================
     @Volatile
@@ -380,7 +374,7 @@ class AniPM(private val config: LangConfig) :
     }
 
     // ============================== Hosters ===============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val handle = episode.url.substringBefore('/')
         val epNum = episode.url.substringAfterLast('/')
         val dto = resolveSeries(handle)
@@ -427,7 +421,7 @@ class AniPM(private val config: LangConfig) :
 
         // Beta-only titles play exclusively through the beta server (their
         // bootstraps 404 on every provider), so the main hosters are withheld.
-        val betaOnlyTitle = dto.betaOnly == true
+        val betaOnlyTitle = dto.betaOnly
 
         return buildList {
             if (!betaOnlyTitle && hasSub && "[Sub]" !in excludedAudioTypes) {
@@ -464,8 +458,6 @@ class AniPM(private val config: LangConfig) :
         }
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
     // ========================== Hoster Sorting ==========================
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val (primary, secondary) = when (preferredAudio) {
@@ -490,7 +482,7 @@ class AniPM(private val config: LangConfig) :
         .set("Referer", "$baseUrl/")
         .build()
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val parts = hoster.internalData.removePrefix("anipm::").split("/")
         val kind = parts[0]
         val provider = parts[1]

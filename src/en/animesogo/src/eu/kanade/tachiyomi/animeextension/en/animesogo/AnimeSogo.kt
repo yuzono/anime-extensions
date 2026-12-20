@@ -38,12 +38,9 @@ abstract class AnimeSogo :
 
     // =================== Server Name Mapping =============================
 
-    override fun extractBaseServerName(rawName: String): String {
-        val base = super.extractBaseServerName(rawName)
-        return when (base) {
-            "Server" -> "Kiwi-Stream"
-            else -> base
-        }
+    override fun extractBaseServerName(rawName: String): String = when (val base = super.extractBaseServerName(rawName)) {
+        "Server" -> "Kiwi-Stream"
+        else -> base
     }
 
     override fun getServerDisplayName(serverName: String): String = when {
@@ -89,7 +86,7 @@ abstract class AnimeSogo :
 
     // =================== Search Override =================================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = Filters.getSearchParameters(filters)
         val vrf = if (query.isNotBlank()) vrfEncrypt(query) else ""
 

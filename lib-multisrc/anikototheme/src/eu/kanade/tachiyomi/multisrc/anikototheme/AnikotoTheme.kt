@@ -13,13 +13,16 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.multisrc.anikototheme.Filters.addListQueryParameter
 import eu.kanade.tachiyomi.multisrc.anikototheme.Filters.addQueryParameterIfNotEmpty
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.get
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.delegate
@@ -31,6 +34,7 @@ import keiyoushi.utils.useAsJsoup
 import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
@@ -46,7 +50,7 @@ import kotlin.time.Duration.Companion.seconds
 
 abstract class AnikotoTheme(
     private val hosterNames: List<String>,
-) : AnimeHttpSource(),
+) : AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -57,7 +61,7 @@ abstract class AnikotoTheme(
 
     open val mapperUrl = "https://mapper.nekostream.site/api"
 
-    override val disableRelatedAnimesBySearch = true
+    override val relatedAnimeBySearch = false
 
     open val useEpisodeTitles = true
 
@@ -73,24 +77,20 @@ abstract class AnikotoTheme(
     protected val docHeaders: Headers
         get() = headersBuilder().build()
 
-    // Don't eagerly initialize client in multi-src class since subclass overwrite rateLimit will get 0 instead
-    override val client by lazy { buildClient() }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
+        .rateLimit(rateLimit)
 
-    // Don't eagerly initialize client in multi-src class since subclass overwrite rateLimit will get 0 instead
-    internal val playlistClient by lazy { buildPlaylistClient() }
+    internal val playlistClient by lazy {
+        network.client.newBuilder()
+            .configureClient()
+            .readTimeout(30.seconds)
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+    }
 
     internal val playlistUtils by lazy { PlaylistUtils(playlistClient, headers) }
 
     internal val megaPlayExtractor by lazy { MegaPlayExtractor(playlistClient) }
-
-    private fun buildClient() = network.client.newBuilder()
-        .rateLimit(rateLimit)
-        .build()
-
-    private fun buildPlaylistClient() = client.newBuilder()
-        .readTimeout(30.seconds)
-        .protocols(listOf(Protocol.HTTP_1_1))
-        .build()
 
     private var discoveredHtmlServersCache: Set<String>? = null
     private var discoveredMapperServersCache: Set<String>? = null
@@ -213,9 +213,48 @@ abstract class AnikotoTheme(
     val hostToggle: Set<String> get() = discoveredServers - excludedHosts
     val typeToggle: Set<String> get() = discoveredTypes - excludedTypes
 
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).await().use(::popularParse)
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).await().use(::latestParse)
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).await().use(::searchParse)
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        val animeUrl = anime.url.substringBefore("#")
+        val animeId = anime.url.substringAfter("#", "")
+        val reqHeaders = if (animeId.isNotEmpty()) {
+            docHeaders.newBuilder().set("X-Anime-Id", animeId).build()
+        } else {
+            docHeaders
+        }
+
+        if (fetchDetails) {
+            client.get(baseUrl + animeUrl, reqHeaders).use { response ->
+                updatedAnime = detailsParse(response).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            updatedEpisodes = fetchEpisodes(anime)
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    override val hasRelatedAnime = true
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = client.newCall(relatedRequest(anime)).await().use { response ->
+        listOf(Related("Related", relatedParse(response)))
+    }
+
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET(
+    open fun popularRequest(page: Int): Request = GET(
         baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("most-viewed")
             addPathSegment("")
@@ -239,7 +278,7 @@ abstract class AnikotoTheme(
 
     open fun popularAnimeNextPageSelector(): String = "nav > ul.pagination > li.active ~ li"
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    fun popularParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(popularAnimeSelector()).mapNotNull {
             runCatching { popularAnimeFromElement(it) }.getOrNull()
@@ -250,7 +289,7 @@ abstract class AnikotoTheme(
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET(
+    open fun latestRequest(page: Int): Request = GET(
         baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("latest-updated")
             addPathSegment("")
@@ -264,7 +303,7 @@ abstract class AnikotoTheme(
     open fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
     open fun latestUpdatesNextPageSelector() = popularAnimeNextPageSelector()
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    fun latestParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(latestUpdatesSelector()).mapNotNull {
             runCatching { latestUpdatesFromElement(it) }.getOrNull()
@@ -275,7 +314,7 @@ abstract class AnikotoTheme(
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    open fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = Filters.getSearchParameters(filters)
         val vrf = if (query.isNotEmpty()) vrfEncrypt(query) else ""
 
@@ -305,7 +344,7 @@ abstract class AnikotoTheme(
     open fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
     open fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    fun searchParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(searchAnimeSelector()).mapNotNull {
             runCatching { searchAnimeFromElement(it) }.getOrNull()
@@ -318,7 +357,7 @@ abstract class AnikotoTheme(
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(response: Response): SAnime = parseAnimeDetails(response.asJsoup())
+    fun detailsParse(response: Response): SAnime = parseAnimeDetails(response.asJsoup())
 
     open fun parseAnimeDetails(document: Document): SAnime {
         val newDocument = resolveSearchAnime(document)
@@ -346,7 +385,21 @@ abstract class AnikotoTheme(
 
     // ============================== Related ===============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
+    open fun relatedAnimeId(document: Document): String? = document.selectFirst("[data-id]")?.attr("data-id")
+        ?: document.selectFirst("[data-tip]")?.attr("data-tip")
+
+    open fun watchOrderHref(element: Element): String? = element.selectFirst("a[href*=/watch/]")?.attr("href")
+        ?: element.attr("href").takeIf { it.contains("/watch/") }
+
+    open fun recommendedItems(document: Document): List<Element> = document.select(recommendedSectionSelector).firstOrNull {
+        it.select(".head .title").text().equals("Recommended", ignoreCase = true)
+    }?.select("a.item").orEmpty()
+
+    open fun recommendedHref(element: Element): String? = element.attr("href")
+
+    open val distinctRelated = false
+
+    fun relatedRequest(anime: SAnime): Request {
         val animeUrl = anime.url.substringBefore("#")
         val animeId = anime.url.substringAfter("#", "")
         return if (animeId.isNotEmpty()) {
@@ -357,13 +410,11 @@ abstract class AnikotoTheme(
         }
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+    suspend fun relatedParse(response: Response): List<SAnime> {
         return try {
             val document = response.asJsoup()
             val currentAnimePath = response.request.url.encodedPath
-            val animeId = response.request.header("X-Anime-Id")
-                ?: document.selectFirst("[data-id]")?.attr("data-id")
-                ?: document.selectFirst("[data-tip]")?.attr("data-tip")
+            val animeId = response.request.header("X-Anime-Id") ?: relatedAnimeId(document)
             val resultList = mutableListOf<SAnime>()
 
             if (!animeId.isNullOrBlank()) {
@@ -374,12 +425,10 @@ abstract class AnikotoTheme(
                         set("X-Requested-With", "XMLHttpRequest")
                     }.build()
 
-                    client.newCall(GET("$baseUrl/api/watch-order/$animeId", listHeaders)).execute().use { apiResponse ->
+                    client.get("$baseUrl/api/watch-order/$animeId", listHeaders).use { apiResponse ->
                         val relatedDoc = apiResponse.parseAs<ResultResponse>().toDocument()
                         relatedDoc.select(watchOrderItemSelector).forEach { element ->
-                            val href = element.selectFirst("a[href*=/watch/]")?.attr("href")
-                                ?: element.attr("href").takeIf { it.contains("/watch/") }
-                                ?: return@forEach
+                            val href = watchOrderHref(element) ?: return@forEach
                             val path = extractAnimePath(href.substringBefore("?").trim()) ?: return@forEach
                             if (path == currentAnimePath) return@forEach
                             val nameElement = element.selectFirst(".info .name") ?: return@forEach
@@ -395,10 +444,9 @@ abstract class AnikotoTheme(
                 } catch (_: Exception) { }
             }
 
-            document.select(recommendedSectionSelector).firstOrNull {
-                it.select(".head .title").text().equals("Recommended", ignoreCase = true)
-            }?.select("a.item")?.forEach { element ->
-                val path = extractAnimePath(element.attr("href").substringBefore("?").trim()) ?: return@forEach
+            recommendedItems(document).forEach { element ->
+                val href = recommendedHref(element) ?: return@forEach
+                val path = extractAnimePath(href.substringBefore("?").trim()) ?: return@forEach
 
                 if (path == currentAnimePath) return@forEach
                 val nameElement = element.selectFirst(".info .name")
@@ -412,20 +460,17 @@ abstract class AnikotoTheme(
                     },
                 )
             }
-            resultList
+            if (distinctRelated) resultList.distinctBy { it.url } else resultList
         } catch (e: Exception) {
             Log.e("AnikotoTheme", "Failed to parse related anime", e)
             emptyList()
         }
     }
+
     // ============================== Episodes ==============================
-
-    override fun seasonListParse(response: Response) = throw UnsupportedOperationException()
-
-    override fun episodeListRequest(anime: SAnime): Request = throw UnsupportedOperationException()
     open fun episodeListSelector() = "div.episodes ul > li > a"
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
         val animeId = anime.url.substringAfter("#", "")
         val animeUrl = anime.url.substringBefore("#")
 
@@ -448,11 +493,11 @@ abstract class AnikotoTheme(
             "$baseUrl/ajax/episode/list/$id?vrf=${vrfEncrypt(id)}",
             listHeaders,
         ).use { response ->
-            return episodeListParse(response)
+            return episodeParse(response)
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    open fun episodeParse(response: Response): List<SEpisode> {
         val referer = response.request.header("Referer")
         if (referer.isNullOrBlank()) return emptyList()
         val animeUrl = try {
@@ -526,9 +571,7 @@ abstract class AnikotoTheme(
         return GET("$baseUrl/ajax/server/list?servers=$ids", listHeaders)
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val isServerInvalid = preferences.getBoolean(PREF_SERVER_INVALID_FLAG, false) ||
             (prefServer.isNotEmpty() && prefServer !in discoveredServers && prefServer !in hosterNames)
 
@@ -566,7 +609,7 @@ abstract class AnikotoTheme(
         }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val data = hoster.internalData.split(INTERNAL_DATA_SEPARATOR, limit = 2)
         if (data.size != 2) return emptyList()
 
