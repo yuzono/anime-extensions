@@ -16,6 +16,9 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
+import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.post
@@ -25,16 +28,14 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.jsoup.nodes.Document
+import okhttp3.Response
 
 @Source
 abstract class Javgg :
@@ -68,29 +69,8 @@ abstract class Javgg :
         )
     }
 
-    override suspend fun fetchAnimeUpdate(
-        anime: SAnime,
-        episodes: List<SEpisode>,
-        fetchDetails: Boolean,
-        fetchEpisodes: Boolean,
-    ): SAnimeUpdate {
-        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        val document = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
-        return SAnimeUpdate(
-            anime = if (fetchDetails) {
-                animeDetailsParse(document).apply {
-                    url = anime.url
-                    title = anime.title
-                    thumbnail_url = anime.thumbnail_url
-                }
-            } else {
-                anime
-            },
-            episodes = if (fetchEpisodes) episodeListParse(document, anime.url) else episodes,
-        )
-    }
-
-    private fun animeDetailsParse(document: Document): SAnime {
+    private fun detailsParse(response: Response): SAnime {
+        val document = response.asJsoup()
         val animeDetails = SAnime.create().apply {
             status = SAnime.COMPLETED
             description = document.selectFirst("#cover")?.text()
@@ -109,9 +89,10 @@ abstract class Javgg :
         return animeDetails
     }
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/trending/page/$page", headers).useAsJsoup().let(::popularAnimeParse)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/trending/page/$page", headers)).await().use(::popularParse)
 
-    private fun popularAnimeParse(document: Document): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
         val elements = document.select("article[id*=post-]")
         val nextPage = document.select("#nextpagination").any()
         val animeList = elements.map { element ->
@@ -124,18 +105,17 @@ abstract class Javgg :
         return AnimesPage(animeList, nextPage)
     }
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get("$baseUrl/new-post/page/$page", headers).useAsJsoup().let(::popularAnimeParse)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET("$baseUrl/new-post/page/$page", headers)).await().use(::popularParse)
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        if (query.isBlank()) return getPopularAnime(page)
-        val url = baseUrl.toHttpUrl().newBuilder()
-            .addPathSegments("jav/page/$page")
-            .addQueryParameter("s", query)
-            .build()
-        return client.get(url, headers).useAsJsoup().let(::searchAnimeParse)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).await().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request = when {
+        query.isNotBlank() -> GET("$baseUrl/jav/page/$page?s=$query", headers)
+        else -> GET("$baseUrl/trending/page/$page", headers)
     }
 
-    private fun searchAnimeParse(document: Document): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
         val elements = document.select(".result-item article")
         val nextPage = document.select("#nextpagination").any()
         val animeList = elements.map { element ->
@@ -148,20 +128,63 @@ abstract class Javgg :
         return AnimesPage(animeList, nextPage)
     }
 
-    private fun episodeListParse(document: Document, animeUrl: String): List<SEpisode> = if (document.select(".dooplay_player_option").any()) {
-        listOf(
-            SEpisode.create().apply {
-                name = "Episode 1"
-                episode_number = 1F
-                url = animeUrl
-            },
-        )
-    } else {
-        emptyList()
+    override fun String.stripKeywordForRelatedAnimes(): List<String> {
+        val regexWhitespace = Regex("\\s+")
+        val regexSpecialCharacters =
+            Regex("([-!~#$%^&*+_|/\\\\,?:;'“”‘’\"<>(){}\\[\\]。・～：—！？、―«»《》〘〙【】「」｜]|\\s-|-\\s|\\s\\.|\\.\\s)")
+        val regexNumberOnly = Regex("^\\d+$")
+
+        return replace(regexSpecialCharacters, " ")
+            .split(regexWhitespace)
+            .map {
+                // remove number only
+                it.replace(regexNumberOnly, "")
+                    .lowercase()
+            }
+            // exclude single character
+            .filter { it.length > 1 }
     }
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.get(baseUrl + episode.url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).await().use { response ->
+                updatedAnime = detailsParse(response).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).await().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun episodesParse(response: Response): List<SEpisode> {
+        val document = response.asJsoup()
+        return if (document.select(".dooplay_player_option").any()) {
+            listOf(
+                SEpisode.create().apply {
+                    name = "Episode 1"
+                    episode_number = 1F
+                    setUrlWithoutDomain(document.location())
+                },
+            )
+        } else {
+            emptyList()
+        }
+    }
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).await().use(::hostersParse)
+
+    private fun hostersParse(response: Response): List<Hoster> {
+        val document = response.asJsoup()
 
         val hosters = mutableListOf<Hoster>()
 
@@ -223,7 +246,7 @@ abstract class Javgg :
         return hosters.sortHosters()
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val rawUrl = hoster.hosterUrl.trim()
         val url = when {
             rawUrl.startsWith("//") -> "https:$rawUrl"
@@ -238,8 +261,7 @@ abstract class Javgg :
             ""
         }
         val prefix = if (part.isNotBlank()) "$part - " else ""
-
-        when {
+        return when {
             url.contains("vidara.so") || url.contains("gasobni.com") || nameLower.contains("vidara") -> {
                 extractVidara(url, prefix)
             }
