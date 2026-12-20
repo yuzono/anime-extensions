@@ -37,8 +37,7 @@ class MixDropExtractor(private val client: OkHttpClient) {
             .substringBefore("\"")
             .takeIf(String::isNotBlank)
             ?.let { if (it.startsWith("//")) "https:$it" else it }
-            ?.toHttpUrlOrNull()
-            ?.toString()
+            ?.takeIf { it.toHttpUrlOrNull() != null }
             ?: return emptyList()
 
         val subs = unpacked.substringAfter("Core.remotesub=\"", "").substringBefore('"')

@@ -109,7 +109,7 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
         // The `tiktok` and `tiktok_alt` playlists serve MPEG-TS segments behind an image header,
         // which the app's player can't read, so only the plain sources are kept
         val hlsUrl = stream.hls?.takeIf(String::isNotBlank)
-        val directUrl = stream.direct?.toHttpUrlOrNull()?.toString()?.takeIf { it != hlsUrl }
+        val directUrl = stream.direct?.takeIf { it.toHttpUrlOrNull() != null && it != hlsUrl }
         if (hlsUrl == null && directUrl == null) return emptyList()
 
         val subtitleList = try {
