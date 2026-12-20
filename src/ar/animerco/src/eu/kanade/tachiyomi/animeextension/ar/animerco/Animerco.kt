@@ -17,25 +17,24 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
-import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
-import keiyoushi.utils.bodyString
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import keiyoushi.utils.parallelCatchingMapNotNull
+import keiyoushi.utils.parallelFlatMap
+import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
-import okhttp3.FormBody
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import kotlin.math.roundToInt
@@ -50,37 +49,25 @@ abstract class Animerco :
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
-        response.asJsoup().toAnimesPage()
-    }
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/trending/page/$page/").useAsJsoup().toAnimesPage()
 
-    private fun popularRequest(page: Int) = GET("$baseUrl/trending/page/$page/")
-
-    private fun Document.toAnimesPage() = AnimesPage(
-        select("div.media-block > div > a.image").map(::popularAnimeFromElement),
-        selectFirst("ul.pagination li:last-child a:has(svg)") != null,
-    )
-
-    private fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
-        setUrlWithoutDomain(element.attr("href"))
-        thumbnail_url = element.attr("data-src")
+    private fun animeFromElement(element: Element) = SAnime.create().apply {
+        setUrlWithoutDomain(element.absUrl("href"))
+        thumbnail_url = element.absUrl("data-src")
         title = element.attr("title")
     }
 
-    // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
-        response.asJsoup().toAnimesPage()
+    private fun Document.toAnimesPage(): AnimesPage {
+        val animes = select(ANIME_SELECTOR).map(::animeFromElement)
+        return AnimesPage(animes, selectFirst(NEXT_PAGE_SELECTOR) != null)
     }
 
-    private fun latestRequest(page: Int) = GET("$baseUrl/page/$page/?s=")
+    // =============================== Latest ===============================
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get("$baseUrl/page/$page/?s=").useAsJsoup().toAnimesPage()
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
-        response.asJsoup().toAnimesPage()
-    }
-
-    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val builder = baseUrl.toHttpUrl().newBuilder().apply {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("page")
             addPathSegment(page.toString())
             addPathSegment("")
@@ -102,8 +89,8 @@ abstract class Animerco :
                     else -> {}
                 }
             }
-        }
-        return GET(builder.build())
+        }.build()
+        return client.get(url).useAsJsoup().toAnimesPage()
     }
 
     // =========================== Anime Details ============================
@@ -114,22 +101,19 @@ abstract class Animerco :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        return client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
-            val document = response.asJsoup()
-            SAnimeUpdate(
-                anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
-                episodes = if (fetchEpisodes) episodesParse(document) else episodes,
-            )
-        }
+
+        val document = client.get(baseUrl + anime.url, CacheControl.FORCE_NETWORK).useAsJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
+        )
     }
 
-    private fun detailsParse(document: Document) = SAnime.create().apply {
-        document.selectFirst("a.poster")?.run {
-            thumbnail_url = attr("data-src")
-            title = attr("title").ifEmpty {
-                document.selectFirst("div.media-title h1")!!.text()
-            }
-        }
+    private fun animeDetailsParse(document: Document) = SAnime.create().apply {
+        // a.poster now only marks the season cards, so the title and cover come from the page header
+        title = document.selectFirst("div.media-title h1")!!.text()
+        thumbnail_url = document.selectFirst("div.anime-card div.image")?.absUrl("data-src")?.ifEmpty { null }
+            ?: document.selectFirst("meta[property=og:image]")?.absUrl("content")
 
         val infosDiv = document.selectFirst("ul.media-info")
         author = infosDiv?.select("li:contains(الشبكات) a")
@@ -140,8 +124,9 @@ abstract class Animerco :
             ?.eachText()
             ?.joinToString()
             ?.takeIf(String::isNotBlank)
-        genre = document.select("nav.Nvgnrs a, ul.media-info li:contains(النوع) a")
+        genre = document.select("div.media-story div.genres a")
             .eachText()
+            .distinct()
             .joinToString()
 
         description = buildString {
@@ -151,15 +136,17 @@ abstract class Animerco :
             document.selectFirst("div.media-story p")?.also {
                 append(it.text())
             }
-            document.selectFirst("div.media-title > h3.alt-title")?.also {
+            // On movie pages this heading is a tagline, not another title
+            document.selectFirst("div.media-title > h3")?.takeUnless { document.location().contains("/movies/") }?.also {
                 append("\n\nAlternative title: " + it.text())
             }
         }
 
-        status = document.select("ul.chapters-list a.se-title > span.badge")
+        status = document.select("ul.episodes-lists a.title > span.badge")
             .eachText()
             .let { items ->
                 when {
+                    items.isEmpty() -> if (document.location().contains("/movies/")) SAnime.COMPLETED else SAnime.UNKNOWN
                     items.all { it.contains("مكتمل") } -> SAnime.COMPLETED
                     items.any { it.contains("يعرض الأن") } -> SAnime.ONGOING
                     else -> SAnime.UNKNOWN
@@ -178,9 +165,7 @@ abstract class Animerco :
         } ?: ""
 
     // ============================== Episodes ==============================
-    private fun episodeListSelector() = "ul.episodes-lists li a:has(h3)"
-
-    private fun episodesParse(document: Document): List<SEpisode> {
+    private suspend fun episodeListParse(document: Document): List<SEpisode> {
         if (document.location().contains("/movies/")) {
             return listOf(
                 SEpisode.create().apply {
@@ -191,39 +176,99 @@ abstract class Animerco :
             )
         }
 
-        return document.select(episodeListSelector()).parallelCatchingFlatMapBlocking { el ->
-            val doc = client.newCall(GET(el.attr("abs:href"), headers))
-                .awaitSuccess().useAsJsoup()
+        // Fail the update if a season fails: a list without it would make the app drop its episodes
+        return document.select(EPISODE_SELECTOR).parallelFlatMap { el ->
+            val doc = client.get(el.absUrl("href"), CacheControl.FORCE_NETWORK).useAsJsoup()
             val seasonName = doc.selectFirst("div.media-title h1")?.text() ?: "Season"
-            val seasonNum = seasonName.substringAfterLast(" ").toIntOrNull() ?: 1
-            doc.select(episodeListSelector()).map {
+            // Specials are season 0 here, and their titles don't end in a number
+            val seasonNum = el.parent()?.attr("data-number")?.toIntOrNull()
+                ?: seasonName.substringAfterLast(" ").toIntOrNull()
+                ?: 1
+            // Seasons and their episodes are listed oldest first
+            doc.select(EPISODE_SELECTOR).map {
                 episodeFromElement(it, seasonName, seasonNum)
-            }.reversed()
+            }
         }.reversed()
     }
 
     private fun episodeFromElement(element: Element, seasonName: String, seasonNum: Int) = SEpisode.create().apply {
-        setUrlWithoutDomain(element.attr("href"))
+        setUrlWithoutDomain(element.absUrl("href"))
         val epText = element.selectFirst("h3")?.ownText() ?: "Episode"
         name = "$epText - $seasonName"
-        val epNum = epText.filter(Char::isDigit)
+        // Titles can follow the number ("الحلقة 23: …"), so take the first number only
+        val epNum = EPISODE_NUMBER_REGEX.find(epText)?.value.orEmpty()
         // good luck trying to track this xD
         episode_number = "$seasonNum.${epNum.padStart(3, '0')}".toFloatOrNull() ?: 1F
     }
 
     // ============================ Video Links =============================
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(baseUrl + episode.url, CacheControl.FORCE_NETWORK).useAsJsoup()
+        val siteHost = baseUrl.toHttpUrl().host
+        // Each server links a signed player page. It either embeds the hoster, whose url says which
+        // extractor to use (servers no extractor supports are left out), or plays the site's own
+        // Vidrco streams
+        return document.select(SERVER_SELECTOR).parallelCatchingMapNotNull { player ->
+            val name = player.selectFirst("span.server")?.text()
+            val playerUrl = player.absUrl("data-embed-url").toHttpUrlOrNull()
+                ?.takeIf { it.host == siteHost }
+                ?.toString()
+                ?: return@parallelCatchingMapNotNull null
+            val page = client.get(playerUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
+            val url = page.selectFirst("iframe[src]")?.absUrl("src")?.ifEmpty { null }
+            if (url == null) {
+                val videos = siteVideos(page, name ?: "Vidrco")
+                if (videos.isEmpty()) return@parallelCatchingMapNotNull null
+                return@parallelCatchingMapNotNull Hoster(hosterUrl = playerUrl, hosterName = name ?: "Vidrco", videoList = videos)
+            }
+            if (serverOf(url, name.orEmpty()) == null) return@parallelCatchingMapNotNull null
+            Hoster(hosterUrl = url, hosterName = name ?: url.toHttpUrlOrNull()?.host ?: url)
+        }
+    }
 
-    private fun videoParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        val players = document.select("ul.server-list > li > a")
-        return players.parallelCatchingFlatMapBlocking(::getPlayerVideos)
+    private fun siteVideos(page: Document, name: String): List<Video> {
+        // The streams only answer with the site as Referer
+        val videoHeaders = headers.newBuilder().set("Referer", "$baseUrl/").build()
+        val variants = page.selectFirst("mirai-quality-group[data-variants]")
+            ?.attr("data-variants")
+            ?.let { runCatching { it.parseAs<List<VariantDto>>() }.getOrNull() }
+            .orEmpty()
+        if (variants.isNotEmpty()) {
+            return variants.map { Video(videoUrl = it.file, videoTitle = "$name: ${it.label}", headers = videoHeaders) }
+        }
+        val src = page.selectFirst("video#mirai-video")?.absUrl("src")?.ifEmpty { null } ?: return emptyList()
+        return listOf(Video(videoUrl = src, videoTitle = name, headers = videoHeaders))
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        // Vidrco servers come with their videos
+        hoster.videoList?.let { return it }
+        val url = hoster.hosterUrl
+        // Most of these extractors block, so keep them off the caller's thread
+        return withContext(Dispatchers.IO) {
+            when (serverOf(url, hoster.hosterName)) {
+                Server.OKRU -> okruExtractor.videosFromUrl(url)
+                Server.MP4UPLOAD -> mp4uploadExtractor.videosFromUrl(url, headers)
+                Server.STREAMWISH -> streamWishExtractor.videosFromUrl(url)
+                Server.YOURUPLOAD -> yourUploadExtractor.videoFromUrl(url, headers)
+                Server.DOOD -> doodExtractor.videoFromUrl(url)?.let(::listOf).orEmpty()
+                Server.GDRIVE -> {
+                    val newUrl = "https://gdriveplayer.to/embed2.php?link=$url"
+                    gdrivePlayerExtractor.videosFromUrl(newUrl, "GdrivePlayer", headers)
+                }
+                Server.STREAMTAPE -> streamTapeExtractor.videoFromUrl(url)?.let(::listOf).orEmpty()
+                Server.SHARED -> sharedExtractor.videoFromUrl(url)?.let(::listOf).orEmpty()
+                Server.UQLOAD -> uqloadExtractor.videosFromUrl(url)
+                Server.VIDBOM -> vidBomExtractor.videosFromUrl(url)
+                null -> emptyList()
+            }
+        }
     }
 
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val gdrivePlayerExtractor by lazy { GdrivePlayerExtractor(client) }
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
-    private val sharedExtractor by lazy { SharedExtractor(client) }
+    private val sharedExtractor by lazy { SharedExtractor(client, headers) }
     private val uqloadExtractor by lazy { UqloadExtractor(client) }
     private val vidBomExtractor by lazy { VidBomExtractor(client) }
     private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
@@ -231,61 +276,27 @@ abstract class Animerco :
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val yourUploadExtractor by lazy { YourUploadExtractor(client) }
 
-    private suspend fun getPlayerVideos(player: Element): List<Video> {
-        val url = getPlayerUrl(player) ?: return emptyList()
-        val name = player.selectFirst("span.server")?.text()?.lowercase() ?: "Unknown"
-        return when {
-            "ok.ru" in url -> okruExtractor.videosFromUrl(url)
+    private enum class Server { OKRU, MP4UPLOAD, STREAMWISH, YOURUPLOAD, DOOD, GDRIVE, STREAMTAPE, SHARED, UQLOAD, VIDBOM }
 
-            "mp4upload" in url -> mp4uploadExtractor.videosFromUrl(url, headers)
-
-            "wish" in name -> streamWishExtractor.videosFromUrl(url)
-
-            "yourupload" in url -> yourUploadExtractor.videoFromUrl(url, headers)
-
-            "dood" in url -> doodExtractor.videoFromUrl(url)?.let(::listOf)
-
-            "drive.google" in url -> {
-                val newUrl = "https://gdriveplayer.to/embed2.php?link=$url"
-                gdrivePlayerExtractor.videosFromUrl(newUrl, "GdrivePlayer", headers)
-            }
-
-            "streamtape" in url -> streamTapeExtractor.videoFromUrl(url)?.let(::listOf)
-
-            "4shared" in url -> sharedExtractor.videoFromUrl(url)?.let(::listOf)
-
-            "uqload" in url -> uqloadExtractor.videosFromUrl(url)
-
-            VIDBOM_DOMAINS.any(url::contains) -> vidBomExtractor.videosFromUrl(url)
-
-            else -> null
-        } ?: emptyList()
+    private fun serverOf(url: String, name: String): Server? = when {
+        "ok.ru" in url -> Server.OKRU
+        "mp4upload" in url -> Server.MP4UPLOAD
+        "wish" in url || "wish" in name.lowercase() -> Server.STREAMWISH
+        "yourupload" in url -> Server.YOURUPLOAD
+        "dood" in url -> Server.DOOD
+        "drive.google" in url -> Server.GDRIVE
+        "streamtape" in url -> Server.STREAMTAPE
+        "4shared" in url -> Server.SHARED
+        "uqload" in url -> Server.UQLOAD
+        VIDBOM_DOMAINS.any(url::contains) -> Server.VIDBOM
+        else -> null
     }
 
-    private suspend fun getPlayerUrl(player: Element): String? {
-        val body = FormBody.Builder()
-            .add("action", "player_ajax")
-            .add("post", player.attr("data-post"))
-            .add("nume", player.attr("data-nume"))
-            .add("type", player.attr("data-type"))
-            .build()
-
-        return client.newCall(POST("$baseUrl/wp-admin/admin-ajax.php", headers, body))
-            .awaitSuccess()
-            .bodyString()
-            .substringAfter("\"embed_url\":\"")
-            .substringBefore("\",")
-            .replace("\\", "")
-            .takeIf(String::isNotBlank)
-    }
-
-    override fun List<Video>.sortVideos(): List<Video> {
-        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
-
-        return sortedWith(
-            compareBy { it.videoTitle.contains(quality) },
-        ).reversed()
-    }
+    @Serializable
+    private class VariantDto(
+        val file: String,
+        val label: String,
+    )
 
     // ============================== Filters ===============================
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -376,7 +387,30 @@ abstract class Animerco :
     }
 
     // ============================= Utilities ==============================
+    private val preferredQuality get() = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val server = when (preferredQuality) {
+            "Doodstream" -> Server.DOOD
+            "StreamTape" -> Server.STREAMTAPE
+            else -> return this
+        }
+        return sortedByDescending { serverOf(it.hosterUrl, it.hosterName) == server }
+    }
+
+    override fun List<Video>.sortVideos(): List<Video> {
+        val quality = preferredQuality
+        return sortedByDescending { it.videoTitle.contains(quality) }
+    }
+
     companion object {
+        private const val ANIME_SELECTOR = "div.media-block > div > a.image"
+        private const val NEXT_PAGE_SELECTOR = "ul.pagination li:last-child a:has(svg)"
+        private const val EPISODE_SELECTOR = "ul.episodes-lists li a:has(h3)"
+        private const val SERVER_SELECTOR = "ul.server-list > li > a"
+
+        private val EPISODE_NUMBER_REGEX = Regex("""\d+""")
+
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_TITLE = "Preferred quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
