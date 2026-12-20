@@ -6,14 +6,18 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
@@ -21,7 +25,7 @@ import okhttp3.Response
 
 @Source
 abstract class VeoHentai :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -38,7 +42,7 @@ abstract class VeoHentai :
         private val SERVER_LIST = arrayOf("VeoHentai")
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val document = response.asJsoup()
         val animeDetails = SAnime.create().apply {
             title = document.selectFirst(".pb-2 h1")?.text()?.trim() ?: ""
@@ -55,9 +59,9 @@ abstract class VeoHentai :
         return animeDetails
     }
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/mas-visitados/page/$page", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/mas-visitados/page/$page", headers)).await().use(::popularParse)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val elements = document.select(".gap-6 a")
         val nextPage = document.select(".nav-links a:contains(Next)").any()
@@ -71,24 +75,43 @@ abstract class VeoHentai :
         return AnimesPage(animeList, nextPage)
     }
 
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET("$baseUrl/page/$page", headers)).await().use(::popularParse)
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/page/$page", headers)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).await().use(::popularParse)
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
 
         return when {
             query.isNotBlank() -> GET("$baseUrl/page/$page/?s=$query", headers)
             genreFilter.state != 0 -> GET("$baseUrl/${genreFilter.toUriPart()}/page/$page", headers)
-            else -> popularAnimeRequest(page)
+            else -> GET("$baseUrl/mas-visitados/page/$page", headers)
         }
     }
 
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).await().use { response ->
+                updatedAnime = detailsParse(response).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).await().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val document = response.asJsoup()
         return listOf(
             SEpisode.create().apply {
@@ -99,7 +122,9 @@ abstract class VeoHentai :
         )
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).await().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
         val frame = document.selectFirst("iframe[webkitallowfullscreen]")
         val src = frame?.attr("abs:src")?.takeIf { !it.startsWith("about") }

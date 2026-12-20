@@ -8,13 +8,16 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
@@ -28,7 +31,7 @@ import java.net.URLDecoder
 
 @Source
 abstract class Pandrama :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -45,26 +48,13 @@ abstract class Pandrama :
         private val SERVER_LIST = arrayOf("Vk", "Okru")
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.useAsJsoup()
-        val details = SAnime.create().apply {
-            status = SAnime.UNKNOWN
-            description = document.selectFirst("#height_limit")?.ownText()
-            genre = document.select(".this-desc-labels a").joinToString { it.text() }
-        }
-        for (element in document.select(".this-info")) {
-            val title = element.select("strong").text()
-            when {
-                title.contains("Director:") -> details.author = element.selectFirst("a")?.text()
-                title.contains("Actores:") -> details.artist = element.selectFirst("a")?.text()
-            }
-        }
-        return details
-    }
+    // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/explorar/Dramas--------$page---/", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularRequest(page: Int) = GET("$baseUrl/explorar/Dramas--------$page---/", headers)
+
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
         val elements = document.select("a.public-list-exp")
         val nextPage = document.select("[title=\"Página siguiente\"]").any()
@@ -84,21 +74,25 @@ abstract class Pandrama :
         return AnimesPage(animeList, nextPage)
     }
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/explorar/Dramas--hits------$page---/", headers)
+    // =============================== Latest ===============================
 
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun latestRequest(page: Int) = GET("$baseUrl/explorar/Dramas--hits------$page---/", headers)
+
+    // =============================== Search ===============================
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::popularParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
         return when {
             query.isNotBlank() -> GET("$baseUrl/buscar/media/$query----------$page---/")
             genreFilter.state != 0 -> GET("$baseUrl${genreFilter.toUriPart().replace("page", "$page")}")
-            else -> popularAnimeRequest(page)
+            else -> popularRequest(page)
         }
     }
-
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("La busqueda por texto ignora el filtro"),
@@ -142,7 +136,48 @@ abstract class Pandrama :
             ),
         )
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    // =========================== Anime Details ============================
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        },
+    )
+
+    private fun detailsRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
+
+    private fun detailsParse(response: Response): SAnime {
+        val document = response.useAsJsoup()
+        val details = SAnime.create().apply {
+            status = SAnime.UNKNOWN
+            description = document.selectFirst("#height_limit")?.ownText()
+            genre = document.select(".this-desc-labels a").joinToString { it.text() }
+        }
+        for (element in document.select(".this-info")) {
+            val title = element.select("strong").text()
+            when {
+                title.contains("Director:") -> details.author = element.selectFirst("a")?.text()
+                title.contains("Actores:") -> details.artist = element.selectFirst("a")?.text()
+            }
+        }
+        return details
+    }
+
+    private fun episodeRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
+
+    private fun episodesParse(response: Response): List<SEpisode> {
         val document = response.useAsJsoup()
         return document.select(".anthology-list-play li a").groupBy { it.text().trim() }.map {
             val urlList = it.value.map { it.attr("abs:href") }.toJsonString()
@@ -154,7 +189,11 @@ abstract class Pandrama :
         }.reversed()
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    // ============================ Video Links =============================
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = videoList(episode).toHosterList()
+
+    private suspend fun videoList(episode: SEpisode): List<Video> {
         val serverData = episode.url.parseAs<List<String>>()
         return serverData.parallelCatchingFlatMap {
             val page = client.newCall(GET(it)).awaitSuccess().useAsJsoup()
@@ -194,6 +233,8 @@ abstract class Pandrama :
             ),
         ).reversed()
     }
+
+    // ============================= Preferences =============================
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         ListPreference(screen.context).apply {

@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "SupJav"
-    versionCode = 32
+    versionCode = 33
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     listOf("en", "ja", "zh").forEach {
         source {

@@ -3,13 +3,17 @@ package eu.kanade.tachiyomi.animeextension.zh.nivod
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.encodeToString
@@ -17,63 +21,80 @@ import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import uy.kohesive.injekt.injectLazy
 import java.net.URLEncoder
 import java.util.Calendar
 
 @Source
-abstract class Nivod : AnimeHttpLegacySource() {
+abstract class Nivod : AniSource() {
     override val supportsLatest: Boolean
         get() = true
 
     private val json by injectLazy<Json>()
     private val preferences by getPreferencesLazy()
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val doc = response.asJsoup()
-        return SAnime.create().apply {
-            thumbnail_url = baseUrl + doc.select(".left-img-c img").attr("src")
-            title = doc.select(".right-title").text()
-            genre =
-                doc.select(".right-label-c .right-label").joinToString { it.text() }
-            author = doc.select(".right-type-c:nth-child(4) .right-label").text()
-            artist = doc.select(".right-type-c:nth-child(5) .right-label").text()
-            description = doc.select(".right-type-c:nth-child(6) .right-label").text()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        return client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val doc = response.asJsoup()
+            SAnimeUpdate(
+                anime = if (fetchDetails) detailsParse(doc).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) episodesParse(doc) else episodes,
+            )
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val doc = response.asJsoup()
-        return doc.select(".list-ruku a").map {
-            SEpisode.create().apply {
-                url = it.attr("href")
-                name = it.select(".item").text()
-            }
+    private fun detailsParse(doc: Document): SAnime = SAnime.create().apply {
+        thumbnail_url = baseUrl + doc.select(".left-img-c img").attr("src")
+        title = doc.select(".right-title").text()
+        genre =
+            doc.select(".right-label-c .right-label").joinToString { it.text() }
+        author = doc.select(".right-type-c:nth-child(4) .right-label").text()
+        artist = doc.select(".right-type-c:nth-child(5) .right-label").text()
+        description = doc.select(".right-type-c:nth-child(6) .right-label").text()
+    }
+
+    private fun episodesParse(doc: Document): List<SEpisode> = doc.select(".list-ruku a").map {
+        SEpisode.create().apply {
+            url = it.attr("href")
+            name = it.select(".item").text()
         }
     }
 
-    override fun videoListRequest(episode: SEpisode): Request {
-        val doc = client.newCall(super.videoListRequest(episode)).execute().asJsoup()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode): Request {
+        val doc = client.newCall(GET(baseUrl + episode.url, headers)).execute().asJsoup()
         val path = doc.selectFirst("script:containsData(xhr_playinfo)")!!.data()
             .substringAfter("url = '").substringBefore("'")
         return GET(baseUrl + path)
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videoParse(response: Response): List<Video> {
         val playInfo = response.parseAs<PlayInfo>()
         return playInfo.pdatas.map {
             Video(videoUrl = it.playUrl, videoTitle = it.from.substring(0, 2).uppercase() + "云")
         }
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseAnimeList(response.asJsoup().selectFirst(".tl-layout:nth-of-type(1)")!!)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
+        parseAnimeList(response.asJsoup().selectFirst(".tl-layout:nth-of-type(1)")!!)
+    }
 
-    override fun latestUpdatesRequest(page: Int): Request = popularAnimeRequest(page)
+    private fun latestRequest(page: Int): Request = popularRequest(page)
 
-    override fun popularAnimeParse(response: Response): AnimesPage = parseAnimeList(response.asJsoup().selectFirst(".tl-layout:nth-of-type(2)")!!)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
+        parseAnimeList(response.asJsoup().selectFirst(".tl-layout:nth-of-type(2)")!!)
+    }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/class.html?channel=anime")
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/class.html?channel=anime")
 
     private fun parseAnimeList(element: Element): AnimesPage = AnimesPage(
         element.select(".qy-mod-img.vertical").map {
@@ -86,7 +107,9 @@ abstract class Nivod : AnimeHttpLegacySource() {
         false,
     )
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchParse(response: Response): AnimesPage {
         val doc = response.asJsoup()
         if (response.request.url.toString().contains("filter.html")) {
             // update filter config
@@ -131,7 +154,7 @@ abstract class Nivod : AnimeHttpLegacySource() {
         }",
     )
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotEmpty()) {
             return keywordSearch(page, query)
         }

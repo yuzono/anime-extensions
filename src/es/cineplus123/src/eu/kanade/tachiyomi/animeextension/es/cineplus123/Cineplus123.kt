@@ -23,15 +23,13 @@ import org.jsoup.nodes.Element
 @Source
 abstract class Cineplus123 : DooPlay() {
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/tendencias/$page")
+    override fun popularRequest(page: Int) = GET("$baseUrl/tendencias/$page")
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
     override fun popularAnimeNextPageSelector() = latestUpdatesNextPageSelector()
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/ano/2024/page/$page", headers)
-
-    override fun videoListSelector() = "li.dooplay_player_option" // ul#playeroptionsul
+    override fun latestRequest(page: Int) = GET("$baseUrl/ano/2024/page/$page", headers)
 
     override val episodeMovieText = "Película"
 
@@ -43,7 +41,7 @@ abstract class Cineplus123 : DooPlay() {
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
         val players = document.select("ul#playeroptionsul li")
         return players.catchingFlatMapBlocking { player ->
@@ -81,7 +79,7 @@ abstract class Cineplus123 : DooPlay() {
 
     override fun getFilterList() = Cineplus123Filters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = Cineplus123Filters.getSearchParameters(filters)
         val path = when {
             params.genre.isNotBlank() -> {

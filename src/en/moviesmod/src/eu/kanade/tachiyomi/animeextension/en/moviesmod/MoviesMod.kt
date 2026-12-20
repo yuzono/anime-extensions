@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.en.moviesmod
 import android.util.Base64
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.playlistutils.PlaylistUtils
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -14,8 +15,10 @@ import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.lib.drivelinkresolver.DriveLinkResolver
 import keiyoushi.network.get
 import keiyoushi.network.head
-import keiyoushi.utils.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelMapNotNullBlocking
 import kotlinx.coroutines.Dispatchers
@@ -23,15 +26,23 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Response
+import uy.kohesive.injekt.injectLazy
 import java.util.concurrent.atomic.AtomicBoolean
 
 @keiyoushi.annotation.Source
-abstract class MoviesMod : Source() {
+abstract class MoviesMod :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = false
+
+    private val json by injectLazy<Json>()
+
+    private val preferences by getPreferencesLazy()
 
     // mmodlist redirects to the current domain; check it responds, else follow wherever baseUrl redirects
     private val currentBaseUrl by lazy {
@@ -90,7 +101,24 @@ abstract class MoviesMod : Source() {
     }
 
     // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            updatedAnime = detailsParse(anime).apply { url = anime.url }
+        }
+        if (fetchEpisodes) {
+            updatedEpisodes = episodesParse(anime)
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private suspend fun detailsParse(anime: SAnime): SAnime {
         val response = client.get(currentBaseUrl + anime.url, headers)
         val document = response.asJsoup()
         return SAnime.create().apply {
@@ -104,7 +132,7 @@ abstract class MoviesMod : Source() {
     }
 
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = withContext(Dispatchers.IO) {
+    private suspend fun episodesParse(anime: SAnime): List<SEpisode> = withContext(Dispatchers.IO) {
         val doc = client.newCall(GET(currentBaseUrl + anime.url, headers)).execute().asJsoup()
         // Original selector + fallback for site redesign / domain change
         val episodeElements = doc.select("p:has(a.maxbutton-episode-links,a.maxbutton-download-links)")
@@ -216,7 +244,7 @@ abstract class MoviesMod : Source() {
     }
 
     // =========================== Hosters & Videos ==========================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val links = runCatching { json.decodeFromString<EpLinks>(episode.url) }.getOrNull()?.urls
             ?: return emptyList()
 

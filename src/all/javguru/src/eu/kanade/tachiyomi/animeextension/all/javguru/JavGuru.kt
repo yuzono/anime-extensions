@@ -17,11 +17,13 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelMapNotNullBlocking
@@ -39,10 +41,13 @@ import kotlin.math.min
 
 @Source
 abstract class JavGuru :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
+
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = true
 
     override fun headersBuilder() = super.headersBuilder()
         .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -60,16 +65,16 @@ abstract class JavGuru :
     // ========================= Popular =========================
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = if (page == 1) {
-        client.newCall(popularAnimeRequest(page))
+        client.newCall(popularRequest(page))
             .awaitSuccess()
-            .use(::popularAnimeParse)
+            .use(::popularParse)
     } else {
         cachedPopularAnimeParse(page)
     }
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/most-watched-rank/", headers)
+    private fun popularRequest(page: Int) = GET("$baseUrl/most-watched-rank/", headers)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         popularElements = response.useAsJsoup().select(".rank-item")
 
         return cachedPopularAnimeParse(1)
@@ -93,13 +98,15 @@ abstract class JavGuru :
 
     // ========================= Latest =========================
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestRequest(page: Int): Request {
         val url = baseUrl + if (page > 1) "/page/$page/" else ""
 
         return GET(url, headers)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    private fun latestParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
 
         val entries = document.select("div.site-content div.inside-article:not(:contains(nothing))").map { element ->
@@ -155,9 +162,9 @@ abstract class JavGuru :
         }
 
         if (query.isNotEmpty()) {
-            return client.newCall(searchAnimeRequest(page, query, filters))
+            return client.newCall(searchRequest(page, query, filters))
                 .awaitSuccess()
-                .use(::searchAnimeParse)
+                .use(::searchParse)
         } else {
             val selectedTags = filters.filterIsInstance<TagGroup>().firstOrNull()?.state?.filter { it.state } ?: emptyList()
             if (selectedTags.isNotEmpty()) {
@@ -166,7 +173,7 @@ abstract class JavGuru :
                 val request = GET(url, headers)
                 return client.newCall(request)
                     .awaitSuccess()
-                    .use(::searchAnimeParse)
+                    .use(::searchParse)
             }
 
             filters.forEach { filter ->
@@ -177,7 +184,7 @@ abstract class JavGuru :
                             val request = GET(url, headers)
                             return client.newCall(request)
                                 .awaitSuccess()
-                                .use(::searchAnimeParse)
+                                .use(::searchParse)
                         }
                     }
 
@@ -191,7 +198,7 @@ abstract class JavGuru :
                             val request = GET(url, headers)
                             return client.newCall(request)
                                 .awaitIgnoreCode(404)
-                                .use(::searchAnimeParse)
+                                .use(::searchParse)
                         }
                     }
 
@@ -203,7 +210,7 @@ abstract class JavGuru :
         throw Exception("Select at least one Filter")
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             if (page > 1) addPathSegments("page/$page/")
             addQueryParameter("s", query)
@@ -212,11 +219,29 @@ abstract class JavGuru :
         return GET(url, headers)
     }
 
-    override fun searchAnimeParse(response: Response) = latestUpdatesParse(response)
+    private fun searchParse(response: Response) = latestParse(response)
 
     // ========================= Details =========================
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.newCall(GET(getAnimeUrl(anime), headers)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) {
+            client.newCall(GET(getAnimeUrl(anime), headers)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        },
+    )
+
+    private fun detailsParse(response: Response): SAnime {
         val document = response.useAsJsoup()
 
         val javId = document.selectFirst(".infoleft li:contains(code)")?.ownText()
@@ -245,7 +270,11 @@ abstract class JavGuru :
         }
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = client.newCall(GET(getAnimeUrl(anime), headers)).awaitSuccess().use { response ->
+        listOf(Related("Related", relatedParse(response)))
+    }
+
+    private fun relatedParse(response: Response): List<SAnime> {
         val document = response.useAsJsoup()
         return document.select("div.woo-sc-related-posts li").map { element ->
             SAnime.create().apply {
@@ -265,9 +294,7 @@ abstract class JavGuru :
 
     // ========================= Episodes =========================
 
-    override fun seasonListParse(response: Response) = throw UnsupportedOperationException()
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val document = response.useAsJsoup()
         val dateText = document.selectFirst("span.thedate")?.text()?.substringAfter("Posted:")?.trim()
         val dateUpload = DATE_FORMATTER.tryParse(dateText)
@@ -283,7 +310,9 @@ abstract class JavGuru :
 
     // ========================= Videos =========================
 
-    override fun hosterListParse(response: Response): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(getEpisodeUrl(episode), headers)).awaitSuccess().use(::hostersParse)
+
+    private fun hostersParse(response: Response): List<Hoster> {
         val document = response.useAsJsoup()
 
         val iframeData = document.selectFirst("script:containsData(iframe_url)")?.html()
@@ -357,7 +386,7 @@ abstract class JavGuru :
     private val maxStreamExtractor by lazy { MaxStreamExtractor(client, headers) }
     private val emTurboExtractor by lazy { EmTurboExtractor(client, headers) }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val hosterUrl = hoster.hosterUrl
         return when {
             listOf("javplaya", "javclan").any { it in hosterUrl } -> {
