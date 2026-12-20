@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "ANIMEWORLD.tv"
-    versionCode = 63
+    versionCode = 64
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "MundoDonghua"
-    versionCode = 50
+    versionCode = 51
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
