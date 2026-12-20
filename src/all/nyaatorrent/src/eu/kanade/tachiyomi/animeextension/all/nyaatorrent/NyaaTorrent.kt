@@ -29,7 +29,6 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
-import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Source
@@ -190,7 +189,7 @@ abstract class NyaaTorrent :
     private fun episodesParse(document: Document): List<SEpisode> {
         // val torrentMagnet = document.select("a.card-footer-item:contains(Magnet)").attr("href")
         val torrentFile = document.selectFirst("div.panel-footer a")?.absUrl("href").orEmpty()
-        val torrentDate = parseDate(document.select("div.panel-body > div:nth-child(1) > div:nth-child(4)").text())
+        val torrentDate = document.selectFirst("div.panel-body [data-timestamp]")?.attr("data-timestamp")?.toLongOrNull()?.times(1000) ?: 0L
         try {
             val torrent = TorrentUtils.getTorrentInfo(torrentFile, "torrent")
             val torrentIndexed = torrent.files
@@ -224,9 +223,6 @@ abstract class NyaaTorrent :
 
     private val validExtensions = setOf("mp4", "mov", "avi", "wmv", "mkv", "flv", "webm", "ogg", "mpeg", "mpg", "mts", "vob", "ts")
 
-    private fun parseDate(dateStr: String): Long = runCatching { DATE_FORMATTER.parse(dateStr)?.time }
-        .getOrNull() ?: 0L
-
     private fun convertBytesToReadable(bytes: Long): String {
         val kilobytes = bytes / 1024.0
         val megabytes = kilobytes / 1024.0
@@ -252,7 +248,7 @@ abstract class NyaaTorrent :
             key = IS_FILENAME_KEY,
             default = IS_FILENAME_DEFAULT,
             title = "Only display filename",
-            summary = "Will note display full path of episode.",
+            summary = "Will not display full path of episode.",
         )
     }
 
@@ -312,9 +308,5 @@ abstract class NyaaTorrent :
 
         private const val IS_FILENAME_KEY = "filename"
         private const val IS_FILENAME_DEFAULT = false
-
-        private val DATE_FORMATTER by lazy {
-            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ENGLISH)
-        }
     }
 }
