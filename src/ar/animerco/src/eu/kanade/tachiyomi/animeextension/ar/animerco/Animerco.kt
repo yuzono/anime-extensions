@@ -204,12 +204,16 @@ abstract class Animerco :
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(baseUrl + episode.url, CacheControl.FORCE_NETWORK).useAsJsoup()
+        val siteHost = baseUrl.toHttpUrl().host
         // Each server links a signed player page. It either embeds the hoster, whose url says which
         // extractor to use (servers no extractor supports are left out), or plays the site's own
         // Vidrco streams
         return document.select(SERVER_SELECTOR).parallelCatchingMapNotNull { player ->
             val name = player.selectFirst("span.server")?.text()
-            val playerUrl = player.absUrl("data-embed-url").ifEmpty { return@parallelCatchingMapNotNull null }
+            val playerUrl = player.absUrl("data-embed-url").toHttpUrlOrNull()
+                ?.takeIf { it.host == siteHost }
+                ?.toString()
+                ?: return@parallelCatchingMapNotNull null
             val page = client.get(playerUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
             val url = page.selectFirst("iframe[src]")?.absUrl("src")?.ifEmpty { null }
             if (url == null) {
