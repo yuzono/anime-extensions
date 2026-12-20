@@ -225,8 +225,9 @@ abstract class Javgg :
                 embedUrl.contains("ok.ru") || rawServer.contains("okru", true) -> "Okru"
                 embedUrl.contains("yourupload") || rawServer.contains("yourupload", true) -> "YourUpload"
                 embedUrl.contains("turboplay") || rawServer.contains("turboplay", true) -> "TurboPlay"
-                rawServer.isNotBlank() -> rawServer.replaceFirstChar { it.uppercase() }
-                else -> "Server"
+                listOf("streamhide", "guccihide", "streamvid").any { embedUrl.contains(it) } -> "VidHide"
+                // fetchVideoList has no extractor for any other server
+                else -> return@forEach
             }
 
             val hosterName = if (part.isNotBlank() && !part.equals("Server", ignoreCase = true)) {
@@ -334,47 +335,34 @@ abstract class Javgg :
             .toRequestBody("application/json".toMediaType())
 
         val hostsToTry = listOfNotNull(embedHost, "vidara.so", "gasobni.com").distinct()
-        var streamUrl: String? = null
-        var subTracks: List<Track> = emptyList()
-        var successHost: String = embedHost
-
         for (host in hostsToTry) {
             val apiHeaders = headers.newBuilder()
                 .set("Referer", url)
                 .set("Origin", "https://$host")
                 .build()
 
-            try {
+            // Try the next host when the API fails or its playlist yields no videos.
+            val videos = try {
                 val data = client.post("https://$host/api/stream", apiHeaders, body)
                     .parseAs<VidaraResponse>()
-
-                if (!data.streamingUrl.isNullOrBlank()) {
-                    streamUrl = data.streamingUrl
-                    successHost = host
-                    subTracks = data.subtitles?.mapNotNull { sub ->
-                        if (sub.filePath.isNotBlank()) {
-                            Track(sub.filePath, sub.language ?: "Subtitle")
-                        } else {
-                            null
-                        }
-                    }.orEmpty()
-                    break
-                }
+                val streamUrl = data.streamingUrl?.takeIf(String::isNotBlank) ?: continue
+                val subTracks = data.subtitles?.mapNotNull { sub ->
+                    if (sub.filePath.isNotBlank()) Track(sub.filePath, sub.language ?: "Subtitle") else null
+                }.orEmpty()
+                playlistUtils.extractFromHls(
+                    playlistUrl = streamUrl,
+                    referer = "https://$host/",
+                    videoNameGen = { quality -> "${prefix}Vidara - $quality" },
+                    subtitleList = subTracks,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 continue
             }
+            if (videos.isNotEmpty()) return videos
         }
-
-        if (streamUrl.isNullOrBlank()) return emptyList()
-
-        return playlistUtils.extractFromHls(
-            playlistUrl = streamUrl,
-            referer = "https://$successHost/",
-            videoNameGen = { quality -> "${prefix}Vidara - $quality" },
-            subtitleList = subTracks,
-        )
+        return emptyList()
     }
 
     private suspend fun extractTurboPlay(url: String): List<Video> {
