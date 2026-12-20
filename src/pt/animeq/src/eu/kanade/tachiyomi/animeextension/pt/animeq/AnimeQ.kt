@@ -25,13 +25,13 @@ abstract class AnimeQ : DooPlay() {
     // ============================== Popular ===============================
     override fun popularAnimeSelector() = "article.w_item_a > a, article.w_item_b > a"
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/anime", headers)
+    override fun popularRequest(page: Int) = GET("$baseUrl/anime", headers)
 
     // =============================== Latest ===============================
     override fun latestUpdatesNextPageSelector() = "div.pagination > a.arrow_pag > i.fa-caret-right"
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val params = AnimeQFilters.getSearchParameters(filterList)
 
@@ -108,7 +108,7 @@ abstract class AnimeQ : DooPlay() {
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val players = document.select("div.animeq-player__source[data-animeq-source]")
         return players.parallelCatchingFlatMapBlocking(::getPlayerVideos)

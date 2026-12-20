@@ -7,6 +7,9 @@ import aniyomi.lib.okruextractor.OkruExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -14,7 +17,8 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.useAsJsoup
@@ -25,7 +29,7 @@ import org.jsoup.nodes.Element
 
 @Source
 abstract class AnimeBlkom :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = false
@@ -36,36 +40,33 @@ abstract class AnimeBlkom :
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/animes-list/?sort_by=rate&page=$page", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeSelector() = "div.contents div.poster > a"
+    private fun popularRequest(page: Int) = GET("$baseUrl/animes-list/?sort_by=rate&page=$page", headers)
 
-    override fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
+    private fun popularParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        return AnimesPage(
+            animes = document.select(popularAnimeSelector()).map(::popularAnimeFromElement),
+            hasNextPage = document.selectFirst(popularAnimeNextPageSelector()) != null,
+        )
+    }
+
+    private fun popularAnimeSelector() = "div.contents div.poster > a"
+
+    private fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
         val img = element.selectFirst("img")!!
         thumbnail_url = img.attr("abs:data-original")
         title = img.attr("alt").removeSuffix(" poster")
         setUrlWithoutDomain(element.attr("href"))
     }
 
-    override fun popularAnimeNextPageSelector() = "ul.pagination li.page-item a[rel=next]"
-
-    // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesSelector(): String = throw UnsupportedOperationException()
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun latestUpdatesNextPageSelector(): String = throw UnsupportedOperationException()
+    private fun popularAnimeNextPageSelector() = "ul.pagination li.page-item a[rel=next]"
 
     // =============================== Search ===============================
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
 
-    override fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
-
-    override fun searchAnimeSelector() = popularAnimeSelector()
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val url = if (query.isNotBlank()) {
             "$baseUrl/search?query=$query&page=$page"
         } else {
@@ -82,8 +83,45 @@ abstract class AnimeBlkom :
         return GET(url, headers)
     }
 
+    private fun searchParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        return AnimesPage(
+            animes = document.select(searchAnimeSelector()).map(::searchAnimeFromElement),
+            hasNextPage = document.selectFirst(searchAnimeNextPageSelector()) != null,
+        )
+    }
+
+    private fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
+
+    private fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
+
+    private fun searchAnimeSelector() = popularAnimeSelector()
+
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document) = SAnime.create().apply {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
+                updatedAnime = detailsParse(response.asJsoup()).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+
+    private fun detailsParse(document: Document) = SAnime.create().apply {
         thumbnail_url = document.selectFirst("div.poster img")!!.attr("abs:data-original")
         title = document.selectFirst("div.name span h1")!!.text()
         genre = document.select("p.genres a").joinToString { it.text() }
@@ -100,7 +138,7 @@ abstract class AnimeBlkom :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val document = response.asJsoup()
         if (document.selectFirst(episodeListSelector()) == null) {
             return oneEpisodeParse(document)
@@ -114,9 +152,9 @@ abstract class AnimeBlkom :
         name = document.selectFirst("div.name.col-xs-12 span h1")!!.text()
     }.let(::listOf)
 
-    override fun episodeListSelector() = "ul.episodes-links li a"
+    private fun episodeListSelector() = "ul.episodes-links li a"
 
-    override fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
+    private fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
         setUrlWithoutDomain(element.attr("href"))
 
         val eptitle = element.selectFirst("span:nth-child(3)")!!.text()
@@ -129,7 +167,11 @@ abstract class AnimeBlkom :
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode) = GET(baseUrl + episode.url, headers)
+
+    private fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
         return document.select("span.server a").parallelCatchingFlatMapBlocking {
             extractVideos(it)
@@ -157,9 +199,9 @@ abstract class AnimeBlkom :
         }
     }
 
-    override fun videoListSelector() = "source"
+    private fun videoListSelector() = "source"
 
-    override fun videoFromElement(element: Element): Video {
+    private fun videoFromElement(element: Element): Video {
         val videoUrl = element.attr("src")
         return Video(videoUrl = videoUrl, videoTitle = "Blkom - " + element.attr("label"), headers = headers)
     }

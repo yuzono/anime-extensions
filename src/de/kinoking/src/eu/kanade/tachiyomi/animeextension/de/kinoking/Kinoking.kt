@@ -50,7 +50,7 @@ abstract class Kinoking : DooPlay() {
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val players = response.asJsoup().select("li.dooplay_player_option")
         val hosterSelection = preferences.getStringSet(PREF_HOSTER_SELECTION_KEY, PREF_HOSTER_SELECTION_DEFAULT)!!
         return players.flatMap { player ->

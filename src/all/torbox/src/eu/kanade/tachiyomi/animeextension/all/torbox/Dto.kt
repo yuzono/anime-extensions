@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.all.torbox
 
 import eu.kanade.tachiyomi.animesource.model.SAnime
-import keiyoushi.utils.Source
 import keiyoushi.utils.formatBytes
 import keiyoushi.utils.toJsonString
 import kotlinx.serialization.SerialName
@@ -92,7 +91,6 @@ data class InfoDataDto(
     val files: List<FileDto>,
     val type: String,
 ) {
-    context(source: Source)
     fun toSAnime(trimName: Boolean): SAnime = SAnime.create().apply {
         this.title = if (trimName) name.trimInfo() else name
         this.description = buildString {
