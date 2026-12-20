@@ -54,6 +54,10 @@ abstract class Pornhub :
             ),
         )
 
+    // The thumbnail CDN answers 403 without a site Referer; either mirror is accepted
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
+        .add("Referer", "$baseUrl/")
+
     // Built per request so the Referer follows the selected mirror.
     private val docHeaders: Headers
         get() = headers.newBuilder().set("Referer", "$baseUrl/").build()
