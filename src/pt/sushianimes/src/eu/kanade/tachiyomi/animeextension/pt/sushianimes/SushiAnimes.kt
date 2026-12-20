@@ -7,7 +7,6 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
-import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -20,7 +19,6 @@ import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.json.Json
@@ -28,7 +26,6 @@ import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -48,11 +45,9 @@ abstract class SushiAnimes :
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/trends", headers)).awaitSuccess().use(::popularParse)
-
-    private fun popularParse(response: Response): AnimesPage {
-        val document = response.useAsJsoup()
-        val anime = document.select("a.list-trend").map { element ->
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val document = client.newCall(GET("$baseUrl/trends", headers)).awaitSuccess().useAsJsoup()
+        val anime = document.select("a.list-trend:not(:has(.hentai-list-media))").map { element ->
             SAnime.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
                 title = element.selectFirst(".list-title")!!.text()
@@ -64,10 +59,8 @@ abstract class SushiAnimes :
     }
 
     // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET("$baseUrl/episodios?page=$page", headers)).awaitSuccess().use(::latestParse)
-
-    private fun latestParse(response: Response): AnimesPage {
-        val document = response.useAsJsoup()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        val document = client.newCall(GET("$baseUrl/episodios?page=$page", headers)).awaitSuccess().useAsJsoup()
         val anime = document.select(".episode-grid a.list-movie:not(:has(.hentai-list-media))").map { element ->
             SAnime.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
@@ -80,6 +73,8 @@ abstract class SushiAnimes :
     }
 
     // =============================== Search ===============================
+    override fun getFilterList(): AnimeFilterList = SushiAnimesFilters.getFilterList()
+
     override suspend fun getSearchAnime(
         page: Int,
         query: String,
@@ -87,7 +82,28 @@ abstract class SushiAnimes :
     ): AnimesPage = when {
         query.startsWith("https://") -> handleUrlSearch(page, query, filters)
         query.startsWith(PREFIX_SEARCH) -> handlePathSearch(query)
-        else -> client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+        query.isBlank() -> browseCatalog(page, filters)
+        else -> searchAnime(query)
+    }
+
+    private suspend fun browseCatalog(page: Int, filters: AnimeFilterList): AnimesPage {
+        val path = SushiAnimesFilters.catalogPath(filters)
+        val url = "$baseUrl$path".toHttpUrl().newBuilder()
+            .addQueryParameter("page", page.toString())
+            .apply {
+                SushiAnimesFilters.toJson(filters)?.let { addQueryParameter("filter", it) }
+            }
+            .build()
+        val document = client.newCall(GET(url, headers)).awaitSuccess().useAsJsoup()
+        val anime = document.select("div.list-movie").map { element ->
+            SAnime.create().apply {
+                setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
+                title = element.selectFirst(".list-title")!!.text()
+                thumbnail_url = element.selectFirst(".media-cover")?.attr("data-src")
+            }
+        }
+        val hasNextPage = document.selectFirst("a.page-link[href*=\"page=${page + 1}\"]") != null
+        return AnimesPage(anime, hasNextPage)
     }
 
     private suspend fun handleUrlSearch(
@@ -110,8 +126,9 @@ abstract class SushiAnimes :
 
     private suspend fun handlePathSearch(query: String): AnimesPage {
         val path = query.removePrefix(PREFIX_SEARCH)
-        val response = client.newCall(GET("$baseUrl/$path", headers)).awaitSuccess()
-        val document = response.useAsJsoup()
+        val request = GET("$baseUrl/$path", headers)
+        val response = client.newCall(request).awaitSuccess()
+        val document = passAdultGateIfNeeded(response.request, response.useAsJsoup())
         val doc = resolveRealDoc(document)
         val details = parseAnimeDetails(doc).apply {
             setUrlWithoutDomain(response.request.url.toString())
@@ -121,16 +138,11 @@ abstract class SushiAnimes :
         return AnimesPage(listOf(details), false)
     }
 
-    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private suspend fun searchAnime(query: String): AnimesPage {
         val url = "$baseUrl/search".toHttpUrl().newBuilder()
             .addPathSegment(query)
             .build()
-
-        return GET(url, headers = headers)
-    }
-
-    private fun searchParse(response: Response): AnimesPage {
-        val document = response.useAsJsoup()
+        val document = client.newCall(GET(url, headers = headers)).awaitSuccess().useAsJsoup()
         val anime = document.select("div.list-movie").map { element ->
             SAnime.create().apply {
                 setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
@@ -148,15 +160,14 @@ abstract class SushiAnimes :
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
-        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
-
-        val response = client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess()
-        val document = response.useAsJsoup()
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val request = GET("$baseUrl${anime.url}", headers)
+        val document = passAdultGateIfNeeded(request, client.newCall(request).awaitSuccess().useAsJsoup())
         val doc = resolveRealDoc(document)
-        return SAnimeUpdate(
-            anime = if (fetchDetails) parseAnimeDetails(doc).apply { url = anime.url } else anime,
-            episodes = if (fetchEpisodes) episodesFromDocument(doc) else episodes,
-        )
+
+        val details = if (fetchDetails) parseAnimeDetails(doc).apply { url = anime.url } else anime
+        val episodeList = if (fetchEpisodes) parseEpisodeList(doc) else episodes
+        return SAnimeUpdate(details, episodeList)
     }
 
     private fun parseAnimeDetails(doc: Document): SAnime = SAnime.create().apply {
@@ -168,11 +179,23 @@ abstract class SushiAnimes :
             doc.selectFirst(".detail-attr:contains(Sinopse) .text,.detail-attr:contains(Descrição) .text")
                 ?.text()
         genre = doc.select(".category-list a, .categories a").eachText().joinToString()
-        status = SAnime.UNKNOWN
+        status = parseStatus(doc.selectFirst("#airing, #completed, .anime_status span")?.text())
+    }
+
+    private fun parseStatus(raw: String?): Int = when {
+        raw.isNullOrBlank() -> SAnime.UNKNOWN
+        raw.contains("progresso", ignoreCase = true) ||
+            raw.contains("andamento", ignoreCase = true) -> SAnime.ONGOING
+        raw.contains("completo", ignoreCase = true) ||
+            raw.contains("finalizado", ignoreCase = true) ||
+            raw.contains("conclu", ignoreCase = true) -> SAnime.COMPLETED
+        raw.contains("hiato", ignoreCase = true) ||
+            raw.contains("pausa", ignoreCase = true) -> SAnime.ON_HIATUS
+        else -> SAnime.UNKNOWN
     }
 
     // ============================== Episodes ==============================
-    private fun episodesFromDocument(doc: Document): List<SEpisode> {
+    private fun parseEpisodeList(doc: Document): List<SEpisode> {
         val script = doc.selectFirst("script[type=\"application/ld+json\"]")
             ?: return emptyList()
 
@@ -217,43 +240,55 @@ abstract class SushiAnimes :
     // ============================ Video Links =============================
     private val bloggerExtractor by lazy { BloggerExtractor(client) }
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = videoList(episode).toHosterList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val request = GET("$baseUrl${episode.url}", headers)
+        val document = passAdultGateIfNeeded(request, client.newCall(request).awaitSuccess().useAsJsoup())
 
-    private suspend fun videoList(episode: SEpisode): List<Video> {
-        val response = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess()
-        val document = response.useAsJsoup()
-
-        val embeds = document.select("[data-embed]")
+        val embeds = document.select("[data-embed]").distinctBy { it.attr("data-embed") }
         if (embeds.isEmpty()) return emptyList()
 
-        // The site requires a CSRF token (meta[name="csrf-token"] / var _TOKEN) on
-        // POST requests, sent both as the X-CSRF-TOKEN header and the _TOKEN form field.
+        val episodeUrl = "$baseUrl${episode.url}"
         val csrfToken = extractCsrfToken(document)
-
-        val requestHeaders = headers.newBuilder().apply {
-            if (csrfToken.isNotBlank()) add("X-CSRF-TOKEN", csrfToken)
-        }.build()
-
-        // Each [data-embed] is a video source; fetch in parallel and ignore failures.
-        return embeds.parallelCatchingFlatMapBlocking { embed ->
+        val preferredQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)
+        val hosters = embeds.map { embed ->
             val id = embed.attr("data-embed")
-
-            val formBody = FormBody.Builder()
-                .add("id", id)
-                .apply { if (csrfToken.isNotBlank()) add("_TOKEN", csrfToken) }
-                .build()
-
-            val request = POST("$baseUrl/ajax/embed", requestHeaders, formBody)
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) {
-                Log.w("SushiAnimes", "Failed to fetch embed for id=$id: HTTP ${response.code}")
-                response.close()
-                return@parallelCatchingFlatMapBlocking emptyList()
-            }
-            val body = response.bodyString()
-
-            parseEmbedVideos(body)
+            val playerName = embed.attr("data-player-name").ifBlank { "Player $id" }
+            Hoster(
+                hosterUrl = episodeUrl,
+                hosterName = playerName,
+                internalData = "$id|$csrfToken",
+            )
         }
+        if (preferredQuality == PREF_QUALITY_DEFAULT) return hosters
+
+        val preferFullHd = preferredQuality == "1080p"
+        return hosters.sortedByDescending { hoster ->
+            val isFullHd = hoster.hosterName.contains("FullHD", ignoreCase = true) ||
+                hoster.hosterName.contains("HLS", ignoreCase = true)
+            if (preferFullHd) isFullHd else !isFullHd
+        }
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        hoster.videoList?.let { return it }
+
+        val parts = hoster.internalData.split("|", limit = 2)
+        val id = parts.getOrNull(0)?.takeIf(String::isNotBlank) ?: return emptyList()
+        val csrfToken = parts.getOrNull(1).orEmpty()
+        val playerName = hoster.hosterName
+
+        val requestHeaders = headers.newBuilder()
+            .set("Referer", hoster.hosterUrl.ifBlank { "$baseUrl/" })
+            .apply { if (csrfToken.isNotBlank()) add("X-CSRF-TOKEN", csrfToken) }
+            .build()
+
+        val formBody = FormBody.Builder()
+            .add("id", id)
+            .apply { if (csrfToken.isNotBlank()) add("_TOKEN", csrfToken) }
+            .build()
+
+        val response = client.newCall(POST("$baseUrl/ajax/embed", requestHeaders, formBody)).awaitSuccess()
+        return parseEmbedVideos(response.bodyString(), playerName)
     }
 
     /**
@@ -262,23 +297,30 @@ abstract class SushiAnimes :
      *  - a script-based response exposing `var playerEmbed = "<url>"` and
      *    `var playerName = "<label>"` (e.g. "FullHD / HLS").
      */
-    private suspend fun parseEmbedVideos(body: String): List<Video> {
+    private suspend fun parseEmbedVideos(body: String, fallbackName: String = ""): List<Video> {
         val doc = Jsoup.parse(body, baseUrl)
-        val iframes = doc.select("iframe[src]")
 
-        return if (iframes.isNotEmpty()) {
-            parseIframeVideos(iframes)
-        } else {
-            parseScriptVideos(body)
+        val srcdocIframe = doc.selectFirst("iframe[srcdoc]")
+        if (srcdocIframe != null) {
+            val title = srcdocIframe.attr("title").ifBlank { fallbackName }
+            val srcdocVideos = parseScriptVideos(srcdocIframe.attr("srcdoc"), title)
+            if (srcdocVideos.isNotEmpty()) return srcdocVideos
         }
+
+        val srcIframes = doc.select("iframe[src]")
+        if (srcIframes.isNotEmpty()) {
+            return parseIframeVideos(srcIframes)
+        }
+
+        return parseScriptVideos(body, fallbackName)
     }
 
     private suspend fun parseIframeVideos(iframes: Elements): List<Video> {
         val videos = mutableListOf<Video>()
         for (iframe in iframes) {
             val rawSrc = iframe.attr("abs:src").ifBlank { iframe.attr("src") }
-            val videoUrl = if (rawSrc.contains("proxy.php")) {
-                // The proxy wraps the real player URL in ?src=<real url>.
+            val videoUrl = if (rawSrc.contains("proxy.php") || rawSrc.contains("/api/watch")) {
+                // The proxy/watch wrapper carries the real player URL in ?src=<real url>.
                 rawSrc.toHttpUrlOrNull()?.queryParameter("src") ?: rawSrc
             } else {
                 rawSrc
@@ -290,19 +332,21 @@ abstract class SushiAnimes :
         return videos
     }
 
-    private fun parseScriptVideos(body: String): List<Video> {
-        // Script-based response: extract the direct URL and quality label.
+    private fun parseScriptVideos(body: String, fallbackName: String = ""): List<Video> {
         val rawUrl = PLAYER_EMBED_REGEX.find(body)?.groupValues?.get(1) ?: return emptyList()
-        // The site escapes slashes (e.g. "https:\/\/..."); normalize before use.
         val directUrl = rawUrl.replace("\\/", "/")
 
-        val quality = PLAYER_NAME_REGEX.find(body)?.groupValues?.get(1)
+        val quality = (
+            PLAYER_NAME_REGEX.find(body)?.groupValues?.get(1)?.takeIf(String::isNotBlank)
+                ?: fallbackName
+            )
+            .takeIf(String::isNotBlank)
             ?.let(::qualityFromLabel)
             .orEmpty()
 
         val label = if (quality.isBlank()) "Sushi Animes" else "Sushi Animes - $quality"
 
-        return listOf(Video(videoUrl = directUrl, videoTitle = label))
+        return listOf(Video(videoUrl = directUrl, videoTitle = label, headers = headers))
     }
 
     /**
@@ -323,9 +367,15 @@ abstract class SushiAnimes :
     /**
      * Decides how to extract videos based on the player URL.
      */
-    private suspend fun getVideosFromUrl(url: String): List<Video> = when {
-        url.contains("blogger.com") -> bloggerExtractor.videosFromUrl(url, headers)
-        else -> emptyList()
+    private suspend fun getVideosFromUrl(url: String): List<Video> {
+        val httpUrl = url.toHttpUrlOrNull() ?: return emptyList()
+        val isHttpsOrHttp = httpUrl.scheme == "https" || httpUrl.scheme == "http"
+        val isBloggerHost = httpUrl.host == "blogger.com" || httpUrl.host == "www.blogger.com"
+
+        return when {
+            isHttpsOrHttp && isBloggerHost -> bloggerExtractor.videosFromUrl(httpUrl.toString(), headers)
+            else -> emptyList()
+        }
     }
 
     /**
@@ -347,6 +397,32 @@ abstract class SushiAnimes :
     }
 
     // ============================= Utilities ==============================
+    private suspend fun passAdultGateIfNeeded(request: Request, document: Document): Document {
+        if (document.selectFirst("#adultGate") == null) return document
+
+        val csrfToken = extractCsrfToken(document)
+
+        val formBody = FormBody.Builder()
+            .add("mode", "guest_adult")
+            .apply { if (csrfToken.isNotBlank()) add("_TOKEN", csrfToken) }
+            .build()
+
+        val verifyHeaders = headers.newBuilder()
+            .set("Referer", request.url.toString())
+            .apply { if (csrfToken.isNotBlank()) add("X-CSRF-TOKEN", csrfToken) }
+            .build()
+
+        client.newCall(POST("$baseUrl/ajax/ageverify", verifyHeaders, formBody))
+            .awaitSuccess()
+            .close()
+
+        val retriedDoc = client.newCall(request).awaitSuccess().useAsJsoup()
+        if (retriedDoc.selectFirst("#adultGate") != null) {
+            throw Exception("Failed to bypass adult age verification gate")
+        }
+        return retriedDoc
+    }
+
     private suspend fun resolveRealDoc(document: Document): Document {
         val menu = document.selectFirst(".episode-nav .home-list a")
         if (menu != null) {
@@ -386,6 +462,7 @@ abstract class SushiAnimes :
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
+        if (quality == PREF_QUALITY_DEFAULT) return this
         return sortedWith(
             compareByDescending<Video> { it.videoTitle.contains(quality) }
                 .thenByDescending { QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
@@ -401,8 +478,8 @@ abstract class SushiAnimes :
         }
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
-        private const val PREF_QUALITY_DEFAULT = "1080p"
-        private val QUALITY_LIST = listOf("1080p", "720p", "480p", "360p", "240p")
+        private const val PREF_QUALITY_DEFAULT = "Automático"
+        private val QUALITY_LIST = listOf("Automático", "1080p", "720p", "360p")
 
         private val QUALITY_REGEX = Regex("(\\d+)p")
 
