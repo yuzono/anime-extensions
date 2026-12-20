@@ -258,7 +258,6 @@ abstract class SushiAnimes :
                 hosterUrl = episodeUrl,
                 hosterName = playerName,
                 internalData = "$id|$csrfToken",
-                lazy = true,
             )
         }
         if (preferredQuality == PREF_QUALITY_DEFAULT) return hosters
