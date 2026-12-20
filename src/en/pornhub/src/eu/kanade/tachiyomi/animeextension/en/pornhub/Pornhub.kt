@@ -22,15 +22,18 @@ import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 import org.jsoup.select.Elements
+import java.net.InetAddress
 import kotlin.time.Duration.Companion.seconds
 
 @Source
@@ -50,8 +53,9 @@ abstract class Pornhub :
             ),
         )
 
-    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("Referer", "$baseUrl/")
+    // Built per request so the Referer follows the selected mirror.
+    private val docHeaders: Headers
+        get() = headers.newBuilder().set("Referer", "$baseUrl/").build()
 
     private val preferences by getPreferencesLazy()
     private val playlistUtils by lazy { PlaylistUtils(client) }
@@ -65,7 +69,7 @@ abstract class Pornhub :
     override suspend fun getLatestUpdates(page: Int): AnimesPage = getVideoListPage("$baseUrl/video?o=mr&page=$page".toHttpUrl())
 
     private suspend fun getVideoListPage(url: HttpUrl): AnimesPage {
-        val document = client.get(url, headers).use { it.asJsoup() }
+        val document = client.get(url, docHeaders).use { it.asJsoup() }
         val elements = document.select("li.pcVideoListItem, li.videoBox, ul#videoSearchResult li")
         return AnimesPage(parseVideoCards(elements), hasNextPage(document))
     }
@@ -73,6 +77,18 @@ abstract class Pornhub :
     // ============================== Search ================================
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val queryUrl = query.trim().toHttpUrlOrNull()
+        if (queryUrl != null) {
+            val siteHost = baseUrl.toHttpUrl().host.substringAfter("www.").substringBeforeLast(".")
+            if (queryUrl.host.substringAfter("www.").substringBeforeLast(".") != siteHost) throw Exception("Unsupported url")
+            val viewKey = queryUrl.queryParameter("viewkey")
+                ?.takeIf { queryUrl.encodedPath == "/view_video.php" }
+                ?: throw Exception("Unsupported url")
+            val path = "/view_video.php?viewkey=$viewKey"
+            val anime = fetchAnimeUpdate(SAnime.create().apply { url = path }, emptyList(), fetchDetails = true, fetchEpisodes = false).anime
+            return AnimesPage(listOf(anime), false)
+        }
+
         var sort = ""
         var orientation = ""
         var quality = ""
@@ -125,7 +141,7 @@ abstract class Pornhub :
         }
 
         val document = try {
-            client.get(url, headers).use { it.asJsoup() }
+            client.get(url, docHeaders).use { it.asJsoup() }
         } catch (e: HttpException) {
             // Past the last page of results
             if (e.code == 404) return AnimesPage(emptyList(), false)
@@ -147,7 +163,7 @@ abstract class Pornhub :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate = SAnimeUpdate(
         anime = if (fetchDetails) {
-            client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK)
+            client.get(baseUrl + anime.url, docHeaders, CacheControl.FORCE_NETWORK)
                 .use { animeDetailsParse(it.asJsoup()) }
                 .apply { url = anime.url }
         } else {
@@ -198,9 +214,11 @@ abstract class Pornhub :
     // ============================= Video Links ============================
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.get(baseUrl + episode.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        val document = client.get(baseUrl + episode.url, docHeaders, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
         return extractVideos(document).toHosterList()
     }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
     private suspend fun extractVideos(document: Document): List<Video> {
         val flashvars = document.select("script").firstNotNullOfOrNull { script ->
@@ -216,15 +234,18 @@ abstract class Pornhub :
             ?.filter(::isValidStreamUrl)
             ?.distinct()
             ?.forEach { hlsUrl ->
-                runCatching {
+                try {
                     withContext(Dispatchers.IO) {
                         playlistUtils.extractFromHls(
                             playlistUrl = hlsUrl,
                             referer = "$baseUrl/",
                             videoNameGen = { quality -> "$quality (HLS)" },
                         )
-                    }
-                }.getOrNull()?.let(videoList::addAll)
+                    }.let(videoList::addAll)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
             }
 
         // 2. MP4 streams
@@ -234,9 +255,13 @@ abstract class Pornhub :
         for (def in mp4Definitions) {
             val url = def.videoUrl?.takeIf(::isValidStreamUrl) ?: continue
             if (url.contains("/video/get_media")) {
-                val mediaList = runCatching {
-                    client.get(url, headers).parseAs<List<MediaDefinition>>()
-                }.getOrNull().orEmpty()
+                val mediaList = try {
+                    client.get(url, docHeaders).parseAs<List<MediaDefinition>>()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
                 for (media in mediaList) {
                     val directUrl = media.videoUrl?.takeIf(::isValidStreamUrl) ?: continue
                     videoList.add(mp4Video(directUrl, media.qualityString))
@@ -252,7 +277,7 @@ abstract class Pornhub :
                 "meta[property=og:video:url], meta[property=og:video], meta[name=twitter:player:stream]",
             )?.attr("content")
             if (!metaVideo.isNullOrBlank() && isValidStreamUrl(metaVideo)) {
-                videoList.add(Video(videoUrl = metaVideo, videoTitle = "Default (MP4)", headers = headers))
+                videoList.add(Video(videoUrl = metaVideo, videoTitle = "Default (MP4)", headers = docHeaders))
             }
         }
 
@@ -263,7 +288,7 @@ abstract class Pornhub :
         val quality = qualityString
             ?: RESOLUTION_REGEX.find(url)?.groupValues?.getOrNull(1)?.let { "${it}p" }
             ?: "MP4"
-        return Video(videoUrl = url, videoTitle = "$quality (MP4)", headers = headers)
+        return Video(videoUrl = url, videoTitle = "$quality (MP4)", headers = docHeaders)
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
@@ -310,9 +335,17 @@ abstract class Pornhub :
             !host.startsWith("127.") &&
             !host.startsWith("10.") &&
             !host.startsWith("192.168.") &&
-            !host.startsWith("172.16.") &&
-            !host.endsWith(".local")
+            !host.endsWith(".local") &&
+            !isPrivateIpLiteral(host)
     }.getOrDefault(false)
+
+    private fun isPrivateIpLiteral(host: String): Boolean {
+        val literal = host.removePrefix("[").removeSuffix("]")
+        if (!IP_LITERAL_REGEX.matches(literal)) return false
+        val address = InetAddress.getByName(literal) // literal, so no DNS lookup
+        return address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress ||
+            address.isAnyLocalAddress || address.isMulticastAddress
+    }
 
     // ============================= Settings ===============================
 
@@ -345,5 +378,6 @@ abstract class Pornhub :
             RegexOption.DOT_MATCHES_ALL,
         )
         private val RESOLUTION_REGEX = Regex("""(\d+)p""", RegexOption.IGNORE_CASE)
+        private val IP_LITERAL_REGEX = Regex("""\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F]*:[0-9a-fA-F:.]*""")
     }
 }
