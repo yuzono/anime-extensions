@@ -12,10 +12,9 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
@@ -62,8 +61,7 @@ abstract class AnimeSaturn :
         it.host == baseUrl.toHttpUrl().host
     }
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/toplist/$page", headers))
-        .awaitSuccess()
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/toplist/$page")
         .use { parseAnimePage(it, RANKED_ANIME_SELECTOR) }
 
     private fun parseEpisodeList(response: Response): List<SEpisode> {
@@ -72,8 +70,7 @@ abstract class AnimeSaturn :
     }
 
     private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
-        val episodes = client.newCall(GET(baseUrl + anime.url, headers))
-            .awaitSuccess()
+        val episodes = client.get(baseUrl + anime.url)
             .use(::parseEpisodeList)
 
         val latestDate = try {
@@ -97,8 +94,7 @@ abstract class AnimeSaturn :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         val updatedAnime = if (fetchDetails) {
-            client.newCall(GET(baseUrl + anime.url, headers))
-                .awaitSuccess()
+            client.get(baseUrl + anime.url)
                 .use { parseAnimeDetails(it).apply { url = anime.url } }
         } else {
             anime
@@ -122,8 +118,7 @@ abstract class AnimeSaturn :
         .replace("watch/", "stream/")
 
     private suspend fun getEpisodeDate(episode: SEpisode): Long? {
-        return client.newCall(GET(baseUrl + episodePageUrl(episode.url), headers))
-            .awaitSuccess()
+        return client.get(baseUrl + episodePageUrl(episode.url))
             .use { response ->
                 val tvEpisode = response.asJsoup()
                     .head()
@@ -143,8 +138,7 @@ abstract class AnimeSaturn :
         val datePublished: String? = null,
     )
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episodePageUrl(episode.url), headers))
-        .awaitSuccess()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.get(baseUrl + episodePageUrl(episode.url))
         .use { response ->
             val episodePage = response.asJsoup()
             val url = episodePage.selectFirst("iframe")?.attr("src")
@@ -191,13 +185,17 @@ abstract class AnimeSaturn :
 
     private fun isAllowedMediaUrl(url: String): Boolean = isAllowedUrl(url, mediaHosts)
 
-    private fun getRedirectedResponse(
+    private suspend fun getRedirectedResponse(
         request: Request,
         isAllowedUrl: (String) -> Boolean,
     ): Response? {
         var currentRequest = request
         repeat(MAX_REDIRECTS + 1) {
-            val response = redirectClient.newCall(currentRequest).execute()
+            val response = redirectClient.get(
+                currentRequest.url,
+                currentRequest.headers,
+                ensureSuccess = false,
+            )
             if (response.code !in 300..399) {
                 return response.takeIf { it.isSuccessful } ?: run {
                     response.close()
@@ -275,15 +273,14 @@ abstract class AnimeSaturn :
         return anime
     }
 
-    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): HttpUrl {
         val url = "$baseUrl/filter/$page".toHttpUrl().newBuilder()
             .addQueryParameter("key", query)
         getSearchParameters(url, filters)
-        return GET(url.build(), headers)
+        return url.build()
     }
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters))
-        .awaitSuccess()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.get(searchRequest(page, query, filters))
         .use { parseAnimePage(it, ANIME_SELECTOR) }
 
     private fun parseAnimePage(response: Response, selector: String): AnimesPage {
@@ -345,14 +342,12 @@ abstract class AnimeSaturn :
         else -> SAnime.UNKNOWN
     }
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET("$baseUrl/newest/$page", headers))
-        .awaitSuccess()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get("$baseUrl/newest/$page")
         .use { parseAnimePage(it, ANIME_SELECTOR) }
 
     override val hasRelatedAnime = true
 
-    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = client.newCall(GET(getAnimeUrl(anime), headers))
-        .awaitSuccess()
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = client.get(getAnimeUrl(anime))
         .use { response ->
             val document = response.asJsoup()
             val similarSection = document.select("section.mt-section").firstOrNull {
