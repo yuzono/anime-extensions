@@ -8,7 +8,7 @@ yuzono {
     name = "HDS"
     versionCode = 19
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "dooplay"
 
     source {

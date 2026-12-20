@@ -11,14 +11,18 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.lib.autoUnpacker
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -26,11 +30,12 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 @Source
 abstract class MundoDonghua :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -39,7 +44,9 @@ abstract class MundoDonghua :
 
     private fun popularAnimeSelector() = "div.md-card-grid > div.md-card > a"
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/lista-donghuas/$page")
+    private fun popularRequest(page: Int) = GET("$baseUrl/lista-donghuas/$page")
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
     private fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
         setUrlWithoutDomain(element.absUrl("href"))
@@ -55,12 +62,29 @@ abstract class MundoDonghua :
         url = url.replace("/ver/", "/donghua/").substringBeforeLast("/")
     }
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/lista-episodios/$page")
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestRequest(page: Int) = GET("$baseUrl/lista-episodios/$page")
 
     private fun latestUpdatesSelector() = popularAnimeSelector()
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val document = response.asJsoup()
+            return SAnimeUpdate(
+                anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+            )
+        }
+    }
+
+    private fun detailsParse(document: Document): SAnime {
         val anime = SAnime.create()
         anime.thumbnail_url = document.selectFirst("div.md-detail-poster img")?.attr("abs:src")
         anime.title = document.selectFirst("h1.md-detail-title")?.text() ?: ""
@@ -74,10 +98,7 @@ abstract class MundoDonghua :
 
     private fun episodeListSelector() = "ul.md-episode-list li.md-episode-item a.md-ep-link"
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        return document.select(episodeListSelector()).map { episodeFromElement(it) }
-    }
+    private fun episodesParse(document: Document): List<SEpisode> = document.select(episodeListSelector()).map { episodeFromElement(it) }
 
     private fun episodeFromElement(element: Element): SEpisode {
         val episode = SEpisode.create()
@@ -93,7 +114,9 @@ abstract class MundoDonghua :
         return LINK_REGEX.findAll(text).map { it.value.trim().removeSurrounding("\"") }.toList()
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videosParse(response: Response): List<Video> {
         val document = response.asJsoup()
         val tasks = mutableListOf<suspend () -> List<Video>>()
 
@@ -204,14 +227,16 @@ abstract class MundoDonghua :
         return this
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
 
         return when {
             query.isNotBlank() -> GET("$baseUrl/busquedas/$query")
             genreFilter.state != 0 -> GET("$baseUrl/genero/${genreFilter.toUriPart()}")
-            else -> popularAnimeRequest(page)
+            else -> popularRequest(page)
         }
     }
 
@@ -278,7 +303,7 @@ abstract class MundoDonghua :
 
     private fun searchAnimeSelector(): String = popularAnimeSelector()
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(popularAnimeSelector()).map {
             popularAnimeFromElement(it)
@@ -287,7 +312,7 @@ abstract class MundoDonghua :
         return AnimesPage(animes, hasNextPage)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    private fun latestParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(latestUpdatesSelector()).map {
             latestUpdatesFromElement(it)
@@ -296,7 +321,7 @@ abstract class MundoDonghua :
         return AnimesPage(animes, hasNextPage)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(searchAnimeSelector()).map {
             searchAnimeFromElement(it)

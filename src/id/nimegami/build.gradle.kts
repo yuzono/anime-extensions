@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "NimeGami"
-    versionCode = 8
+    versionCode = 9
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "id"

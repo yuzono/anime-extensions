@@ -3,9 +3,12 @@ package eu.kanade.tachiyomi.animeextension.all.jellyfin
 import android.app.Application
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.util.Log
+import android.widget.Toast
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.hlsdash.HlsDashServer
 import eu.kanade.tachiyomi.animeextension.BuildConfig
@@ -18,6 +21,7 @@ import eu.kanade.tachiyomi.animeextension.all.jellyfin.dto.LoginRequestDto
 import eu.kanade.tachiyomi.animeextension.all.jellyfin.dto.MediaLibraryDto
 import eu.kanade.tachiyomi.animeextension.all.jellyfin.dto.PlaybackInfoDto
 import eu.kanade.tachiyomi.animeextension.all.jellyfin.dto.SessionDto
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.UnmeteredSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -28,17 +32,21 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.HttpException
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeSeasonUpdate
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.LazyMutable
-import keiyoushi.utils.Source
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.applicationContext
 import keiyoushi.utils.delegate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.formatBytes
 import keiyoushi.utils.get
 import keiyoushi.utils.getListPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.post
 import keiyoushi.utils.toJsonRequestBody
@@ -61,9 +69,21 @@ import java.security.MessageDigest
 import java.util.UUID
 
 class Jellyfin(private val suffix: String) :
-    Source(),
+    AniSource(),
+    ConfigurableAnimeSource,
     UnmeteredSource {
-    override val json: Json by lazy {
+
+    val preferences by getPreferencesLazy()
+
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
+
+    private fun displayToast(message: String, length: Int = Toast.LENGTH_SHORT) {
+        handler.post {
+            Toast.makeText(applicationContext, message, length).show()
+        }
+    }
+
+    private val json: Json by lazy {
         Json {
             isLenient = false
             ignoreUnknownKeys = true
@@ -72,7 +92,7 @@ class Jellyfin(private val suffix: String) :
         }
     }
 
-    private val deviceInfo by lazy { getDeviceInfo(context) }
+    private val deviceInfo by lazy { getDeviceInfo(applicationContext) }
     private val displayName by lazy { preferences.displayName.ifBlank { suffix } }
 
     override var baseUrl by LazyMutable { preferences.hostUrl }
@@ -91,7 +111,7 @@ class Jellyfin(private val suffix: String) :
         (0..7).map { bytes[it].toLong() and 0xff shl 8 * (7 - it) }.reduce(Long::or) and Long.MAX_VALUE
     }
 
-    override val client = network.client.newBuilder()
+    override fun okhttp3.OkHttpClient.Builder.configureClient(): okhttp3.OkHttpClient.Builder = this
         .dns(Dns.SYSTEM)
         .addInterceptor { chain ->
             val request = chain.request().newBuilder()
@@ -113,7 +133,6 @@ class Jellyfin(private val suffix: String) :
 
             chain.proceed(authRequest)
         }
-        .build()
 
     // ============================== Popular ===============================
 
@@ -408,7 +427,27 @@ class Jellyfin(private val suffix: String) :
 
     // =========================== Anime Details ============================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) detailsParse(anime) else anime,
+        episodes = if (fetchEpisodes) episodesParse(anime) else episodes,
+    )
+
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate = SAnimeSeasonUpdate(
+        anime = if (fetchDetails) detailsParse(anime) else anime,
+        seasons = if (fetchSeasons) seasonsParse(anime) else seasons,
+    )
+
+    private suspend fun detailsParse(anime: SAnime): SAnime {
         val data = client.get(anime.url).parseAs<ItemDto>(json)
         val infoData = if (preferences.seriesData && data.seriesId != null) {
             val httpUrl = anime.url.toHttpUrl()
@@ -429,7 +468,7 @@ class Jellyfin(private val suffix: String) :
 
     // ============================== Episodes ==============================
 
-    override suspend fun getSeasonList(anime: SAnime): List<SAnime> {
+    private suspend fun seasonsParse(anime: SAnime): List<SAnime> {
         val httpUrl = anime.url.toHttpUrl()
         val itemId = httpUrl.pathSegments.last()
         val fragment = httpUrl.fragment!!
@@ -466,7 +505,7 @@ class Jellyfin(private val suffix: String) :
         }
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun episodesParse(anime: SAnime): List<SEpisode> {
         val url = anime.url.toHttpUrl()
         val fragment = url.fragment!!
         val itemList = if (fragment == "movie") {
@@ -508,7 +547,7 @@ class Jellyfin(private val suffix: String) :
 
     // ============================ Video Links =============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val item = client.get(episode.url).parseAs<ItemDto>(json)
         val mediaSources = item.mediaSources.orEmpty().filter { !it.id.isNullOrBlank() }
         return mediaSources.mapIndexed { index, source ->
@@ -524,7 +563,7 @@ class Jellyfin(private val suffix: String) :
         }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val item = client.get(hoster.hosterUrl).parseAs<ItemDto>(json)
         val mediaSource = item.mediaSources?.firstOrNull { it.id == hoster.internalData }
             ?: return emptyList()
@@ -707,7 +746,7 @@ class Jellyfin(private val suffix: String) :
         ).parseAs<SessionDto>(json)
     }
 
-    override suspend fun resolveVideo(video: Video): Video? {
+    override suspend fun fetchResolvedVideo(video: Video): Video? {
         val transcodingInfo = video.internalData.parseAs<TranscodingInfo>(json)
         val sessionData = getSessionData(
             videoBitrate = transcodingInfo.videoBitrate,
