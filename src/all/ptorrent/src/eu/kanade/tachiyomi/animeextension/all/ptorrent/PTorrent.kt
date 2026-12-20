@@ -8,27 +8,28 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.torrentutils.TorrentUtils
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
+import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.SocketTimeoutException
-import java.net.URLEncoder
 import java.util.Locale
 
 @Source
@@ -44,21 +45,27 @@ abstract class PTorrent :
         .add("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/page/$page", headers).use { listParse(it.asJsoup()) }
-
-    private fun listParse(document: Document): AnimesPage {
-        val animeList = document.select("div.image-container div.image-wrapper").map { animeFromElement(it) }
-        val hasNext = document.selectFirst("div.pagination a:contains(Next)") != null
-        return AnimesPage(animeList, hasNext)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/page/$page", headers)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
     }
 
-    private fun animeFromElement(element: Element): SAnime {
+    private fun popularAnimeSelector(): String = "div.image-container div.image-wrapper"
+
+    private fun popularAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         anime.setUrlWithoutDomain(element.select("a.overlay").attr("href"))
         anime.title = element.select("a.overlay").text().trim()
         anime.thumbnail_url = element.select("img").attr("src")
+
         return anime
     }
+
+    private fun popularAnimeNextPageSelector(): String = "div.pagination a:contains(Next)"
+
+    private fun Document.toAnimesPage(selector: String, nextPageSelector: String?, fromElement: (Element) -> SAnime) = AnimesPage(
+        animes = select(selector).map(fromElement),
+        hasNextPage = nextPageSelector?.let { selectFirst(it) } != null,
+    )
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -66,19 +73,21 @@ abstract class PTorrent :
         if (url != null && url.host.removePrefix("www.") == baseUrl.toHttpUrl().host.removePrefix("www.")) {
             val path = url.encodedPath
             if (!path.endsWith(".html")) throw Exception("Unsupported url")
-            val document = client.get(baseUrl + path, headers).use { it.asJsoup() }
-            return searchAnimeByUrlParse(document, path)
+            return client.newCall(GET(baseUrl + path, headers))
+                .awaitSuccess()
+                .use { searchAnimeByUrlParse(it, path) }
         }
 
-        return client.get(searchUrl(page, query, filters), headers).use { listParse(it.asJsoup()) }
+        return client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
+            response.asJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
+        }
     }
 
-    private fun searchAnimeByUrlParse(document: Document, path: String): AnimesPage {
-        val title = document.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: throw Exception("Anime not found")
+    private fun searchAnimeByUrlParse(response: Response, path: String): AnimesPage {
+        val document = response.asJsoup()
         val anime = animeDetailsParse(document).apply {
-            this.url = path
-            this.title = title
+            url = path
+            title = document.selectFirst("h1")!!.text()
             thumbnail_url = document.selectFirst("div.categories ~ img")?.absUrl("src")?.toListingThumbnail()
         }
         return AnimesPage(listOf(anime), false)
@@ -92,18 +101,24 @@ abstract class PTorrent :
         return "$baseUrl/mini/${segments[1]}/${file.substringBeforeLast('.')}-500.${file.substringAfterLast('.')}"
     }
 
-    private fun searchUrl(page: Int, query: String, filters: AnimeFilterList): String {
-        val encodedQuery = URLEncoder.encode(query, "UTF-8")
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+        val encodedQuery = query.replace(" ", "+")
         val cat = filters.firstNotNullOfOrNull { filter ->
             if (filter is CategoriesList) getCategory()[filter.state].id else 0
         }.toString()
 
         return if (query.isNotEmpty()) {
-            "$baseUrl/s.php?search=$encodedQuery&page=$page"
+            GET("$baseUrl/s.php?search=$encodedQuery&page=$page", headers)
         } else {
-            "$baseUrl/catalog/$cat/page/$page"
+            GET("$baseUrl/catalog/$cat/page/$page", headers)
         }
     }
+
+    private fun searchAnimeSelector() = popularAnimeSelector()
+
+    private fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
+
+    private fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
 
     // =========================== Anime Details ============================
     override suspend fun fetchAnimeUpdate(
@@ -111,63 +126,61 @@ abstract class PTorrent :
         episodes: List<SEpisode>,
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
-    ): SAnimeUpdate = SAnimeUpdate(
-        anime = if (fetchDetails) {
-            client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK)
-                .use { animeDetailsParse(it.asJsoup()) }
-                .apply {
-                    url = anime.url
-                    title = anime.title
-                    thumbnail_url = anime.thumbnail_url
-                }
-        } else {
-            anime
-        },
-        episodes = if (fetchEpisodes) episodeList(anime) else episodes,
-    )
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedAnime = animeDetailsParse(response.asJsoup()).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
     private fun animeDetailsParse(document: Document): SAnime {
         val anime = SAnime.create()
-        anime.description = document.select("div.article-content").html()
-            .replace(Regex("<(?!br\\s*/?)[^>]+>"), "")
-            .replace("<br>", "\n")
-            .replace("<br/>", "\n")
+        anime.description = document.select("div.article-content").html().replace(Regex("<(?!br\\s*/?)[^>]+>"), "").replace("<br>", "\n").replace("<br/>", "\n")
         return anime
     }
 
-    override fun getEpisodeUrl(episode: SEpisode): String = if (episode.url.startsWith("magnet:")) episode.url else baseUrl + episode.url
-
     // ============================== Episodes ==============================
-    private suspend fun episodeList(anime: SAnime): List<SEpisode> {
-        val document = client.get(baseUrl + anime.url, headers, CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+    private suspend fun episodesParse(response: Response): List<SEpisode> {
+        val document = response.asJsoup()
         val downloadButtonUrl = document.select("div.download-container a.download-button").attr("href")
-        val downloadPage = client.get("$baseUrl$downloadButtonUrl", headers).use { it.asJsoup() }
+        val downloadPage = client.newCall(GET("$baseUrl$downloadButtonUrl", headers)).awaitSuccess().use { it.asJsoup() }
         val torrentFileUrl = downloadPage.select("a.download-button").attr("href")
 
         if (torrentFileUrl.isEmpty()) throw Exception("No Torrent Found!")
 
-        return try {
-            val torrent = withContext(Dispatchers.IO) { TorrentUtils.getTorrentInfo(torrentFileUrl, "torrent") }
-            val torrentMagnetLink = "magnet:?xt=urn:btih:${torrent.hash}&dn=${torrent.hash}"
-            var torrentTrackers = fetchTrackers().split("\n").filter { it.isNotBlank() }.joinToString("&tr=", "&tr=")
-            torrentTrackers += torrent.trackers.filter { it.isNotBlank() }.joinToString("&tr=", "&tr=")
-            var episodeNumber = 1F
-            torrent.files
-                .filter { it.path.substringAfterLast('.').lowercase(Locale.ROOT) in validVideoExtensions }
-                .map { file ->
-                    SEpisode.create().apply {
-                        name = if (preferences.getBoolean(IS_FILENAME_KEY, IS_FILENAME_DEFAULT)) {
-                            file.path.split('/').last().trim()
-                        } else {
-                            file.path.trim().replace("[", "(").replace("]", ")").replace("/", "\uD83D\uDCC2 ")
+        return withContext(Dispatchers.IO) {
+            try {
+                val torrent = TorrentUtils.getTorrentInfo(torrentFileUrl, "torrent")
+                val torrentMagnetLink = "magnet:?xt=urn:btih:${torrent.hash}&dn=${torrent.hash}"
+                var torrentTrackers = fetchTrackers().split("\n").filter { it.isNotBlank() }.joinToString("&tr=", "&tr=")
+                torrentTrackers += torrent.trackers.filter { it.isNotBlank() }.joinToString("&tr=", "&tr=")
+                var episodeNumber = 1F
+                torrent.files
+                    .filter { it.path.substringAfterLast('.').lowercase(Locale.ROOT) in validVideoExtensions }
+                    .map { file ->
+                        SEpisode.create().apply {
+                            name = if (preferences.getBoolean(IS_FILENAME_KEY, IS_FILENAME_DEFAULT)) {
+                                file.path.split('/').last().trim()
+                            } else {
+                                file.path.trim().replace("[", "(").replace("]", ")").replace("/", "\uD83D\uDCC2 ")
+                            }
+                            url = "$torrentMagnetLink$torrentTrackers&index=${file.indexFile}"
+                            episode_number = episodeNumber++
+                            scanlator = convertBytesToReadable(file.size)
                         }
-                        url = "$torrentMagnetLink$torrentTrackers&index=${file.indexFile}"
-                        episode_number = episodeNumber++
-                        scanlator = convertBytesToReadable(file.size)
-                    }
-                }.reversed()
-        } catch (_: SocketTimeoutException) {
-            throw Exception("Dead Torrent \uD83D\uDE35")
+                    }.reversed()
+            } catch (_: SocketTimeoutException) {
+                throw Exception("Dead Torrent \uD83D\uDE35")
+            }
         }
     }
 
@@ -186,28 +199,20 @@ abstract class PTorrent :
         }
     }
 
-    private suspend fun fetchTrackers(): String = try {
-        client.get("https://raw.githubusercontent.com/ngosang/trackerslist/refs/heads/master/trackers_all_http.txt", Headers.headersOf())
-            .use { it.body.string() }.trim()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        FALLBACK_TRACKERS
+    private fun fetchTrackers(): String {
+        val request = Request.Builder()
+            .url("https://raw.githubusercontent.com/ngosang/trackerslist/refs/heads/master/trackers_all_http.txt")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw Exception("Unexpected code $response")
+            return response.body.string().trim()
+        }
     }
 
     // ============================ Video Links =============================
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
-        Hoster(
-            hosterName = "Torrent",
-            videoList = listOf(
-                Video(
-                    videoUrl = episode.url,
-                    videoTitle = episode.name,
-                ),
-            ),
-        ),
-    )
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(Video(videoUrl = episode.url, videoTitle = episode.name)).toHosterList()
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         SwitchPreferenceCompat(screen.context).apply {
@@ -257,7 +262,5 @@ abstract class PTorrent :
     companion object {
         private const val IS_FILENAME_KEY = "filename"
         private const val IS_FILENAME_DEFAULT = false
-
-        private const val FALLBACK_TRACKERS = "udp://tracker.opentrackr.org:1337/announce\nudp://open.stealth.si:80/announce\nudp://tracker.torrent.eu.org:451/announce\nudp://explodie.org:6969/announce"
     }
 }
