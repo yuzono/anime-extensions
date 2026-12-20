@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "MyReadingManga"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     listOf(
         "ar", "id", "bg", "zh-hk", "zh", "zh-tw", "cs", "da", "en", "fil", "fi",
