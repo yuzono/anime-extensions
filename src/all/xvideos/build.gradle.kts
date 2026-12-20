@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Xvideos"
-    versionCode = 4
+    versionCode = 5
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "all"

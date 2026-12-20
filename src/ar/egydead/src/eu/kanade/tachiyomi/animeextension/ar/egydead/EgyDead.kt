@@ -8,6 +8,9 @@ import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -15,8 +18,10 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
+import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.useAsJsoup
@@ -28,7 +33,7 @@ import org.jsoup.nodes.Element
 
 @Source
 abstract class EgyDead :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     // TODO: Check frequency of url changes to potentially
@@ -40,13 +45,17 @@ abstract class EgyDead :
 
     // ================================== popular ==================================
 
-    override fun popularAnimeSelector(): String = "div.pin-posts-list li.movieItem"
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
+        response.useAsJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
+    }
 
-    override fun popularAnimeNextPageSelector(): String = "div.whatever"
+    private fun popularAnimeSelector(): String = "div.pin-posts-list li.movieItem"
 
-    override fun popularAnimeRequest(page: Int): Request = GET(baseUrl)
+    private fun popularAnimeNextPageSelector(): String = "div.whatever"
 
-    override fun popularAnimeFromElement(element: Element): SAnime {
+    private fun popularRequest(page: Int): Request = GET(baseUrl)
+
+    private fun popularAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         anime.setUrlWithoutDomain(element.select("a").attr("href"))
         anime.title = element.select("h1.BottomTitle").text()
@@ -54,9 +63,11 @@ abstract class EgyDead :
         return anime
     }
 
+    private fun Document.toAnimesPage(selector: String, nextPageSelector: String?, from: (Element) -> SAnime): AnimesPage = AnimesPage(select(selector).map(from), nextPageSelector?.let { selectFirst(it) } != null)
+
     // ================================== episodes ==================================
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
         fun episodeExtract(element: Element): SEpisode {
             val episode = SEpisode.create()
@@ -105,9 +116,9 @@ abstract class EgyDead :
         return episodes
     }
 
-    override fun episodeListSelector() = "div.EpsList li a"
+    private fun episodeListSelector() = "div.EpsList li a"
 
-    override fun episodeFromElement(element: Element): SEpisode {
+    private fun episodeFromElement(element: Element): SEpisode {
         val episode = SEpisode.create()
         episode.setUrlWithoutDomain(element.attr("href"))
         episode.name = element.select("a").text()
@@ -118,7 +129,9 @@ abstract class EgyDead :
     // ================================== video urls ==================================
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = videoList(episode).toHosterList()
+
+    private suspend fun videoList(episode: SEpisode): List<Video> {
         val requestBody = FormBody.Builder().add("View", "1").build()
 
         val document = client.newCall(POST(baseUrl + episode.url, body = requestBody))
@@ -129,6 +142,8 @@ abstract class EgyDead :
             extractVideos(url)
         }
     }
+
+    private fun videoListSelector() = "ul.serversList li"
 
     private suspend fun extractVideos(url: String): List<Video> = when {
         DOOD_REGEX.containsMatchIn(url) -> {
@@ -169,10 +184,6 @@ abstract class EgyDead :
         else -> null
     } ?: emptyList()
 
-    override fun videoListSelector() = "ul.serversList li"
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString("preferred_quality", "1080p")
         if (quality != null) {
@@ -193,11 +204,15 @@ abstract class EgyDead :
 
     // ================================== search ==================================
 
-    override fun searchAnimeNextPageSelector(): String = "div.pagination-two a:contains(›)"
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
+        response.useAsJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
+    }
 
-    override fun searchAnimeSelector(): String = "div.catHolder li.movieItem"
+    private fun searchAnimeNextPageSelector(): String = "div.pagination-two a:contains(›)"
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchAnimeSelector(): String = "div.catHolder li.movieItem"
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val url = if (query.isNotBlank()) {
             "$baseUrl/page/$page/?s=$query"
         } else {
@@ -220,7 +235,7 @@ abstract class EgyDead :
         return GET(url, headers)
     }
 
-    override fun searchAnimeFromElement(element: Element): SAnime {
+    private fun searchAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         anime.setUrlWithoutDomain(element.select("a").attr("href"))
         anime.title = element.select("h1.BottomTitle").text()
@@ -260,7 +275,27 @@ abstract class EgyDead :
 
     // ================================== details ==================================
 
-    override fun animeDetailsParse(document: Document): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use { detailsParse(it.asJsoup()) }.apply { url = anime.url }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        },
+    )
+
+    private fun detailsRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
+
+    private fun detailsParse(document: Document): SAnime {
         val anime = SAnime.create()
         anime.thumbnail_url = document.select("div.single-thumbnail img").attr("src")
         anime.title = document.select("div.infoBox div.singleTitle").text()
@@ -272,15 +307,21 @@ abstract class EgyDead :
         return anime
     }
 
+    private fun episodeRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
+
     // ================================== latest ==================================
 
-    override fun latestUpdatesSelector(): String = "section.main-section li.movieItem"
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
+        response.useAsJsoup().toAnimesPage(latestUpdatesSelector(), latestUpdatesNextPageSelector(), ::latestUpdatesFromElement)
+    }
 
-    override fun latestUpdatesNextPageSelector(): String = "div.pagination ul.page-numbers li a.next"
+    private fun latestUpdatesSelector(): String = "section.main-section li.movieItem"
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/?page=$page/")
+    private fun latestUpdatesNextPageSelector(): String = "div.pagination ul.page-numbers li a.next"
 
-    override fun latestUpdatesFromElement(element: Element): SAnime {
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/?page=$page/")
+
+    private fun latestUpdatesFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         anime.setUrlWithoutDomain(element.select("a").attr("href"))
         anime.title = element.select("h1.BottomTitle").text()

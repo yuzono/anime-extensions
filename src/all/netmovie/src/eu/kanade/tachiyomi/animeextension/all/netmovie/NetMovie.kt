@@ -21,6 +21,7 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonElement
 import okhttp3.CacheControl
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -214,7 +215,8 @@ abstract class NetMovie :
             ?: throw Exception("Player playlist not found")
         val playlistUrl = embedUrl.toHttpUrl().resolve(file) ?: throw Exception("Invalid playlist url: $file")
         val playlist = client.post(playlistUrl, playerHeaders(embedUrl, key), FormBody.Builder().build())
-            .parseAs<List<PlaylistItem>>()
+            .parseAs<List<JsonElement>>()
+            .toPlaylist()
         return Embed(embedUrl, key, playlist)
     }
 

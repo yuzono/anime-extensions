@@ -3,7 +3,7 @@ plugins {
 }
 
 yuzono {
-    baseVersionCode = 4
+    baseVersionCode = 5
     libVersion = "16"
 
     deeplink {

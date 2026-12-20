@@ -20,10 +20,10 @@ abstract class AnimeIto : AnimeStream() {
 
     override fun videoListSelector() = "ul.tabs_videos li"
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> = client.get(baseUrl + episode.url)
-        .use(::hosterListParse)
+    override suspend fun hosterList(episode: SEpisode): List<Hoster> = client.get(baseUrl + episode.url)
+        .use(::parseHosterList)
 
-    override fun hosterListParse(response: Response): List<Hoster> {
+    override fun parseHosterList(response: Response): List<Hoster> {
         val episodeUrl = response.request.url.toString()
         return response.useAsJsoup().select(videoListSelector()).map { element ->
             Hoster(
@@ -34,7 +34,7 @@ abstract class AnimeIto : AnimeStream() {
         }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val url = getHosterUrl(hoster.internalData)
         return getVideoList(url, hoster.hosterName, hoster.hosterUrl)
     }

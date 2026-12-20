@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Vostfree"
-    versionCode = 45
+    versionCode = 46
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "fr"

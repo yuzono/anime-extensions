@@ -21,6 +21,8 @@ import eu.kanade.tachiyomi.animeextension.tr.anizm.extractors.AincradExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -28,13 +30,13 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -43,7 +45,7 @@ import org.jsoup.select.Elements
 
 @Source
 abstract class Anizm :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -55,11 +57,15 @@ abstract class Anizm :
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET(baseUrl, headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
+    }
 
-    override fun popularAnimeSelector() = "div.popularAnimeCarousel a.slideAnimeLink"
+    private fun popularRequest(page: Int) = GET(baseUrl, headers)
 
-    override fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
+    private fun popularAnimeSelector() = "div.popularAnimeCarousel a.slideAnimeLink"
+
+    private fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
         title = element.selectFirst(".title")!!.text()
         thumbnail_url = element.selectFirst("img")!!.attr("src")
         element.attr("href")
@@ -68,16 +74,20 @@ abstract class Anizm :
             .also { setUrlWithoutDomain(it) }
     }
 
-    override fun popularAnimeNextPageSelector() = null
+    private fun popularAnimeNextPageSelector(): String? = null
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/anime-izle?sayfa=$page", headers)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(latestUpdatesSelector(), latestUpdatesNextPageSelector(), ::latestUpdatesFromElement)
+    }
 
-    override fun latestUpdatesSelector() = "div#episodesMiddle div.posterBlock > a"
+    private fun latestRequest(page: Int) = GET("$baseUrl/anime-izle?sayfa=$page", headers)
 
-    override fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
+    private fun latestUpdatesSelector() = "div#episodesMiddle div.posterBlock > a"
 
-    override fun latestUpdatesNextPageSelector() = "div.nextBeforeButtons > div.ui > a.right:not(.disabled)"
+    private fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
+
+    private fun latestUpdatesNextPageSelector() = "div.nextBeforeButtons > div.ui > a.right:not(.disabled)"
 
     // =============================== Search ===============================
     private val animeList by lazy {
@@ -125,7 +135,7 @@ abstract class Anizm :
     }
 
     private fun searchAnimeByIdParse(response: Response): AnimesPage {
-        val details = animeDetailsParse(response.asJsoup()).apply {
+        val details = detailsParse(response.asJsoup()).apply {
             setUrlWithoutDomain(response.request.url.toString())
             initialized = true
         }
@@ -133,16 +143,33 @@ abstract class Anizm :
         return AnimesPage(listOf(details), false)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = throw UnsupportedOperationException()
-
-    override fun searchAnimeSelector(): String = throw UnsupportedOperationException()
-
-    override fun searchAnimeFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun searchAnimeNextPageSelector() = throw UnsupportedOperationException()
-
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document) = SAnime.create().apply {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                detailsParse(response.asJsoup()).apply { url = anime.url }
+            }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                response.asJsoup().select(episodeListSelector()).map(::episodeFromElement).reversed()
+            }
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(anime = updatedAnime, episodes = updatedEpisodes)
+    }
+
+    private fun detailsParse(document: Document) = SAnime.create().apply {
         setUrlWithoutDomain(document.location())
         title = document.selectFirst("h2.anizm_pageTitle")!!.text()
         thumbnail_url = document.selectFirst("div.infoPosterImg > img")!!.attr("abs:src")
@@ -164,11 +191,9 @@ abstract class Anizm :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response) = super.episodeListParse(response).reversed()
+    private fun episodeListSelector() = "div.episodeListTabContent div > a"
 
-    override fun episodeListSelector() = "div.episodeListTabContent div > a"
-
-    override fun episodeFromElement(element: Element) = SEpisode.create().apply {
+    private fun episodeFromElement(element: Element) = SEpisode.create().apply {
         setUrlWithoutDomain(element.attr("href"))
         episode_number = element.text().filter(Char::isDigit).toFloatOrNull() ?: 1F
         name = element.text()
@@ -178,7 +203,9 @@ abstract class Anizm :
     @Serializable
     data class ResponseDto(val data: String)
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videosParse(response: Response): List<Video> {
         val doc = response.asJsoup()
 
         val fansubUrls = doc.select("div#fansec > a")
@@ -268,10 +295,6 @@ abstract class Anizm :
         } ?: emptyList()
     }
 
-    override fun videoListSelector(): String = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException()
-
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         ListPreference(screen.context).apply {
@@ -350,6 +373,15 @@ abstract class Anizm :
             ),
         ).reversed()
     }
+
+    private fun Document.toAnimesPage(
+        selector: String,
+        nextPageSelector: String?,
+        fromElement: (Element) -> SAnime,
+    ) = AnimesPage(
+        animes = select(selector).map(fromElement),
+        hasNextPage = nextPageSelector?.let { selectFirst(it) } != null,
+    )
 
     private fun String.fixedFansubName(): String = substringBefore("- BD")
         .substringBefore("Fansub")

@@ -8,7 +8,7 @@ yuzono {
     name = "Anime4up"
     versionCode = 83
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "Anime4Up"

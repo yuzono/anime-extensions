@@ -12,22 +12,27 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import java.util.Calendar
 
 @Source
 abstract class Cine24h :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -44,28 +49,12 @@ abstract class Cine24h :
         private val SERVER_LIST = arrayOf("Voe", "Fastream", "Filemoon", "Doodstream")
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
-        val animeDetails = SAnime.create().apply {
-            description = document.selectFirst(".Single .Description")?.text()
-            genre = document.select(".Single .InfoList a").joinToString { it.text() }
-            thumbnail_url = document.selectFirst(".Single .Image img")?.getImageUrl()?.replace("/w185/", "/w500/")
-            if (document.location().contains("/movie/")) {
-                status = SAnime.COMPLETED
-            } else {
-                val statusText = document.select(".InfoList .AAIco-adjust").map { it.text() }
-                    .find { "En Producción:" in it }?.substringAfter("En Producción:")?.trim()
-                status = when (statusText) {
-                    "Sí" -> SAnime.ONGOING else -> SAnime.COMPLETED
-                }
-            }
-        }
-        return animeDetails
-    }
+    // ============================== Popular ===============================
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/peliculas-mas-vistas/page/$page", headers)
+    private fun popularRequest(page: Int) = GET("$baseUrl/peliculas-mas-vistas/page/$page", headers)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val elements = document.select(".TPost a:not([target])")
         val nextPage = document.select(".wp-pagenavi .next").any()
@@ -89,54 +78,92 @@ abstract class Cine24h :
         return AnimesPage(animeList, nextPage)
     }
 
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    // =============================== Latest ===============================
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    private fun latestRequest(page: Int): Request {
         val currentYear = Calendar.getInstance().get(Calendar.YEAR)
         return GET("$baseUrl/page/$page/?s=trfilter&trfilter=1&years%5B0%5D=$currentYear#038;trfilter=1&years%5B0%5D=$currentYear", headers)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::popularParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
 
         return when {
             query.isNotBlank() -> GET("$baseUrl/page/$page/?s=$query", headers)
             genreFilter.state != 0 -> GET("$baseUrl/${genreFilter.toUriPart()}/page/$page", headers)
-            else -> popularAnimeRequest(page)
+            else -> popularRequest(page)
         }
     }
 
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
+    // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        return if (document.location().contains("/movie/")) {
-            listOf(
-                SEpisode.create().apply {
-                    episode_number = 1f
-                    name = "PELÍCULA"
-                    scanlator = document.select(".AAIco-date_range").text().trim()
-                    setUrlWithoutDomain(document.location())
-                },
-            )
-        } else {
-            var episodeCounter = 1F
-            document.select(".AABox").flatMap { season ->
-                val noSeason = season.select(".Title").text().substringAfter("Temporada").trim()
-                season.select(".AABox .TPTblCn tr").map { ep ->
-                    SEpisode.create().apply {
-                        episode_number = episodeCounter++
-                        name = "T$noSeason - E${ep.select(".Num").text().trim()} - ${ep.select(".MvTbTtl a").text().trim()}"
-                        scanlator = ep.select(".MvTbTtl span").text()
-                        setUrlWithoutDomain(ep.select(".MvTbTtl a").attr("abs:href"))
-                    }
+        val document = client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { it.asJsoup() }
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+        )
+    }
+
+    private fun detailsParse(document: Document): SAnime {
+        val animeDetails = SAnime.create().apply {
+            description = document.selectFirst(".Single .Description")?.text()
+            genre = document.select(".Single .InfoList a").joinToString { it.text() }
+            thumbnail_url = document.selectFirst(".Single .Image img")?.getImageUrl()?.replace("/w185/", "/w500/")
+            if (document.location().contains("/movie/")) {
+                status = SAnime.COMPLETED
+            } else {
+                val statusText = document.select(".InfoList .AAIco-adjust").map { it.text() }
+                    .find { "En Producción:" in it }?.substringAfter("En Producción:")?.trim()
+                status = when (statusText) {
+                    "Sí" -> SAnime.ONGOING else -> SAnime.COMPLETED
                 }
-            }.reversed()
+            }
         }
+        return animeDetails
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    // ============================== Episodes ==============================
+    private fun episodesParse(document: Document): List<SEpisode> = if (document.location().contains("/movie/")) {
+        listOf(
+            SEpisode.create().apply {
+                episode_number = 1f
+                name = "PELÍCULA"
+                scanlator = document.select(".AAIco-date_range").text().trim()
+                setUrlWithoutDomain(document.location())
+            },
+        )
+    } else {
+        var episodeCounter = 1F
+        document.select(".AABox").flatMap { season ->
+            val noSeason = season.select(".Title").text().substringAfter("Temporada").trim()
+            season.select(".AABox .TPTblCn tr").map { ep ->
+                SEpisode.create().apply {
+                    episode_number = episodeCounter++
+                    name = "T$noSeason - E${ep.select(".Num").text().trim()} - ${ep.select(".MvTbTtl a").text().trim()}"
+                    scanlator = ep.select(".MvTbTtl span").text()
+                    setUrlWithoutDomain(ep.select(".MvTbTtl a").attr("abs:href"))
+                }
+            }
+        }.reversed()
+    }
+
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
 
         return document.select(".TPlayerTb").map { org.jsoup.nodes.Entities.unescape(it.html()) }.parallelCatchingFlatMapBlocking {
