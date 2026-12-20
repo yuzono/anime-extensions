@@ -98,7 +98,7 @@ abstract class EgyDead :
                 else -> {}
             }
         }
-        return baseUrl
+        return "$baseUrl/?page=$page/"
     }
 
     override fun getFilterList() = AnimeFilterList(
