@@ -99,9 +99,9 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
 
         // The `tiktok` and `tiktok_alt` playlists serve MPEG-TS segments behind an image header,
         // which the app's player can't read, so only the plain sources are kept
-        val sources = listOf("hls" to stream.hls, "direct" to stream.direct)
-            .mapNotNull { (kind, url) -> url?.takeIf(String::isNotBlank)?.let { kind to it } }
-            .distinctBy { it.second }
+        val hlsUrl = stream.hls?.takeIf(String::isNotBlank)
+        val directUrl = stream.direct?.takeIf { it.isNotBlank() && it != hlsUrl }
+        if (hlsUrl == null && directUrl == null) return emptyList()
 
         val subtitleList = try {
             client.newCall(GET("$origin/api/stream?s=$slug", apiHeaders)).await()
@@ -118,14 +118,33 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
             emptyList()
         }
 
-        return sources.parallelCatchingFlatMap { (kind, videoUrl) ->
-            playlistUtils.extractFromHls(
-                videoUrl,
-                referer = "$origin/",
-                videoNameGen = { quality -> videoNameGen("$quality ($kind)") },
-                subtitleList = subtitleList,
+        val referer = "$origin/"
+        val hlsVideos = hlsUrl?.let { url ->
+            try {
+                playlistUtils.extractFromHls(
+                    url,
+                    referer = referer,
+                    videoNameGen = { quality -> videoNameGen("$quality (hls)") },
+                    subtitleList = subtitleList,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }.orEmpty()
+        // A direct file is played as is: fetching it here, as for a playlist, would download the video
+        val directVideos = directUrl?.let { url ->
+            listOf(
+                Video(
+                    videoUrl = url,
+                    videoTitle = videoNameGen("Direct"),
+                    headers = playlistUtils.generateMasterHeaders(headers, referer),
+                    subtitleTracks = subtitleList,
+                ),
             )
-        }
+        }.orEmpty()
+        return hlsVideos + directVideos
     }
 
     // The player derives the key from fixed code points, which fill the whole key, and the IV
