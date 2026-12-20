@@ -106,7 +106,9 @@ abstract class WitAnime :
 
     private suspend fun browse(page: Int, filters: AnimeFilterList): AnimesPage {
         val listing = if (filters.firstInstanceOrNull<TypeFilter>()?.isMovie == true) "movies" else "browse"
-        val url = "$baseUrl/$listing/page/$page".toHttpUrl().newBuilder().apply {
+        // /page/1 redirects to the bare listing and drops the query, so page 1 must not use it.
+        val path = if (page == 1) listing else "$listing/page/$page"
+        val url = "$baseUrl/$path".toHttpUrl().newBuilder().apply {
             filters.forEach { filter ->
                 when (filter) {
                     is UriPartFilter -> filter.addTo(this)
