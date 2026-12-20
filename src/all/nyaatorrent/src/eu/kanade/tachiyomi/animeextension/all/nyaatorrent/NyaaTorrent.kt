@@ -183,7 +183,7 @@ abstract class NyaaTorrent :
         }.joinToString()
         val desc = document.select("#torrent-description").text()
         anime.description = desc
-        anime.author = document.select("a[title=user]").text()
+        anime.author = document.selectFirst("div.col-md-1:containsOwn(Submitter:) + div a")?.text()
         val match = IMAGE_REGEX.find(desc)
 
         if (match != null) {
