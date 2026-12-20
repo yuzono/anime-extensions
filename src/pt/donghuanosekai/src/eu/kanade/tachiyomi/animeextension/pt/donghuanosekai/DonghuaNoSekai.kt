@@ -6,6 +6,8 @@ import eu.kanade.tachiyomi.animeextension.pt.donghuanosekai.extractors.DonghuaNo
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -13,12 +15,13 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -32,7 +35,7 @@ import java.util.Locale
 
 @Source
 abstract class DonghuaNoSekai :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -44,30 +47,48 @@ abstract class DonghuaNoSekai :
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET(baseUrl, headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeSelector() = "div.sidebarContent div.navItensTop li > a"
+    private fun popularRequest(page: Int) = GET(baseUrl, headers)
 
-    override fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
+    private fun popularParse(response: Response): AnimesPage {
+        val document = response.useAsJsoup()
+        val animes = document.select(popularAnimeSelector()).map(::popularAnimeFromElement)
+        val hasNext = popularAnimeNextPageSelector()?.let { document.selectFirst(it) != null } ?: false
+        return AnimesPage(animes, hasNext)
+    }
+
+    private fun popularAnimeSelector() = "div.sidebarContent div.navItensTop li > a"
+
+    private fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
         setUrlWithoutDomain(element.attr("href"))
         title = element.attr("title")
         thumbnail_url = element.selectFirst("img")?.attr("src")
     }
 
-    override fun popularAnimeNextPageSelector() = null
+    private fun popularAnimeNextPageSelector(): String? = null
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/lancamentos?pagina=$page", headers)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun latestUpdatesSelector() = "div.boxContent div.itemE > a"
+    private fun latestRequest(page: Int) = GET("$baseUrl/lancamentos?pagina=$page", headers)
 
-    override fun latestUpdatesFromElement(element: Element) = SAnime.create().apply {
+    private fun latestParse(response: Response): AnimesPage {
+        val document = response.useAsJsoup()
+        val animes = document.select(latestUpdatesSelector()).map(::latestUpdatesFromElement)
+        val hasNext = document.selectFirst(latestUpdatesNextPageSelector()) != null
+        return AnimesPage(animes, hasNext)
+    }
+
+    private fun latestUpdatesSelector() = "div.boxContent div.itemE > a"
+
+    private fun latestUpdatesFromElement(element: Element) = SAnime.create().apply {
         setUrlWithoutDomain(element.attr("href"))
         title = element.selectFirst("div.title h3")!!.text()
         thumbnail_url = element.selectFirst("div.thumb img")?.attr("src")
     }
 
-    override fun latestUpdatesNextPageSelector() = "ul.content-pagination > li.next"
+    private fun latestUpdatesNextPageSelector() = "ul.content-pagination > li.next"
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -88,11 +109,13 @@ abstract class DonghuaNoSekai :
                 .use(::searchAnimeByIdParse)
         }
 
-        return super.getSearchAnime(page, query, filters)
+        return searchAnimes(page, query, filters)
     }
 
+    private suspend fun searchAnimes(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
     private fun searchAnimeByIdParse(response: Response): AnimesPage {
-        val details = animeDetailsParse(response.asJsoup()).apply {
+        val details = detailsParse(response.useAsJsoup()).apply {
             setUrlWithoutDomain(response.request.url.toString())
             initialized = true
         }
@@ -109,14 +132,14 @@ abstract class DonghuaNoSekai :
 
     private val searchToken by lazy {
         client.newCall(GET("$baseUrl/donghuas", headers)).execute()
-            .asJsoup()
+            .useAsJsoup()
             .selectFirst("div.menu_filter_box")!!
             .attr("data-secury")
     }
 
     override fun getFilterList() = DonghuaNoSekaiFilters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = DonghuaNoSekaiFilters.getSearchParameters(filters)
         val body = FormBody.Builder().apply {
             add("type", "lista")
@@ -143,7 +166,7 @@ abstract class DonghuaNoSekai :
         return POST("$baseUrl/wp-admin/admin-ajax.php", body = body, headers = headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = runCatching {
+    private fun searchParse(response: Response): AnimesPage = runCatching {
         val data = response.parseAs<SearchResponseDto>()
         val animes = data.results.map(Jsoup::parse)
             .mapNotNull { it.selectFirst(searchAnimeSelector()) }
@@ -152,14 +175,32 @@ abstract class DonghuaNoSekai :
         AnimesPage(animes, hasNext)
     }.getOrElse { AnimesPage(emptyList(), false) }
 
-    override fun searchAnimeSelector() = "div.itemE > a"
+    private fun searchAnimeSelector() = "div.itemE > a"
 
-    override fun searchAnimeFromElement(element: Element) = latestUpdatesFromElement(element)
-
-    override fun searchAnimeNextPageSelector() = throw UnsupportedOperationException()
+    private fun searchAnimeFromElement(element: Element) = latestUpdatesFromElement(element)
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document) = SAnime.create().apply {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().useAsJsoup().let(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        },
+    )
+
+    private fun detailsRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+
+    private fun detailsParse(document: Document) = SAnime.create().apply {
         val doc = getRealDoc(document)
         setUrlWithoutDomain(doc.location())
         thumbnail_url = doc.selectFirst("div.poster > img")?.attr("src")
@@ -186,14 +227,16 @@ abstract class DonghuaNoSekai :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val doc = getRealDoc(response.asJsoup())
+    private fun episodeRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+
+    private fun episodesParse(response: Response): List<SEpisode> {
+        val doc = getRealDoc(response.useAsJsoup())
         return doc.select(episodeListSelector()).map(::episodeFromElement)
     }
 
-    override fun episodeListSelector() = "div.episode_list > div.item > a"
+    private fun episodeListSelector() = "div.episode_list > div.item > a"
 
-    override fun episodeFromElement(element: Element) = SEpisode.create().apply {
+    private fun episodeFromElement(element: Element) = SEpisode.create().apply {
         setUrlWithoutDomain(element.attr("href"))
         element.selectFirst("span.episode")!!.text().also {
             name = it
@@ -204,19 +247,20 @@ abstract class DonghuaNoSekai :
 
     // ============================ Video Links =============================
     private val extractor by lazy { DonghuaNoSekaiExtractor(client, headers) }
-    override fun videoListParse(response: Response): List<Video> {
-        val doc = response.asJsoup()
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode) = GET(baseUrl + episode.url, headers)
+
+    private fun videosParse(response: Response): List<Video> {
+        val doc = response.useAsJsoup()
 
         return doc.select("div.slideItem[data-video-url]").parallelCatchingFlatMapBlocking {
             client.newCall(GET(it.attr("data-video-url"), headers)).await()
-                .asJsoup()
+                .useAsJsoup()
                 .let(extractor::videosFromDocument)
         }
     }
-
-    override fun videoListSelector(): String = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException()
 
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -241,7 +285,7 @@ abstract class DonghuaNoSekai :
     private fun getRealDoc(document: Document): Document = document.selectFirst("div.controles li.list-ep > a")?.let { link ->
         client.newCall(GET(link.attr("href")))
             .execute()
-            .asJsoup()
+            .useAsJsoup()
     } ?: document
 
     private fun String?.parseStatus() = when (this?.run { trim().lowercase() }) {

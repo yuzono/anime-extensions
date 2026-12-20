@@ -8,7 +8,7 @@ yuzono {
     name = "AnimeQ"
     versionCode = 7
     contentWarning = ContentWarning.MIXED
-    libVersion = "14"
+    libVersion = "16"
     theme = "dooplay"
 
     source {

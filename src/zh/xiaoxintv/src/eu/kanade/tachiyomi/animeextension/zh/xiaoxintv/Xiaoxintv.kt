@@ -3,13 +3,17 @@ package eu.kanade.tachiyomi.animeextension.zh.xiaoxintv
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -24,7 +28,7 @@ private object HotSortFilter :
     PathFilter(FilterType.SORT.title, arrayOf(SearchSort("人气", "hits")))
 
 @Source
-abstract class Xiaoxintv : AnimeHttpLegacySource() {
+abstract class Xiaoxintv : AniSource() {
     override val supportsLatest: Boolean
         get() = true
 
@@ -40,7 +44,31 @@ abstract class Xiaoxintv : AnimeHttpLegacySource() {
     private val json by injectLazy<Json>()
     private val preferences by getPreferencesLazy()
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                detailsParse(response).apply { url = anime.url }
+            }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(anime = updatedAnime, episodes = updatedEpisodes)
+    }
+
+    private fun detailsParse(response: Response): SAnime {
         val document = response.asJsoup()
         return SAnime.create().apply {
             thumbnail_url =
@@ -53,7 +81,8 @@ abstract class Xiaoxintv : AnimeHttpLegacySource() {
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    // ============================== Episodes ==============================
+    private fun episodesParse(response: Response): List<SEpisode> {
         val document = response.asJsoup()
         return document.select("#playlist1 ul li").mapIndexed { index, element ->
             SEpisode.create().apply {
@@ -64,21 +93,25 @@ abstract class Xiaoxintv : AnimeHttpLegacySource() {
         }.reversed()
     }
 
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videosParse(response: Response): List<Video> {
+        val document = response.asJsoup()
+        val videoUrl = findVideoUrl(document)
+        return listOf(Video(videoUrl = videoUrl, videoTitle = "小宝影院"))
+    }
+
     private fun findVideoUrl(document: Document): String {
         val script = document.select("script:containsData(player_aaaa)").first()!!.data()
         val info = script.substringAfter("player_aaaa=").let { json.parseToJsonElement(it) }
         return info.jsonObject["url"]!!.jsonPrimitive.content
     }
 
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        val videoUrl = findVideoUrl(document)
-        return listOf(Video(videoUrl = videoUrl, videoTitle = "小宝影院"))
-    }
+    // =============================== Latest ===============================
+    private fun latestParse(response: Response): AnimesPage = searchFilterParse(response)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = searchFilterParse(response)
-
-    override fun latestUpdatesRequest(page: Int) = searchAnimeRequest(
+    private fun latestRequest(page: Int) = searchRequest(
         page,
         "",
         AnimeFilterList(
@@ -86,9 +119,12 @@ abstract class Xiaoxintv : AnimeHttpLegacySource() {
         ),
     )
 
-    override fun popularAnimeParse(response: Response): AnimesPage = searchFilterParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun popularAnimeRequest(page: Int) = searchAnimeRequest(
+    // ============================== Popular ===============================
+    private fun popularParse(response: Response): AnimesPage = searchFilterParse(response)
+
+    private fun popularRequest(page: Int) = searchRequest(
         page,
         "",
         AnimeFilterList(
@@ -97,13 +133,18 @@ abstract class Xiaoxintv : AnimeHttpLegacySource() {
         ),
     )
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    // =============================== Search ===============================
+    private fun searchParse(response: Response): AnimesPage {
         val requestUrl = response.request.url.toString()
         if (requestUrl.contains("/vod/search")) {
             return searchKeywordParse(response)
         }
         return searchFilterParse(response)
     }
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
 
     private fun searchFilterParse(response: Response): AnimesPage {
         val document = response.asJsoup()
@@ -213,7 +254,7 @@ abstract class Xiaoxintv : AnimeHttpLegacySource() {
         return GET(searchUrl.build())
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotBlank()) {
             return keywordQuery(page, query)
         }

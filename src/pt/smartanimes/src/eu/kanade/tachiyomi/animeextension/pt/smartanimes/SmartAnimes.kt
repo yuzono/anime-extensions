@@ -25,7 +25,7 @@ abstract class SmartAnimes : AnimeStream() {
     // ============================ Video Links =============================
     override fun videoListSelector() = ".dlbox li:not(.head)"
 
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val items = response.useAsJsoup().select(videoListSelector())
 
         return items.parallelCatchingFlatMapBlocking { element ->

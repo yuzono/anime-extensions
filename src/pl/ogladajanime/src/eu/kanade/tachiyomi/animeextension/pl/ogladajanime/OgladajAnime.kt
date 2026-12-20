@@ -5,15 +5,20 @@ import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -26,7 +31,7 @@ import org.jsoup.nodes.Element
 
 @Source
 abstract class OgladajAnime :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -42,7 +47,9 @@ abstract class OgladajAnime :
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int): Request {
         val body = FormBody.Builder()
             .add("page", "$page")
             .add("search_type", "page")
@@ -50,7 +57,7 @@ abstract class OgladajAnime :
         return POST("$baseUrl/manager.php?action=get_search", apiHeaders, body)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val animeParse = response.parseAs<FetchAnime>()
 
         val cleanHtml = animeParse.data.replace(Regex("[\\t\\n\\r]+"), "")
@@ -67,15 +74,11 @@ abstract class OgladajAnime :
 
         return AnimesPage(document, hasNextPage)
     }
-    override fun popularAnimeSelector(): String = throw UnsupportedOperationException()
-
-    override fun popularAnimeFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun popularAnimeNextPageSelector(): String = throw UnsupportedOperationException()
 
     // =============================== Latest ===============================
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    private fun latestRequest(page: Int): Request {
         val body = FormBody.Builder()
             .add("page", "$page")
             .add("search_type", "new")
@@ -83,17 +86,12 @@ abstract class OgladajAnime :
         return POST("$baseUrl/manager.php?action=get_search", apiHeaders, body)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
-
-    override fun latestUpdatesSelector(): String = throw UnsupportedOperationException()
-
-    override fun latestUpdatesNextPageSelector(): String = throw UnsupportedOperationException()
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = throw UnsupportedOperationException()
+    private fun latestParse(response: Response): AnimesPage = popularParse(response)
 
     // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val body = FormBody.Builder()
             .add("page", "$page")
             .add("search_type", "name")
@@ -102,16 +100,33 @@ abstract class OgladajAnime :
         return POST("$baseUrl/manager.php?action=get_search", apiHeaders, body)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
-
-    override fun searchAnimeFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun searchAnimeSelector(): String = throw UnsupportedOperationException()
-
-    override fun searchAnimeNextPageSelector(): String = throw UnsupportedOperationException()
+    private fun searchParse(response: Response): AnimesPage = popularParse(response)
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
+                updatedAnime = detailsParse(response.useAsJsoup()).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(episodesRequest(anime)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+
+    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
         status = parseStatus(document.select("div.col-12 > p.m-0:contains(Status)").text())
         description = document.selectFirst("p#animeDesc")?.text()
         genre = document.select("div.row > div.col-12 > span.badge[href^=/search/name/]").joinToString(", ") {
@@ -123,17 +138,19 @@ abstract class OgladajAnime :
     }
 
     // ============================== Episodes ==============================
-
-    override fun episodeListRequest(anime: SAnime): Request {
+    private fun episodesRequest(anime: SAnime): Request {
         val url = baseUrl + anime.url
         return GET(url, apiHeaders)
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = super.episodeListParse(response).reversed()
+    private fun episodesParse(response: Response): List<SEpisode> {
+        val document = response.useAsJsoup()
+        return document.select(episodeListSelector()).map(::episodeFromElement).reversed()
+    }
 
-    override fun episodeListSelector(): String = "ul#ep_list > li:has(div > img)"
+    private fun episodeListSelector() = "ul#ep_list > li:has(div > img)"
 
-    override fun episodeFromElement(element: Element): SEpisode {
+    private fun episodeFromElement(element: Element): SEpisode {
         val episode = SEpisode.create()
         val episodeNumber = element.attr("value").toFloatOrNull() ?: 0f
         val episodeText = element.select("div > div > p").text()
@@ -161,10 +178,11 @@ abstract class OgladajAnime :
     }
 
     // ============================ Video Links ==============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videoParse).toHosterList()
 
-    override fun videoListRequest(episode: SEpisode): Request = GET("$baseUrl:8443/Player/${episode.url}", apiHeaders)
+    private fun videoRequest(episode: SEpisode): Request = GET("$baseUrl:8443/Player/${episode.url}", apiHeaders)
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videoParse(response: Response): List<Video> {
         val players = response.parseAs<List<ApiPlayer>>()
 
         return players.map { player ->
@@ -181,10 +199,6 @@ abstract class OgladajAnime :
             )
         }
     }
-
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException()
-
-    override fun videoListSelector(): String = throw UnsupportedOperationException()
 
     // ============================= Utilities ==============================
 

@@ -25,12 +25,12 @@ abstract class BetterAnimeIo : DooPlay() {
     // ============================== Popular ===============================
     override fun popularAnimeSelector() = "div#featured-titles article.item div.poster"
 
-    override fun popularAnimeRequest(page: Int): Request = GET(contentUrl, headers)
+    override fun popularRequest(page: Int): Request = GET(contentUrl, headers)
 
     // =============================== Latest ===============================
     override fun latestUpdatesSelector() = "div#archive-content article.item div.poster"
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$contentUrl/page/$page", headers)
+    override fun latestRequest(page: Int): Request = GET("$contentUrl/page/$page", headers)
 
     // ============================== Episodes ==============================
     override fun getSeasonEpisodes(season: Element): List<SEpisode> {
@@ -69,7 +69,7 @@ abstract class BetterAnimeIo : DooPlay() {
     override fun genresListSelector() = "nav.genres ul.genres li a"
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val players = document.select("ul#playeroptionsul li")
         return players.parallelCatchingFlatMapBlocking(::getPlayerVideos)
