@@ -23,13 +23,16 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
@@ -38,13 +41,12 @@ import keiyoushi.utils.useAsJsoup
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
-import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Source
 abstract class Gnula :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -74,9 +76,11 @@ abstract class Gnula :
         }
     }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/archives/movies/page/$page")
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/archives/movies/page/$page")
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
         val jsonString = document.selectFirst("script:containsData({\"props\":{\"pageProps\":)")?.data()
             ?: return AnimesPage(emptyList(), false)
@@ -102,18 +106,34 @@ abstract class Gnula :
         return AnimesPage(animeList, hasNextPage)
     }
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/archives/movies/releases/page/$page")
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/archives/movies/releases/page/$page")
 
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.useAsJsoup()
-        return if (response.request.url.toString().contains("/movies/")) {
+    private fun latestParse(response: Response) = popularParse(response)
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val pageUrl = "$baseUrl${anime.url}"
+        val document = client.newCall(GET(pageUrl, headers)).awaitSuccess().useAsJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodesFromDocument(document, pageUrl) else episodes,
+        )
+    }
+
+    private fun episodesFromDocument(document: Document, pageUrl: String): List<SEpisode> {
+        return if (pageUrl.contains("/movies/")) {
             listOf(
                 SEpisode.create().apply {
                     name = "Película"
                     episode_number = 1F
-                    setUrlWithoutDomain(response.request.url.toString())
+                    setUrlWithoutDomain(pageUrl)
                 },
             )
         } else {
@@ -134,7 +154,9 @@ abstract class Gnula :
         }.reversed()
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET("$baseUrl${episode.url}", headers)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videosParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val jsonString = document.selectFirst("script:containsData({\"props\":{\"pageProps\":)")?.data() ?: return emptyList()
 
@@ -247,24 +269,22 @@ abstract class Gnula :
         ).reversed()
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
 
         return when {
             query.isNotBlank() -> GET("$baseUrl/search?q=$query&p=$page", headers)
             genreFilter.state != 0 -> GET("$baseUrl/${genreFilter.toUriPart()}/page/$page")
-            else -> popularAnimeRequest(page)
+            else -> popularRequest(page)
         }
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
 
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
+    private fun searchParse(response: Response): AnimesPage = popularParse(response)
 
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
-
-    override fun animeDetailsParse(document: Document): SAnime {
+    private fun detailsParse(document: Document): SAnime {
         val jsonString = document.selectFirst("script:containsData({\"props\":{\"pageProps\":)")?.data() ?: return SAnime.create()
         val json = jsonString.parseAs<SeasonModel>()
         val post = json.props.pageProps.post
@@ -352,18 +372,4 @@ abstract class Gnula :
             summary = "%s"
         }.also(screen::addPreference)
     }
-
-    // Not Used
-    override fun popularAnimeSelector(): String = throw UnsupportedOperationException()
-    override fun episodeListSelector() = throw UnsupportedOperationException()
-    override fun episodeFromElement(element: Element) = throw UnsupportedOperationException()
-    override fun popularAnimeFromElement(element: Element) = throw UnsupportedOperationException()
-    override fun popularAnimeNextPageSelector() = throw UnsupportedOperationException()
-    override fun videoListSelector() = throw UnsupportedOperationException()
-    override fun searchAnimeFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-    override fun latestUpdatesFromElement(element: Element) = throw UnsupportedOperationException()
-    override fun latestUpdatesNextPageSelector(): String = throw UnsupportedOperationException()
-    override fun latestUpdatesSelector(): String = throw UnsupportedOperationException()
-    // Not Used
 }

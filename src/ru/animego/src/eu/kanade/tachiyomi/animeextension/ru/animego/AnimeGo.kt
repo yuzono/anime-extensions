@@ -14,11 +14,13 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
@@ -38,7 +40,7 @@ import org.jsoup.nodes.Element
 
 @Source
 abstract class AnimeGo :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -50,7 +52,9 @@ abstract class AnimeGo :
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/page/$page/", headers)
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/page/$page/", headers)
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
     private fun popularAnimeSelector(): String = "div.item-main"
 
@@ -63,7 +67,7 @@ abstract class AnimeGo :
         thumbnail_url = element.selectFirst("div.item__img img")?.absUrl("src")
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(popularAnimeSelector()).map { popularAnimeFromElement(it) }
         val hasNextPage = document.selectFirst(popularAnimeNextPageSelector()) != null
@@ -72,13 +76,15 @@ abstract class AnimeGo :
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/ongoing/page/$page/", headers)
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/ongoing/page/$page/", headers)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestParse(response: Response): AnimesPage = popularParse(response)
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotBlank()) {
             if (query.length < 4) throw Exception("Минимальная длина поискового запроса — 4 символа")
 
@@ -107,11 +113,13 @@ abstract class AnimeGo :
         return when {
             !genre.isNullOrBlank() -> GET("$baseUrl${genre}page/$page/", headers)
             !category.isNullOrBlank() -> GET("$baseUrl${category}page/$page/", headers)
-            else -> popularAnimeRequest(page)
+            else -> popularRequest(page)
         }
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchParse(response: Response): AnimesPage = popularParse(response)
 
     // ============================== Filters ===============================
 
@@ -186,7 +194,9 @@ abstract class AnimeGo :
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
+
+    private fun detailsParse(response: Response): SAnime {
         val document = response.asJsoup()
         return SAnime.create().apply {
             title = document.selectFirst("h1.item-page__title")?.text()
@@ -213,12 +223,24 @@ abstract class AnimeGo :
     }
 
     // ============================== Episodes ==============================
-    // Fetched via getEpisodeList below (suspend network calls can't live in episodeListParse).
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
+    // Fetched via episodeList below (suspend network calls can't live in episodeListParse).
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) episodeList(anime) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private suspend fun episodeList(anime: SAnime): List<SEpisode> {
         val document = client.get(baseUrl + anime.url, headers).use { it.asJsoup() }
         val iframeSrc = document.selectFirst("iframe[data-src*=kodik], iframe[src*=kodik]")
             ?.let { it.attr("data-src").ifBlank { it.attr("src") } }
@@ -270,7 +292,7 @@ abstract class AnimeGo :
     // One Hoster per translation/dubbing so that switching the audio track in the player
     // actually switches the stream: the app switches hosters, while the videos inside a
     // hoster are just the qualities of that one dubbing.
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val requestUrl = episode.url.toHttpUrl()
         val episodeNum = requestUrl.queryParameter("episode")?.toIntOrNull()
         val isSerial = requestUrl.encodedPath.startsWith("/serial/")
@@ -328,7 +350,7 @@ abstract class AnimeGo :
         }
     }.getOrDefault("")
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> = applyQualityPreference(kodikVideoLinks(hoster.internalData, hoster.hosterName))
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = applyQualityPreference(kodikVideoLinks(hoster.internalData, hoster.hosterName))
 
     // Voice-overs before subtitles now applies to the hoster (audio track) list.
     override fun List<Hoster>.sortHosters(): List<Hoster> = sortedBy { it.hosterName.contains("Субтитры", ignoreCase = true) }

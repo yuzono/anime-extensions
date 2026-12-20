@@ -32,7 +32,7 @@ abstract class AnimeKhor : AnimeStream() {
 
     // ============================== Episodes ==============================
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    override fun episodesParse(response: Response): List<SEpisode> {
         val doc = response.useAsJsoup()
         val episodes = doc.select(episodeListSelector()).map(::episodeFromElement)
         val firstEp = episodes.firstOrNull() ?: return episodes

@@ -18,6 +18,7 @@ import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Element
@@ -26,11 +27,7 @@ import java.util.Locale
 
 @Source
 abstract class TRAnimeCI : AnimeStream() {
-    override val client by lazy {
-        network.client.newBuilder()
-            .addInterceptor(ShittyProtectionInterceptor(network.client))
-            .build()
-    }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(ShittyProtectionInterceptor(network.client))
 
     override fun headersBuilder() = super.headersBuilder().add("Referer", "$baseUrl/")
 
@@ -41,14 +38,14 @@ abstract class TRAnimeCI : AnimeStream() {
     }
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET(baseUrl)
+    override fun popularRequest(page: Int) = GET(baseUrl)
 
     override fun popularAnimeSelector() = "div.releases:contains(Populer) + div.listupd a.tip"
 
     override fun popularAnimeNextPageSelector() = null
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/index?page=$page")
+    override fun latestRequest(page: Int) = GET("$baseUrl/index?page=$page")
 
     override fun latestUpdatesSelector() = "div.releases:contains(Son Güncellenenler) ~ div.listupd a.tip"
 
@@ -60,7 +57,7 @@ abstract class TRAnimeCI : AnimeStream() {
     override fun latestUpdatesNextPageSelector() = "div.hpage > a:last-child[href]"
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = TRAnimeCIFilters.getSearchParameters(filters)
         val url = "$animeListUrl?${params.genres}".toHttpUrl().newBuilder()
             .addIfNotBlank("country[]", params.country)
@@ -105,7 +102,7 @@ abstract class TRAnimeCI : AnimeStream() {
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response) = super.episodeListParse(response).reversed()
+    override fun episodesParse(response: Response) = super.episodesParse(response).reversed()
 
     override fun episodeFromElement(element: Element) = SEpisode.create().apply {
         setUrlWithoutDomain(element.attr("abs:href"))
@@ -121,7 +118,7 @@ abstract class TRAnimeCI : AnimeStream() {
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val doc = response.useAsJsoup()
         val script = doc.selectFirst("script:containsData(let video_source)")!!.data()
         return script.substringAfter("[").substringBefore("]")

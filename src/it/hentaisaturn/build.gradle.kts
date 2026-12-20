@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "Hentai Saturn"
-    versionCode = 6
+    versionCode = 8
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "HentaiSaturn"
         lang = "it"
-        baseUrl = "https://www.hentaisaturn.com"
+        baseUrl = "https://www.hentaisaturn.tv"
     }
 }

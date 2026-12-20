@@ -12,6 +12,9 @@ import aniyomi.lib.vidlandextractor.VidLandExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -19,8 +22,9 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.lib.i18n.Intl
+import keiyoushi.source.AniSource
 import keiyoushi.source.CustomUrlPreferences
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferences
@@ -36,12 +40,12 @@ import java.util.Locale
 
 @Source
 abstract class Tuktukcinema :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     // Not lazy, so a domain saved by the old setting moves before the generated baseUrl first reads the preferences
     private val preferences = getPreferences {
-        CustomUrlPreferences.migrate(this, "custom_domain", "https://tuktukhd.com")
+        CustomUrlPreferences.migrate(this, "custom_domain", "https://www.tuktukcinemas.com")
     }
 
     override val supportsLatest = true
@@ -57,22 +61,46 @@ abstract class Tuktukcinema :
     )
 
     // ============================== Popular ===============================
-    override fun popularAnimeSelector(): String = "div.Block--Item, div.Small--Box"
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
+        response.useAsJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
+    }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/main/", headers)
+    private fun popularAnimeSelector(): String = "div.Block--Item, div.Small--Box"
 
-    override fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/main/", headers)
+
+    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
         title = element.select("a").attr("title").let { editTitle(it, details = true) }
         thumbnail_url = element.selectFirst("img")?.getImageUrl()
         setUrlWithoutDomain(element.select("a").attr("abs:href"))
     }
 
-    override fun popularAnimeNextPageSelector(): String = "div.pagination ul.page-numbers li a.next"
+    private fun popularAnimeNextPageSelector(): String = "div.pagination ul.page-numbers li a.next"
+
+    private fun Document.toAnimesPage(selector: String, nextPageSelector: String?, from: (Element) -> SAnime): AnimesPage = AnimesPage(select(selector).map(from), nextPageSelector?.let { selectFirst(it) } != null)
 
     // ============================== Episodes ==============================
-    override fun episodeListSelector(): String = "section.allseasonss div.Block--Item"
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.newCall(GET(getAnimeUrl(anime), headers)).awaitSuccess().useAsJsoup().let(::animeDetailsParse).apply { url = anime.url }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) {
+            client.newCall(GET(getAnimeUrl(anime), headers)).awaitSuccess().use(::episodeParse)
+        } else {
+            episodes
+        },
+    )
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodeListSelector(): String = "section.allseasonss div.Block--Item"
+
+    private fun episodeParse(response: Response): List<SEpisode> {
         val document = response.useAsJsoup()
         val url = response.request.url.toString()
         val seasonsDOM = document.select(episodeListSelector())
@@ -105,13 +133,13 @@ abstract class Tuktukcinema :
         }
     }
 
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
-
     // ============================ Video Links =============================
 
-    override fun videoListSelector(): String = "ul li.server--item"
+    private fun videoListSelector(): String = "ul li.server--item"
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(getEpisodeUrl(episode), headers)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         return document.select(videoListSelector()).parallelCatchingFlatMapBlocking {
             val url = it.attr("data-link").substringBefore("0REL0Y").reversed()
@@ -174,12 +202,14 @@ abstract class Tuktukcinema :
         ).reversed()
     }
 
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
     // =============================== Search ===============================
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
+        response.useAsJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
+    }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotBlank()) {
+    private fun searchAnimeSelector(): String = popularAnimeSelector()
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotBlank()) {
         GET("$baseUrl/?s=$query&page=$page", headers)
     } else {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
@@ -216,12 +246,12 @@ abstract class Tuktukcinema :
         GET(url.toString(), headers)
     }
 
-    override fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
+    private fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
 
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
+    private fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    private fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
         genre = document.select("div.catssection li a")
             .mapNotNull { it.text().takeIf(String::isNotBlank)?.translateGenre()?.trim() }
             .joinToString()
@@ -311,13 +341,17 @@ abstract class Tuktukcinema :
     private fun String.translateGenre(): String = genreTranslations[this] ?: this
 
     // =============================== Latest ===============================
-    override fun latestUpdatesSelector(): String = popularAnimeSelector()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
+        response.useAsJsoup().toAnimesPage(latestUpdatesSelector(), latestUpdatesNextPageSelector(), ::latestUpdatesFromElement)
+    }
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/recent/page/$page/", headers)
+    private fun latestUpdatesSelector(): String = popularAnimeSelector()
 
-    override fun latestUpdatesFromElement(element: Element): SAnime = popularAnimeFromElement(element)
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/recent/page/$page/", headers)
 
-    override fun latestUpdatesNextPageSelector(): String = popularAnimeNextPageSelector()
+    private fun latestUpdatesFromElement(element: Element): SAnime = popularAnimeFromElement(element)
+
+    private fun latestUpdatesNextPageSelector(): String = popularAnimeNextPageSelector()
 
     // ============================ Filters =============================
 
