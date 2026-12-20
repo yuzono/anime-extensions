@@ -31,6 +31,7 @@ import kotlinx.serialization.json.put
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.util.Locale
 
 @Source
@@ -395,18 +396,25 @@ abstract class Hanime :
         episodes: List<SEpisode>,
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
-    ): SAnimeUpdate {
-        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        val hits = fetchSearchHits()
-        val slug = extractSlugFromUrl(anime.url)
-        return SAnimeUpdate(
-            anime = if (fetchDetails) buildAnimeFromSlug(hits, slug) ?: anime else anime,
-            episodes = if (fetchEpisodes) episodeList(hits, slug, anime.title) else episodes,
-        )
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            fetchSearchHits()
+            buildAnimeFromSlug(extractSlugFromUrl(anime.url))?.apply { url = anime.url } ?: anime
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) fetchEpisodeList(anime) else episodes,
+    )
+
+    private fun detailsParse(response: Response): SAnime {
+        val slug = response.request.url.pathSegments.lastOrNull()
+            ?.takeUnless { it.isBlank() }
+            ?: return SAnime.create()
+        return buildAnimeFromSlug(slug) ?: SAnime.create()
     }
 
-    private fun buildAnimeFromSlug(hits: List<HitsModel>, slug: String): SAnime? {
-        val hit = hits.firstOrNull { it.slug == slug } ?: return null
+    private fun buildAnimeFromSlug(slug: String): SAnime? {
+        val hit = cachedSearchHits?.firstOrNull { it.slug == slug } ?: return null
         return SAnime.create().apply {
             title = getTitle(hit.name)
             thumbnail_url = hit.coverUrl
@@ -426,6 +434,8 @@ abstract class Hanime :
         val videos = fetchHandshakeVideos(slug)
         return videos.toHosterList()
     }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
     /**
      * Fetch video streams via POST /api/v11/handshake on auth.hanime.tv.
@@ -529,9 +539,11 @@ abstract class Hanime :
      * The v8 franchise API is gone, so episodes are derived from the cached
      * search dataset by grouping videos that share the same series title.
      */
-    private fun episodeList(hits: List<HitsModel>, slug: String, title: String): List<SEpisode> {
+    private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
+        val hits = fetchSearchHits()
+        val slug = extractSlugFromUrl(anime.url)
         val current = hits.firstOrNull { it.slug == slug }
-            ?: return listOf(singleEpisode(slug, title))
+            ?: return listOf(singleEpisode(slug, anime.title))
 
         val seriesName = getTitle(current.name)
         val titleFormat = preferences.getString(PREF_EP_TITLE_FORMAT_KEY, PREF_EP_TITLE_FORMAT_DEFAULT) ?: PREF_EP_TITLE_FORMAT_DEFAULT
