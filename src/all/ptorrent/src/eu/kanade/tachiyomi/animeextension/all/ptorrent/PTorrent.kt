@@ -34,6 +34,7 @@ import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.SocketTimeoutException
+import java.net.URLEncoder
 import java.util.Locale
 
 @Source
@@ -160,11 +161,11 @@ abstract class PTorrent :
     // ============================== Episodes ==============================
     private suspend fun episodesParse(response: Response): List<SEpisode> {
         val document = response.asJsoup()
-        val downloadPageUrl = document.selectFirst("div.download-container a.download-button")?.absUrl("href")
-            ?.takeIf { it.isNotEmpty() } ?: throw Exception("No Torrent Found!")
+        val downloadPageUrl = document.selectFirst("div.download-container a.download-button")?.hrefOrNull()
+            ?: throw Exception("No Torrent Found!")
         val downloadPage = client.get(downloadPageUrl).use { it.asJsoup() }
-        val torrentFileUrl = downloadPage.selectFirst("a.download-button")?.absUrl("href")
-            ?.takeIf { it.isNotEmpty() } ?: throw Exception("No Torrent Found!")
+        val torrentFileUrl = downloadPage.selectFirst("a.download-button")?.hrefOrNull()
+            ?: throw Exception("No Torrent Found!")
 
         val torrent = try {
             withContext(Dispatchers.IO) { TorrentUtils.getTorrentInfo(torrentFileUrl, "torrent") }
@@ -173,7 +174,8 @@ abstract class PTorrent :
         }
         val torrentMagnetLink = "magnet:?xt=urn:btih:${torrent.hash}&dn=${torrent.hash}"
         val torrentTrackers = (fetchTrackers() + torrent.trackers.filter { it.isNotBlank() })
-            .joinToString("") { "&tr=$it" }
+            .distinct()
+            .joinToString("") { "&tr=" + URLEncoder.encode(it, "UTF-8") }
         val fileNameOnly = preferences.getBoolean(IS_FILENAME_KEY, IS_FILENAME_DEFAULT)
         var episodeNumber = 1F
         return torrent.files
@@ -191,6 +193,9 @@ abstract class PTorrent :
                 }
             }.reversed()
     }
+
+    // absUrl resolves an empty href to the page itself
+    private fun Element.hrefOrNull(): String? = attr("href").takeIf { it.isNotBlank() }?.let { absUrl("href") }
 
     private val validVideoExtensions = setOf("mp4", "mov", "avi", "wmv", "mkv", "flv", "webm", "mpeg", "mpg", "mts", "vob", "ts")
 
