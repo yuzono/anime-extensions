@@ -307,6 +307,8 @@ abstract class SushiAnimes :
             val srcdocVideos = if (nestedIframes.isNotEmpty()) {
                 parseIframeVideos(nestedIframes)
             } else {
+                emptyList()
+            }.ifEmpty {
                 parseScriptVideos(srcdocBody, title)
             }
             if (srcdocVideos.isNotEmpty()) return srcdocVideos
