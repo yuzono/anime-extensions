@@ -15,6 +15,8 @@ import aniyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -22,7 +24,8 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.catchingFlatMapBlocking
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
@@ -30,12 +33,13 @@ import keiyoushi.utils.parseAs
 import okhttp3.FormBody
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import kotlin.math.ceil
 
 @Source
 abstract class Doramasyt :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -62,8 +66,7 @@ abstract class Doramasyt :
         )
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
+    private fun detailsParse(document: Document): SAnime {
         val animeDetails = SAnime.create().apply {
             title = document.selectFirst(".flex-column h1.text-capitalize")?.text() ?: ""
             description = document.selectFirst(".h-100 .mb-3 p")?.text()
@@ -80,9 +83,25 @@ abstract class Doramasyt :
         return animeDetails
     }
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/doramas?p=$page", headers)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val document = client.newCall(GET("$baseUrl${anime.url}", headers)).awaitSuccess().use { it.asJsoup() }
+        return SAnimeUpdate(
+            anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodesFromDocument(document) else episodes,
+        )
+    }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularRequest(page: Int) = GET("$baseUrl/doramas?p=$page", headers)
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val elements = document.select(".ficha_efecto a")
         val nextPage = document.select(".pagination [rel=\"next\"]").any()
@@ -96,23 +115,26 @@ abstract class Doramasyt :
         return AnimesPage(animeList, nextPage)
     }
 
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    private fun latestParse(response: Response) = popularParse(response)
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/emision?p=$page", headers)
+    private fun latestRequest(page: Int) = GET("$baseUrl/emision?p=$page", headers)
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = DoramasytFilters.getSearchParameters(filters)
         return when {
             query.isNotBlank() -> GET("$baseUrl/buscar?q=$query", headers)
             params.filter.isNotBlank() -> GET("$baseUrl/doramas${params.getQuery()}&p=$page", headers)
-            else -> popularAnimeRequest(page)
+            else -> popularRequest(page)
         }
     }
 
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
+    private fun searchParse(response: Response) = popularParse(response)
+
+    private fun episodesFromDocument(document: Document): List<SEpisode> {
         val token = document.select("meta[name='csrf-token']").attr("content")
         val capListLink = document.select(".caplist").attr("data-ajax")
         val referer = document.location()
@@ -169,7 +191,9 @@ abstract class Doramasyt :
         return client.newCall(requestEp).awaitSuccess().parseAs<EpisodeInfoDto>()
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET("$baseUrl${episode.url}", headers)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videosParse(response: Response): List<Video> {
         val document = response.asJsoup()
         return document.select("[data-player]")
             .map { String(Base64.decode(it.attr("data-player"), Base64.DEFAULT)) }

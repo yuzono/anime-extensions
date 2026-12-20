@@ -26,7 +26,7 @@ import org.jsoup.nodes.Element
 abstract class Animenix : DooPlay() {
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/ratings/$page")
+    override fun popularRequest(page: Int) = GET("$baseUrl/ratings/$page")
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
@@ -37,7 +37,7 @@ abstract class Animenix : DooPlay() {
     // ============================== Episodes ==============================
     override val episodeMovieText = "Película"
 
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val players = response.useAsJsoup().select("li.dooplay_player_option")
         return players.parallelCatchingFlatMapBlocking { player ->
             val link = getPlayerUrl(player)
@@ -80,12 +80,12 @@ abstract class Animenix : DooPlay() {
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/ver/page/$page", headers)
+    override fun latestRequest(page: Int) = GET("$baseUrl/ver/page/$page", headers)
 
     override fun latestUpdatesNextPageSelector() = "div.pagination > *:last-child:not(span):not(.current)"
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = AnimenixFilters.getSearchParameters(filters)
         val path = when {
             params.genre.isNotBlank() -> {

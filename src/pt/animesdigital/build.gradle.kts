@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Animes Digital"
-    versionCode = 11
+    versionCode = 12
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
