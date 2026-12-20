@@ -11,6 +11,8 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -20,8 +22,9 @@ import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.LazyMutable
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.applicationContext
 import keiyoushi.utils.delegate
@@ -29,6 +32,7 @@ import keiyoushi.utils.getPreferencesLazy
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.Interceptor
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
@@ -41,7 +45,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @Source
 abstract class MyReadingManga :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     /*
@@ -74,7 +78,7 @@ abstract class MyReadingManga :
         )
     }
 
-    override val client = network.client.newBuilder()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .addInterceptor { chain ->
             val request = chain.request()
             val headers = request.headers.newBuilder().apply {
@@ -84,7 +88,6 @@ abstract class MyReadingManga :
             chain.proceed(request.newBuilder().headers(headers).build())
         }
         .addInterceptor(::loginInterceptor)
-        .build()
 
     override val supportsLatest = true
 
@@ -160,21 +163,27 @@ abstract class MyReadingManga :
     /*
      *  ========== Popular - Random ==========
      */
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/popular/popular-videos", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeNextPageSelector() = null
-    override fun popularAnimeSelector() = ".wpp-list li:has(img[src*=vlcsnap])"
-    override fun popularAnimeFromElement(element: Element) = buildAnime(element.select(".wpp-post-title").first()!!, element.select(".wpp-thumbnail").first())
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/popular/popular-videos", headers)
+
+    private fun popularAnimeNextPageSelector() = null
+    private fun popularAnimeSelector() = ".wpp-list li:has(img[src*=vlcsnap])"
+    private fun popularAnimeFromElement(element: Element) = buildAnime(element.select(".wpp-post-title").first()!!, element.select(".wpp-thumbnail").first())
+    private fun popularParse(response: Response): AnimesPage {
         cacheAssistant()
-        return super.popularAnimeParse(response)
+        return response.asJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
     }
+
+    private fun Document.toAnimesPage(selector: String, nextPageSelector: String?, from: (Element) -> SAnime): AnimesPage = AnimesPage(select(selector).map(from), nextPageSelector?.let { selectFirst(it) } != null)
 
     /*
      * ========== Latest ==========
      */
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
     @SuppressLint("DefaultLocale")
-    override fun latestUpdatesRequest(page: Int): Request {
+    private fun latestRequest(page: Int): Request {
         val uri = Uri.parse(baseUrl).buildUpon()
             .appendQueryParameter("ep_filter_lang", latestLang.lowercase())
             .appendQueryParameter("ep_filter_category", "video")
@@ -185,15 +194,17 @@ abstract class MyReadingManga :
         return GET(uri.toString(), headers)
     }
 
-    override fun latestUpdatesNextPageSelector(): String? = "li.pagination-next"
-    override fun latestUpdatesSelector() = "article.category-video"
-    override fun latestUpdatesFromElement(element: Element) = buildAnime(element.select("a.entry-title-link").first()!!, element.select("a.entry-image-link img").first())
-    override fun latestUpdatesParse(response: Response) = searchAnimeParse(response)
+    private fun latestUpdatesNextPageSelector(): String? = "li.pagination-next"
+    private fun latestUpdatesSelector() = "article.category-video"
+    private fun latestUpdatesFromElement(element: Element) = buildAnime(element.select("a.entry-title-link").first()!!, element.select("a.entry-image-link img").first())
+    private fun latestParse(response: Response) = searchParse(response)
 
     /*
      * ========== Search ==========
      */
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
 
         val uri = Uri.parse("$baseUrl/page/$page/").buildUpon()
@@ -205,12 +216,12 @@ abstract class MyReadingManga :
         return GET(uri.toString(), headers)
     }
 
-    override fun searchAnimeNextPageSelector(): String? = "li.pagination-next"
-    override fun searchAnimeSelector() = "article.category-video"
-    override fun searchAnimeFromElement(element: Element) = buildAnime(element.select("a.entry-title-link").first()!!, element.select("a.entry-image-link img").first())
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchAnimeNextPageSelector(): String? = "li.pagination-next"
+    private fun searchAnimeSelector() = "article.category-video"
+    private fun searchAnimeFromElement(element: Element) = buildAnime(element.select("a.entry-title-link").first()!!, element.select("a.entry-image-link img").first())
+    private fun searchParse(response: Response): AnimesPage {
         cacheAssistant()
-        return super.searchAnimeParse(response)
+        return response.asJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
     }
 
     /*
@@ -255,13 +266,27 @@ abstract class MyReadingManga :
     }
 
     // Anime Details
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) details(anime).apply { url = anime.url } else anime,
+        episodes = if (fetchEpisodes) {
+            client.newCall(GET(getAnimeUrl(anime), headers)).awaitSuccess().use(::episodeParse)
+        } else {
+            episodes
+        },
+    )
+
+    private suspend fun details(anime: SAnime): SAnime {
         val needCover = anime.thumbnail_url?.let { url ->
             client.newCall(GET(url, headers)).await().use { !it.isSuccessful }
         } ?: true
 
-        val response = client.newCall(animeDetailsRequest(anime)).awaitSuccess()
-        return animeDetailsParse(response.asJsoup(), needCover).apply { initialized = true }
+        val response = client.newCall(GET(getAnimeUrl(anime), headers)).awaitSuccess()
+        return animeDetailsParse(response.asJsoup(), needCover)
     }
 
     private suspend fun animeDetailsParse(document: Document, needCover: Boolean = true): SAnime = SAnime.create().apply {
@@ -296,15 +321,13 @@ abstract class MyReadingManga :
         }
     }
 
-    override fun animeDetailsParse(document: Document) = throw UnsupportedOperationException()
-
     /*
      * ========== Building episodes from element ==========
      */
-    override fun episodeListSelector() = "a[class=page-numbers]"
+    private fun episodeListSelector() = "a[class=page-numbers]"
 
     @SuppressLint("DefaultLocale")
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodeParse(response: Response): List<SEpisode> {
         val document = response.asJsoup()
         val episodes = mutableListOf<SEpisode>()
 
@@ -334,20 +357,18 @@ abstract class MyReadingManga :
         return episode
     }
 
-    override fun episodeFromElement(element: Element) = throw UnsupportedOperationException()
-
     /*
      * ========== Building videos from element ==========
      */
 
-    override fun videoListSelector(): String = "div.video-container-ads video source"
+    private fun videoListSelector(): String = "div.video-container-ads video source"
 
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
-    override fun videoUrlParse(response: Response): String = response.asJsoup().selectFirst(videoListSelector())?.attr("src")
+    private fun videoUrlFromResponse(response: Response): String = response.asJsoup().selectFirst(videoListSelector())?.attr("src")
         ?: throw Exception("No video URL found")
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(getEpisodeUrl(episode), headers)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         if (!response.isSuccessful) {
             if (response.code == 403) {
                 throw Exception("Download the episode before watching (Error 403)")
@@ -355,7 +376,7 @@ abstract class MyReadingManga :
             throw Exception("Failed to fetch video list: HTTP ${response.code}")
         }
 
-        val videoUrl = videoUrlParse(response)
+        val videoUrl = videoUrlFromResponse(response)
         if (videoUrl.isEmpty()) return emptyList()
 
         val cookieManager = CookieManager.getInstance()

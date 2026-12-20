@@ -7,13 +7,17 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.catchingFlatMap
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
@@ -27,18 +31,22 @@ import org.jsoup.nodes.Element
 
 @Source
 abstract class Hentaijk :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
     private val preferences by getPreferencesLazy()
 
-    override fun popularAnimeSelector(): String = "div.col-lg-12 div.list"
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
+        val document = response.asJsoup()
+        // The old source declared "uwu" as its next-page selector, which never matches.
+        AnimesPage(document.select("div.col-lg-12 div.list").map(::popularFromElement), false)
+    }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/top/")
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/top/")
 
-    override fun popularAnimeFromElement(element: Element): SAnime {
+    private fun popularFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         anime.setUrlWithoutDomain(
             element.select("div#conb a").attr("href"),
@@ -49,12 +57,8 @@ abstract class Hentaijk :
         return anime
     }
 
-    override fun popularAnimeNextPageSelector(): String = "uwu"
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesFromDocument(pageBody: Document, episodeLink: String): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
-        val episodeLink = response.request.url
-        val pageBody = response.asJsoup()
         val scriptText = pageBody.selectFirst("script:containsData(var invertir =)")!!.data()
         val animeId = scriptText.substringAfter("'/ajax/last_episode/", "")
             .substringBefore("/',", "")
@@ -110,11 +114,25 @@ abstract class Hentaijk :
         return episodes.reversed()
     }
 
-    override fun episodeListSelector() = throw UnsupportedOperationException()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val response = client.newCall(GET("$baseUrl${anime.url}", headers)).awaitSuccess()
+        val episodeLink = response.request.url.toString()
+        val document = response.use { it.asJsoup() }
+        return SAnimeUpdate(
+            anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodesFromDocument(document, episodeLink) else episodes,
+        )
+    }
 
-    override fun episodeFromElement(element: Element) = throw UnsupportedOperationException()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET("$baseUrl${episode.url}", headers)).awaitSuccess().use(::videosParse).toHosterList()
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videosParse(response: Response): List<Video> {
         val document = response.asJsoup()
         val episodeLink = response.request.url.toString()
         return document.select("div.col-lg-12.rounded.bg-servers.text-white.p-3.mt-2 a").parallelCatchingFlatMapBlocking {
@@ -186,10 +204,6 @@ abstract class Hentaijk :
         }
     }
 
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
     override fun List<Video>.sortVideos(): List<Video> = try {
         val videoSorted = this.sortedWith(
             compareBy<Video> { it.videoTitle.replace("[0-9]".toRegex(), "") }.thenByDescending { getNumberFromString(it.videoTitle) },
@@ -207,7 +221,7 @@ abstract class Hentaijk :
 
     private fun getNumberFromString(epsStr: String): String = epsStr.filter { it.isDigit() }.ifEmpty { "0" }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
 
@@ -218,25 +232,9 @@ abstract class Hentaijk :
         }
     }
 
-    override fun searchAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(
-            element.select("div.anime__item a").attr("href"),
-        )
-        anime.title = element.select("div.anime__item div#ainfo div.title").text()
-        anime.thumbnail_url = element.select("div.anime__item a div").attr("data-setbg")
-        anime.description = element.select("div.anime__item#ainfo p").text()
-        return anime
-    }
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
 
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
-
-    override fun searchAnimeSelector(): String = ".anime__page__content #botones ~ .row"
-
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        return parseSearchJson(response)
-        // return super.searchAnimeParse(response)
-    }
+    private fun searchParse(response: Response): AnimesPage = parseSearchJson(response)
 
     private fun parseSearchJson(jsonLine: Response): AnimesPage {
         val animeList = mutableListOf<SAnime>()
@@ -271,7 +269,7 @@ abstract class Hentaijk :
         return AnimesPage(animeList, hasNextPage)
     }
 
-    override fun animeDetailsParse(document: Document): SAnime {
+    private fun detailsParse(document: Document): SAnime {
         val anime = SAnime.create()
         anime.thumbnail_url = document.selectFirst("div.col-lg-3 div.anime__details__pic.set-bg")!!.attr("data-setbg")
         anime.title = document.selectFirst("div.anime__details__text div.anime__details__title h3")!!.text()
@@ -299,9 +297,17 @@ abstract class Hentaijk :
         else -> SAnime.UNKNOWN
     }
 
-    override fun latestUpdatesNextPageSelector(): String = "div.container div.navigation a.text.nav-next"
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
+        val document = response.asJsoup()
+        AnimesPage(
+            document.select("div.card.mb-3.custom_item2").map(::latestFromElement),
+            document.select("div.container div.navigation a.text.nav-next").any(),
+        )
+    }
 
-    override fun latestUpdatesFromElement(element: Element): SAnime {
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/directorio/$page/?filtro=fecha&tipo=none&estado=none&fecha=none&temporada=none&orden=desc")
+
+    private fun latestFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         anime.setUrlWithoutDomain(
             element.select("div.row.g-0 div.col-md-5.custom_thumb2 a").attr("href"),
@@ -311,10 +317,6 @@ abstract class Hentaijk :
         anime.description = element.select("div.row.g-0 div.col-md-7 div.card-body p.card-text.synopsis").text()
         return anime
     }
-
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/directorio/$page/?filtro=fecha&tipo=none&estado=none&fecha=none&temporada=none&orden=desc")
-
-    override fun latestUpdatesSelector(): String = "div.card.mb-3.custom_item2"
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("La busqueda por texto ignora el filtro"),
