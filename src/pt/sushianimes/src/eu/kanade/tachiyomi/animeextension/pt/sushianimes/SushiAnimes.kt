@@ -305,7 +305,7 @@ abstract class SushiAnimes :
             val srcdocDoc = Jsoup.parse(srcdocBody, baseUrl)
             val nestedIframes = srcdocDoc.select("iframe[src]")
             val srcdocVideos = if (nestedIframes.isNotEmpty()) {
-                parseIframeVideos(nestedIframes)
+                runCatching { parseIframeVideos(nestedIframes) }.getOrDefault(emptyList())
             } else {
                 emptyList()
             }.ifEmpty {
