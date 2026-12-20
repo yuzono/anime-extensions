@@ -19,6 +19,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -88,19 +89,25 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
             .build()
 
         val token = aes(Cipher.ENCRYPT_MODE, host, slug.toByteArray()).toHex()
-        val tracking = client.newCall(GET("$origin/api/stream/tracking?c=$token&transport=body", apiHeaders))
-            .await()
-            .use { if (it.isSuccessful) it.header("x-tracking") else null }
-            ?: return emptyList()
-        val stream = aes(Cipher.DECRYPT_MODE, host, tracking.decodeHex())
-            .toString(Charsets.UTF_8)
-            .parseAs<TrackingDto>()
-            .stream
+        val stream = try {
+            val tracking = client.newCall(GET("$origin/api/stream/tracking?c=$token&transport=body", apiHeaders))
+                .await()
+                .use { if (it.isSuccessful) it.header("x-tracking") else null }
+                ?: return emptyList()
+            aes(Cipher.DECRYPT_MODE, host, tracking.decodeHex())
+                .toString(Charsets.UTF_8)
+                .parseAs<TrackingDto>()
+                .stream
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return emptyList()
+        }
 
         // The `tiktok` and `tiktok_alt` playlists serve MPEG-TS segments behind an image header,
         // which the app's player can't read, so only the plain sources are kept
         val hlsUrl = stream.hls?.takeIf(String::isNotBlank)
-        val directUrl = stream.direct?.takeIf { it.isNotBlank() && it != hlsUrl }
+        val directUrl = stream.direct?.toHttpUrlOrNull()?.toString()?.takeIf { it != hlsUrl }
         if (hlsUrl == null && directUrl == null) return emptyList()
 
         val subtitleList = try {

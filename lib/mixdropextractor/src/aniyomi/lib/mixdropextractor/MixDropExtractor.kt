@@ -6,6 +6,7 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.lib.autoUnpacker
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.net.URLDecoder
 
@@ -35,7 +36,8 @@ class MixDropExtractor(private val client: OkHttpClient) {
             .substringBefore("\"")
             .takeIf(String::isNotBlank)
             ?.let { if (it.startsWith("//")) "https:$it" else it }
-            ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            ?.toHttpUrlOrNull()
+            ?.toString()
             ?: return emptyList()
 
         val subs = unpacked.substringAfter("Core.remotesub=\"").substringBefore('"')
