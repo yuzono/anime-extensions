@@ -146,7 +146,7 @@ abstract class Javgg :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        val document = client.newCall(GET(baseUrl + anime.url, headers)).await().use { it.asJsoup() }
+        val document = client.get(baseUrl + anime.url, headers).useAsJsoup()
         return SAnimeUpdate(
             anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
             episodes = if (fetchEpisodes) episodesParse(document) else episodes,
@@ -164,10 +164,8 @@ abstract class Javgg :
         )
     }
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).await().use(::hostersParse)
-
-    private fun hostersParse(response: Response): List<Hoster> {
-        val document = response.asJsoup()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(baseUrl + episode.url, headers).useAsJsoup()
         return document.select(".dooplay_player_option").mapNotNull { option ->
             val numOpt = option.attr("data-nume").ifEmpty { return@mapNotNull null }
             val iframe = document.selectFirst("#source-player-$numOpt iframe") ?: return@mapNotNull null
