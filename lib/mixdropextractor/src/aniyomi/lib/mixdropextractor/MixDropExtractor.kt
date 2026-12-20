@@ -4,9 +4,9 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import keiyoushi.lib.unpacker.Unpacker
+import keiyoushi.lib.autoUnpacker
 import okhttp3.Headers
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.net.URLDecoder
 
@@ -19,56 +19,36 @@ class MixDropExtractor(private val client: OkHttpClient) {
         referer: String = DEFAULT_REFERER,
     ): List<Video> {
         val targetUrl = normalizeUrl(url)
-        val host = try {
-            targetUrl.toHttpUrl().host
-        } catch (_: Exception) {
-            "mixdrop.ag"
-        }
-
-        val effectiveReferer = if (referer.isNotBlank() && referer != DEFAULT_REFERER) {
-            referer
-        } else {
-            "https://$host/"
-        }
-
+        // Dead mirrors redirect nowhere, so refer to the embed's own (normalized) host by default
+        val effectiveReferer = referer.takeUnless { it.isBlank() || it == DEFAULT_REFERER }
+            ?: targetUrl.toHttpUrlOrNull()?.let { "https://${it.host}/" }
+            ?: DEFAULT_REFERER
         val headers = Headers.headersOf(
             "Referer",
             effectiveReferer,
             "User-Agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
         )
-
-        val doc = try {
-            client.newCall(GET(targetUrl, headers)).execute().asJsoup()
-        } catch (_: Exception) {
-            return emptyList()
-        }
-
+        val doc = runCatching { client.newCall(GET(targetUrl, headers)).execute().asJsoup() }
+            .getOrNull() ?: return emptyList()
         val unpacked = doc.selectFirst("script:containsData(eval):containsData(MDCore)")
             ?.data()
-            ?.let(Unpacker::unpack)
+            ?.let(::firstPackedCall)
+            ?.let(::autoUnpacker)
+            // Values may be single-quoted, which stay escaped after unpacking
+            ?.replace("\\'", "\"")
             ?: return emptyList()
 
-        val rawVideoUrl = MDCORE_WURL_REGEX.find(unpacked)?.groupValues?.get(1)
-            ?: unpacked.substringAfter("Core.wurl=\"", "").substringBefore("\"").takeIf { it.isNotBlank() }
+        val videoUrl = unpacked.substringAfter("Core.wurl=\"", "")
+            .substringBefore("\"")
+            .takeIf(String::isNotBlank)
+            ?.let { if (it.startsWith("//")) "https:$it" else it }
+            ?.takeIf { it.toHttpUrlOrNull() != null }
             ?: return emptyList()
 
-        val videoUrl = when {
-            rawVideoUrl.startsWith("https://") || rawVideoUrl.startsWith("http://") -> rawVideoUrl
-            rawVideoUrl.startsWith("//") -> "https:$rawVideoUrl"
-            else -> "https://$rawVideoUrl"
-        }
-
-        val rawSub = MDCORE_SUB_REGEX.find(unpacked)?.groupValues?.get(1)
-            ?: unpacked.substringAfter("Core.remotesub=\"", "").substringBefore('"').takeIf { it.isNotBlank() }
-
-        val subs = rawSub
-            ?.takeIf(String::isNotBlank)
-            ?.let {
-                runCatching {
-                    listOf(Track(URLDecoder.decode(it, "utf-8"), "sub"))
-                }.getOrDefault(emptyList())
-            }
+        val subs = unpacked.substringAfter("Core.remotesub=\"", "").substringBefore('"')
+            .takeIf(String::isNotBlank)
+            ?.let { runCatching { listOf(Track(URLDecoder.decode(it, "utf-8"), "sub")) }.getOrNull() }
             ?: emptyList()
 
         val quality = buildString {
@@ -76,14 +56,7 @@ class MixDropExtractor(private val client: OkHttpClient) {
             if (lang.isNotBlank()) append("($lang)")
         }
 
-        return listOf(
-            Video(
-                videoUrl = videoUrl,
-                videoTitle = quality,
-                headers = headers,
-                subtitleTracks = subs + externalSubs,
-            ),
-        )
+        return listOf(Video(videoUrl = videoUrl, videoTitle = quality, headers = headers, subtitleTracks = subs + externalSubs))
     }
 
     fun videosFromUrl(
@@ -93,19 +66,24 @@ class MixDropExtractor(private val client: OkHttpClient) {
         externalSubs: List<Track> = emptyList(),
         referer: String = DEFAULT_REFERER,
     ) = videoFromUrl(url, lang, prefix, externalSubs, referer)
-
-    private fun normalizeUrl(url: String): String = url
-        .replace("mixdrop.co", "mixdrop.ag")
-        .replace("mixdrop.to", "mixdrop.ag")
-        .replace("mixdrop.sx", "mixdrop.ag")
-        .replace("mixdrop.bz", "mixdrop.ag")
-        .replace("mixdrop.ch", "mixdrop.ag")
-        .replace("/f/", "/e/")
-
-    companion object {
-        private val MDCORE_WURL_REGEX = Regex("""Core\.wurl\s*=\s*["']([^"']+)["']""")
-        private val MDCORE_SUB_REGEX = Regex("""Core\.remotesub\s*=\s*["']([^"']+)["']""")
-    }
 }
 
 private const val DEFAULT_REFERER = "https://mixdrop.ag/"
+
+private val DEAD_MIRROR_REGEX = Regex("""mixdrop\.(co|to|sx|bz|ch)\b""")
+
+// Old mirrors no longer resolve; file pages (/f/) need the embed page (/e/) for the player script
+private fun normalizeUrl(url: String): String = url
+    .replace(DEAD_MIRROR_REGEX, "mixdrop.ag")
+    .replace("/f/", "/e/")
+
+private const val PACKED_START = "eval(function(p,a,c,k,e,"
+private const val PACKED_END = ".split('|'),0,{}))"
+
+// The unpacker's payload match is greedy, so a later packed call on the same line would replace
+// the player's dictionary: keep only the first call.
+private fun firstPackedCall(script: String): String {
+    val start = script.indexOf(PACKED_START).takeIf { it >= 0 } ?: return script
+    val end = script.indexOf(PACKED_END, start).takeIf { it >= 0 } ?: return script
+    return script.substring(start, end + PACKED_END.length)
+}
