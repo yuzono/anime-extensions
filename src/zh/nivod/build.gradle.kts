@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Nivod"
-    versionCode = 2
+    versionCode = 3
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "泥视频"

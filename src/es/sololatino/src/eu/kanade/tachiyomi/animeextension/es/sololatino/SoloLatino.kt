@@ -46,11 +46,11 @@ import java.util.Locale
 abstract class SoloLatino : DooPlay() {
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/tendencias/page/$page")
+    override fun popularRequest(page: Int) = GET("$baseUrl/tendencias/page/$page")
 
     override fun popularAnimeSelector() = "article.item"
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/pelicula/estrenos/page/$page", headers)
+    override fun latestRequest(page: Int) = GET("$baseUrl/pelicula/estrenos/page/$page", headers)
 
     override fun latestUpdatesNextPageSelector() = popularAnimeNextPageSelector()
 
@@ -66,7 +66,7 @@ abstract class SoloLatino : DooPlay() {
 
     override fun popularAnimeNextPageSelector(): String = "div.pagMovidy a"
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    override fun episodesParse(response: Response): List<SEpisode> {
         val doc = response.useAsJsoup()
         val seasonList = doc.select("div#seasons div.se-c")
         return if (seasonList.isEmpty()) {
@@ -107,15 +107,13 @@ abstract class SoloLatino : DooPlay() {
         setUrlWithoutDomain(href)
     }
 
-    override fun videoListSelector() = "li.dooplay_player_option"
-
     override val episodeMovieText = "Película"
 
     override val episodeSeasonPrefix = "Temporada"
     override val prefQualityTitle = "Calidad preferida"
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val path = response.use { it.request.url.toString() }
         val links = mutableListOf<Pair<String, String>>()
 
@@ -425,7 +423,7 @@ abstract class SoloLatino : DooPlay() {
 
     override fun searchAnimeSelector() = popularAnimeSelector()
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = SoloLatinoFilters.getSearchParameters(filters)
         val path = when {
             params.genre.isNotBlank() -> {
