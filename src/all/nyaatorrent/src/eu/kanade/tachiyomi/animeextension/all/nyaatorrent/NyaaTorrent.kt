@@ -155,7 +155,14 @@ abstract class NyaaTorrent :
         val document = client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { it.asJsoup() }
 
         return SAnimeUpdate(
-            anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+            anime = if (fetchDetails) {
+                detailsParse(document).apply {
+                    url = anime.url
+                    if (title.isEmpty()) title = anime.title
+                }
+            } else {
+                anime
+            },
             episodes = if (fetchEpisodes) episodesParse(document) else episodes,
         )
     }
@@ -163,7 +170,7 @@ abstract class NyaaTorrent :
     private fun detailsParse(document: Document): SAnime {
         val anime = SAnime.create()
 
-        document.selectFirst("h3.panel-title")?.text()?.let { anime.title = it }
+        anime.title = document.selectFirst("h3.panel-title")?.text().orEmpty()
         val category = document.select("div.panel-body > div:nth-child(1) > div:nth-child(2)").text()
         val seeders = document.select("div.panel-body > div:nth-child(2) > div:nth-child(4)").text()
         val leechers = document.select("div.panel-body > div:nth-child(3) > div:nth-child(4) > span").text()
