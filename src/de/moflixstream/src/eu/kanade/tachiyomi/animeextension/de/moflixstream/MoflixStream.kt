@@ -19,12 +19,16 @@ import eu.kanade.tachiyomi.animeextension.de.moflixstream.extractors.UnpackerExt
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
@@ -33,7 +37,7 @@ import okhttp3.Response
 
 @Source
 abstract class MoflixStream :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = false
@@ -45,12 +49,14 @@ abstract class MoflixStream :
     private val apiUrl = "$baseUrl/api/v1"
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET(
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int) = GET(
         "$apiUrl/channel/345?returnContentOnly=true&restriction=&order=rating:desc&paginate=simple&perPage=50&query=&page=$page",
         headers = Headers.headersOf("referer", "$baseUrl/movies?order=rating%3Adesc"),
     )
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val pagination = response.parseAs<PopularPaginationDto>().pagination
 
         val animeList = pagination.data.parseItems()
@@ -58,25 +64,43 @@ abstract class MoflixStream :
         return AnimesPage(animeList, hasNextPage)
     }
 
-    // =============================== Latest ===============================
-    override fun latestUpdatesParse(response: Response) = throw UnsupportedOperationException()
-
-    override fun latestUpdatesRequest(page: Int) = throw UnsupportedOperationException()
-
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList) = GET(
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList) = GET(
         "$apiUrl/search/$query?query=$query",
         headers = Headers.headersOf("referer", "$baseUrl/search/$query"),
     )
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val data = response.parseAs<SearchDto>()
         val animeList = data.results.parseItems()
         return AnimesPage(animeList, false)
     }
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(response: Response) = SAnime.create().apply {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedAnime = detailsParse(response).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsParse(response: Response) = SAnime.create().apply {
         val data = response.parseAs<AnimeDetailsDto>().title
 
         setUrlWithoutDomain("$apiUrl/titles/${data.id}?$ANIME_URL_QUERIES")
@@ -87,7 +111,7 @@ abstract class MoflixStream :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val data = response.parseAs<EpisodePageDto>()
         val id = data.title.id
         val seasonsUrl = "$apiUrl/titles/$id/seasons"
@@ -137,13 +161,15 @@ abstract class MoflixStream :
     }
 
     // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videosParse).toHosterList()
+
     private val streamtapeExtractor by lazy { StreamTapeExtractor(client) }
     private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
     private val vidguardExtractor by lazy { VidGuardExtractor(client) }
     private val streamwishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val luluExtractor by lazy { UnpackerExtractor(client, headers) }
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videosParse(response: Response): List<Video> {
         val selection = preferences.getStringSet(PREF_HOSTER_SELECTION_KEY, PREF_HOSTER_SELECTION_DEFAULT)!!
         val data = response.parseAs<VideoResponseDto>().run { episode ?: title }
 

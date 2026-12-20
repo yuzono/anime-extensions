@@ -14,12 +14,16 @@ import aniyomi.lib.youruploadextractor.YourUploadExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
@@ -27,11 +31,12 @@ import keiyoushi.utils.useAsJsoup
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import java.net.URLEncoder
 
 @Source
 abstract class VerAnime :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -40,9 +45,11 @@ abstract class VerAnime :
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/animes/page/$page/?orderby=popular", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/animes/page/$page/?orderby=popular", headers)
+
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
         val elements = document.select(".anime-card a, article a")
         val nextPage = document.select(".pagination .next, a.next").any()
@@ -65,37 +72,54 @@ abstract class VerAnime :
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/animes/page/$page/", headers)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/animes/page/$page/", headers)
+
+    private fun latestParse(response: Response): AnimesPage = popularParse(response)
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotBlank()) {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String): Request = if (query.isNotBlank()) {
         val encodedQuery = URLEncoder.encode(query, "UTF-8")
         GET("$baseUrl/page/$page/?s=$encodedQuery", headers)
     } else {
-        popularAnimeRequest(page)
+        popularRequest(page)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
+    private fun searchParse(response: Response): AnimesPage = popularParse(response)
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.useAsJsoup()
-        return SAnime.create().apply {
-            title = document.selectFirst("h1")?.text()?.trim() ?: "Anime"
-            description =
-                document.selectFirst(".anime-hero-description, .sinopsis, .description, p.desc, .info p, .pelicula-overview p")?.text()
-            genre = document.select("a[href*=\"categoria\"]").map { it.text().trim() }.distinct().joinToString()
-            status = parseStatus(
-                document.selectFirst("div.anime-info-label:contains(Estado) span, div.anime-info-label:contains(Estado), .status")
-                    ?.text()?.replace("Estado", "", true)?.trim(),
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        return client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val document = response.useAsJsoup()
+            SAnimeUpdate(
+                anime = if (fetchDetails) detailsParse(document, response.request.url.toString()).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) episodesParse(document, response.request.url.toString()) else episodes,
             )
-            if (status == SAnime.UNKNOWN && response.request.url.toString().contains("/pelicula/")) {
-                status = SAnime.COMPLETED
-            }
+        }
+    }
+
+    private fun detailsParse(document: Document, pageUrl: String): SAnime = SAnime.create().apply {
+        title = document.selectFirst("h1")?.text()?.trim() ?: "Anime"
+        description =
+            document.selectFirst(".anime-hero-description, .sinopsis, .description, p.desc, .info p, .pelicula-overview p")?.text()
+        genre = document.select("a[href*=\"categoria\"]").map { it.text().trim() }.distinct().joinToString()
+        status = parseStatus(
+            document.selectFirst("div.anime-info-label:contains(Estado) span, div.anime-info-label:contains(Estado), .status")
+                ?.text()?.replace("Estado", "", true)?.trim(),
+        )
+        if (status == SAnime.UNKNOWN && pageUrl.contains("/pelicula/")) {
+            status = SAnime.COMPLETED
         }
     }
 
@@ -107,8 +131,7 @@ abstract class VerAnime :
 
     // ============================== Episodes ==============================
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.useAsJsoup()
+    private fun episodesParse(document: Document, pageUrl: String): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
 
         // Some series group episodes into seasons
@@ -140,7 +163,7 @@ abstract class VerAnime :
             episodes.add(
                 SEpisode.create().apply {
                     name = "Película"
-                    setUrlWithoutDomain(response.request.url.toString())
+                    setUrlWithoutDomain(pageUrl)
                     episode_number = 1f
                 },
             )
@@ -180,7 +203,9 @@ abstract class VerAnime :
 
     // ============================ Video Links =============================
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videosParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val iframes = document.select("iframe[src], iframe[data-src]")
 

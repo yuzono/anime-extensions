@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AniHQ"
-    versionCode = 5
+    versionCode = 6
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
@@ -24,4 +24,5 @@ yuzono {
 dependencies {
     implementation(project(":lib:voeextractor"))
     implementation(project(":lib:pixeldrainextractor"))
+    implementation(project(":lib:uqloadextractor"))
 }

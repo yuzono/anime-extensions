@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "Animerco"
-    versionCode = 61
+    versionCode = 64
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "ar"
-        baseUrl = "https://zeta.animerco.org"
+        baseUrl = "https://jet.animerco.org"
     }
 }
 

@@ -19,7 +19,7 @@ abstract class JetAnime : DooPlay() {
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int) = GET(baseUrl, headers)
+    override fun popularRequest(page: Int) = GET(baseUrl, headers)
 
     override fun popularAnimeSelector(): String = "aside#dtw_content_views-2 div.dtw_content > article"
 
@@ -40,7 +40,7 @@ abstract class JetAnime : DooPlay() {
 
     // =============================== Search ===============================
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    override fun searchParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val url = response.request.url.toString()
 
@@ -124,7 +124,7 @@ abstract class JetAnime : DooPlay() {
         .followSslRedirects(false)
         .build()
 
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val players = response.asJsoup().select("ul#playeroptionsul li")
 
         val videoList = players.mapNotNull { player ->
