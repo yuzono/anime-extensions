@@ -5,21 +5,21 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 
 @Serializable
-data class Uses(
+class Uses(
     @SerialName("search_params") val searchParams: List<String>? = null,
     val params: List<String>? = null,
     val dependencies: List<String>? = null,
 )
 
 @Serializable
-data class Node(
+class Node(
     val type: String,
     val data: JsonArray? = null,
     val uses: Uses? = null,
 )
 
 @Serializable
-data class HentailaJsonDto(
+class HentailaJsonDto(
     val type: String,
     val nodes: List<Node?>,
 )
