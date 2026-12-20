@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "KickAssAnime"
-    versionCode = 65
+    versionCode = 66
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "en"

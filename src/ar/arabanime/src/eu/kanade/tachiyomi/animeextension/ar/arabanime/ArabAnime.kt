@@ -11,25 +11,30 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import uy.kohesive.injekt.injectLazy
 
 @Source
 abstract class ArabAnime :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -39,9 +44,11 @@ abstract class ArabAnime :
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/api?page=$page")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/api?page=$page")
+
+    private fun popularParse(response: Response): AnimesPage {
         val responseJson = json.decodeFromString<PopularAnimeResponse>(response.body.string())
         val animeList = responseJson.Shows.mapNotNull {
             runCatching {
@@ -58,9 +65,11 @@ abstract class ArabAnime :
     }
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET(baseUrl)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    private fun latestRequest(page: Int) = GET(baseUrl)
+
+    private fun latestParse(response: Response): AnimesPage {
         val latestEpisodes = response.asJsoup().select("div.as-episode")
         val animeList = latestEpisodes.map {
             SAnime.create().apply {
@@ -76,7 +85,9 @@ abstract class ArabAnime :
     }
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotEmpty()) {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotEmpty()) {
         val body = FormBody.Builder().add("searchq", query).build()
         POST("$baseUrl/searchq", body = body)
     } else {
@@ -86,9 +97,9 @@ abstract class ArabAnime :
         GET("$baseUrl/api?order=$order&type=$type&stat=$status&tags=&page=$page")
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         return if (response.body.contentType() == "application/json".toMediaType()) {
-            popularAnimeParse(response)
+            popularParse(response)
         } else {
             val searchResult = response.asJsoup().select("div.show")
             val animeList = searchResult.map {
@@ -127,8 +138,25 @@ abstract class ArabAnime :
     private class StatusFilter : QueryPartFilter("الحالة", STATUS_LIST)
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(response: Response): SAnime {
-        val showData = response.asJsoup().selectFirst("div#data")!!
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+
+        client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val document = response.asJsoup()
+            return SAnimeUpdate(
+                anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) episodesFromDocument(document) else episodes,
+            )
+        }
+    }
+
+    private fun detailsParse(document: Document): SAnime {
+        val showData = document.selectFirst("div#data")!!
             .text()
             .decodeBase64()
 
@@ -148,8 +176,8 @@ abstract class ArabAnime :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val showData = response.asJsoup().selectFirst("div#data")
+    private fun episodesFromDocument(document: Document): List<SEpisode> {
+        val showData = document.selectFirst("div#data")
             ?.text()
             ?.decodeBase64()
             ?: return emptyList()
@@ -165,7 +193,9 @@ abstract class ArabAnime :
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         val watchData = response.asJsoup().selectFirst("div#datawatch")
             ?.text()
             ?.decodeBase64()

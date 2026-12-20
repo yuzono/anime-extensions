@@ -11,12 +11,16 @@ import eu.kanade.tachiyomi.animeextension.de.movie4k.extractors.VidozaExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -31,7 +35,7 @@ import okhttp3.Response
 
 @Source
 abstract class Movie4k :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     private val apiUrl = "https://api.movie4k.stream"
@@ -45,9 +49,13 @@ abstract class Movie4k :
         ignoreUnknownKeys = true
     }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$apiUrl/data/browse/?lang=2&keyword=&year=&rating=&votes=&genre=&country=&cast=&directors=&type=movies&order_by=trending&page=$page", headers = Headers.headersOf("if-none-match", ""))
+    // ============================== Popular ==============================
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularRequest(page: Int): Request = GET("$apiUrl/data/browse/?lang=2&keyword=&year=&rating=&votes=&genre=&country=&cast=&directors=&type=movies&order_by=trending&page=$page", headers = Headers.headersOf("if-none-match", ""))
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage {
         val responseString = response.body.string()
         return parsePopularAnimeJson(responseString)
     }
@@ -72,11 +80,70 @@ abstract class Movie4k :
         return AnimesPage(animeList, hasNextPage)
     }
 
-    // episodes
+    // =============================== Search ===============================
 
-    override fun episodeListRequest(anime: SAnime): Request = GET(apiUrl + anime.url, headers = Headers.headersOf("if-none-match", ""))
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request = GET("$apiUrl/data/browse/?lang=2&keyword=$query&year=&rating=&votes=&genre=&country=&cast=&directors=&type=&order_by=&page=$page", headers = Headers.headersOf("if-none-match", ""))
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchParse(response: Response): AnimesPage {
+        val responseString = response.body.string()
+        return parseSearchAnimeJson(responseString)
+    }
+
+    private fun parseSearchAnimeJson(jsonLine: String?): AnimesPage {
+        val jsonData = jsonLine ?: return AnimesPage(emptyList(), false)
+        val jObject = json.decodeFromString<JsonObject>(jsonData)
+        val pager = jObject["pager"]!!.jsonObject
+        val lastPage = pager.jsonObject["endPage"]!!.jsonPrimitive.int
+        val page = pager.jsonObject["currentPage"]!!.jsonPrimitive.int
+        val hasNextPage = page < lastPage
+        val array = jObject["movies"]!!.jsonArray
+        val animeList = mutableListOf<SAnime>()
+        for (item in array) {
+            val anime = SAnime.create()
+            anime.title = item.jsonObject["title"]!!.jsonPrimitive.content
+            val animeId = item.jsonObject["_id"]!!.jsonPrimitive.content
+            anime.setUrlWithoutDomain("$apiUrl/data/watch/?_id=$animeId")
+            if (item.jsonObject["tv"]!!.jsonPrimitive.int == 1) {
+                anime.thumbnail_url = "https://image.tmdb.org/t/p/w300" + (
+                    item.jsonObject["poster_path_season"]?.jsonPrimitive?.content
+                        ?: ""
+                    )
+            } else {
+                anime.thumbnail_url = "https://image.tmdb.org/t/p/w300" + (
+                    item.jsonObject["poster_path"]?.jsonPrimitive?.content
+                        ?: ""
+                    )
+            }
+            animeList.add(anime)
+        }
+        return AnimesPage(animeList, hasNextPage)
+    }
+
+    // =========================== Anime Details ============================
+
+    private fun detailsRequest(anime: SAnime): Request = GET(apiUrl + anime.url, headers = Headers.headersOf("if-modified-since", ""))
+
+    private fun detailsParse(response: Response): SAnime {
+        val responseString = response.body.string()
+        return parseAnimeDetailsParseJson(responseString)
+    }
+
+    private fun parseAnimeDetailsParseJson(jsonLine: String?): SAnime {
+        val anime = SAnime.create()
+        val jsonData = jsonLine ?: return anime
+        val jObject = json.decodeFromString<JsonObject>(jsonData)
+        anime.title = jObject.jsonObject["title"]!!.jsonPrimitive.content
+        anime.description = jObject.jsonObject["storyline"]!!.jsonPrimitive.content
+        return anime
+    }
+
+    // ============================== Episodes ==============================
+
+    private fun episodeRequest(anime: SAnime): Request = GET(apiUrl + anime.url, headers = Headers.headersOf("if-none-match", ""))
+
+    private fun episodeParse(response: Response): List<SEpisode> {
         val responseString = response.body.string()
         return parseEpisodePage(responseString)
     }
@@ -109,14 +176,37 @@ abstract class Movie4k :
         return episodeList.reversed()
     }
 
-    // Video Extractor
+    // ========================== Anime & Episode Updates ==========================
 
-    override fun videoListRequest(episode: SEpisode): Request {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodeParse)
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    // ============================ Video Links =============================
+
+    private fun videoRequest(episode: SEpisode): Request {
         val url = episode.url.replace("&e=${episode.episode_number.toInt()}", "")
         return GET(apiUrl + url, headers = Headers.headersOf("if-none-match", "", "e", episode.episode_number.toInt().toString()))
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         val limit = if (preferences.getBoolean("limit_qualities", true)) {
             15
         } else {
@@ -321,70 +411,7 @@ abstract class Movie4k :
         return this
     }
 
-    // Search
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = GET("$apiUrl/data/browse/?lang=2&keyword=$query&year=&rating=&votes=&genre=&country=&cast=&directors=&type=&order_by=&page=$page", headers = Headers.headersOf("if-none-match", ""))
-
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val responseString = response.body.string()
-        return parseSearchAnimeJson(responseString)
-    }
-
-    private fun parseSearchAnimeJson(jsonLine: String?): AnimesPage {
-        val jsonData = jsonLine ?: return AnimesPage(emptyList(), false)
-        val jObject = json.decodeFromString<JsonObject>(jsonData)
-        val pager = jObject["pager"]!!.jsonObject
-        val lastPage = pager.jsonObject["endPage"]!!.jsonPrimitive.int
-        val page = pager.jsonObject["currentPage"]!!.jsonPrimitive.int
-        val hasNextPage = page < lastPage
-        val array = jObject["movies"]!!.jsonArray
-        val animeList = mutableListOf<SAnime>()
-        for (item in array) {
-            val anime = SAnime.create()
-            anime.title = item.jsonObject["title"]!!.jsonPrimitive.content
-            val animeId = item.jsonObject["_id"]!!.jsonPrimitive.content
-            anime.setUrlWithoutDomain("$apiUrl/data/watch/?_id=$animeId")
-            if (item.jsonObject["tv"]!!.jsonPrimitive.int == 1) {
-                anime.thumbnail_url = "https://image.tmdb.org/t/p/w300" + (
-                    item.jsonObject["poster_path_season"]?.jsonPrimitive?.content
-                        ?: ""
-                    )
-            } else {
-                anime.thumbnail_url = "https://image.tmdb.org/t/p/w300" + (
-                    item.jsonObject["poster_path"]?.jsonPrimitive?.content
-                        ?: ""
-                    )
-            }
-            animeList.add(anime)
-        }
-        return AnimesPage(animeList, hasNextPage)
-    }
-
-    // Details
-
-    override fun animeDetailsRequest(anime: SAnime): Request = GET(apiUrl + anime.url, headers = Headers.headersOf("if-modified-since", ""))
-
-    override fun animeDetailsParse(response: Response): SAnime {
-        val responseString = response.body.string()
-        return parseAnimeDetailsParseJson(responseString)
-    }
-
-    private fun parseAnimeDetailsParseJson(jsonLine: String?): SAnime {
-        val anime = SAnime.create()
-        val jsonData = jsonLine ?: return anime
-        val jObject = json.decodeFromString<JsonObject>(jsonData)
-        anime.title = jObject.jsonObject["title"]!!.jsonPrimitive.content
-        anime.description = jObject.jsonObject["storyline"]!!.jsonPrimitive.content
-        return anime
-    }
-
-    // Latest
-
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-
-    // Preferences
+    // ============================ Preferences =============================
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         val hosterPref = ListPreference(screen.context).apply {
