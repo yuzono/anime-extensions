@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "AnimeToast"
-    versionCode = 38
+    versionCode = 39
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "de"

@@ -34,19 +34,17 @@ import java.text.Normalizer
 abstract class VerPelisTop : DooPlay() {
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET(baseUrl)
+    override fun popularRequest(page: Int) = GET(baseUrl)
 
     override fun popularAnimeSelector() = "#featured-titles article > div.poster"
 
     override fun popularAnimeNextPageSelector() = null
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/online/page/$page")
+    override fun latestRequest(page: Int) = GET("$baseUrl/online/page/$page")
 
     override fun latestUpdatesSelector() = "#archive-content article > div.poster"
 
     override fun latestUpdatesNextPageSelector() = "#nextpagination"
-
-    override fun videoListSelector() = "li.dooplay_player_option" // ul#playeroptionsul
 
     override val episodeMovieText = "Película"
 
@@ -77,7 +75,7 @@ abstract class VerPelisTop : DooPlay() {
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val players = document.select("ul#playeroptionsul li")
         return players.catchingFlatMapBlocking { player ->
@@ -169,14 +167,14 @@ abstract class VerPelisTop : DooPlay() {
         fun toUriPart() = vals[state].second
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.filterIsInstance<GenreFilter>().firstOrNull()
 
         return when {
             query.isNotBlank() -> GET("$baseUrl/?s=$query", headers)
             genreFilter?.let { it.state != 0 } == true -> GET("$baseUrl/${genreFilter.toUriPart()}/page/$page")
-            else -> popularAnimeRequest(page)
+            else -> popularRequest(page)
         }
     }
 
