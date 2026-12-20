@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "VeoHentai"
-    versionCode = 2
+    versionCode = 3
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "es"

@@ -7,13 +7,16 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
@@ -28,6 +31,7 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.text.SimpleDateFormat
@@ -42,14 +46,12 @@ enum class FilterUpdateState {
 
 @Source
 abstract class Hanime1 :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
     override val supportsLatest: Boolean
         get() = true
 
-    override val client = network.client.newBuilder()
-        .addInterceptor(::checkFiltersInterceptor)
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(::checkFiltersInterceptor)
 
     private val preferences by getPreferencesLazy()
 
@@ -58,7 +60,28 @@ abstract class Hanime1 :
         SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedAnime = detailsParse(response).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsParse(response: Response): SAnime {
         val doc = response.useAsJsoup()
         return SAnime.create().apply {
             genre = doc.select(".single-video-tag").not("[data-toggle]").eachText()
@@ -91,7 +114,7 @@ abstract class Hanime1 :
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val jsoup = response.useAsJsoup()
         val nodes = jsoup.select("#playlist-scroll").first()!!.select(">div")
         return nodes.mapIndexed { index, element ->
@@ -108,7 +131,9 @@ abstract class Hanime1 :
         }
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         val doc = response.useAsJsoup()
         val sourceList = doc.select("video source")
         val preferQuality = preferences.getString(PREF_KEY_VIDEO_QUALITY, DEFAULT_QUALITY)
@@ -125,13 +150,9 @@ abstract class Hanime1 :
             }
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = searchAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(searchRequest(page, "", AnimeFilterList())).awaitSuccess().use(::searchParse)
 
-    override fun latestUpdatesRequest(page: Int) = searchAnimeRequest(page, "", AnimeFilterList())
-
-    override fun popularAnimeParse(response: Response): AnimesPage = searchAnimeParse(response)
-
-    override fun popularAnimeRequest(page: Int) = searchAnimeRequest(page, "", AnimeFilterList(HotFilter))
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(searchRequest(page, "", AnimeFilterList(HotFilter))).awaitSuccess().use(::searchParse)
 
     /**
      * On the details page, the episode title is calculated as `SEpisode.name.removePrefix(SAnime.title)`.
@@ -140,7 +161,9 @@ abstract class Hanime1 :
      */
     private fun String.appendInvisibleChar(): String = "${this}\u200B"
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchParse(response: Response): AnimesPage {
         val jsoup = response.useAsJsoup()
         val nodes = jsoup.select(".horizontal-row .video-item-container:not(:has(a.video-link[target]))")
         val list = if (nodes.isNotEmpty()) {
@@ -165,7 +188,7 @@ abstract class Hanime1 :
         return AnimesPage(list, nextPage.isNotEmpty())
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val searchUrl = baseUrl.toHttpUrl().newBuilder().addPathSegment("search")
         if (query.isNotEmpty()) {
             searchUrl.addQueryParameter("query", query)

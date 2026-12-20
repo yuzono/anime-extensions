@@ -4,23 +4,28 @@ import android.content.SharedPreferences
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import uy.kohesive.injekt.injectLazy
 
 @Source
-abstract class Jable : AnimeHttpLegacySource() {
+abstract class Jable : AniSource() {
     override val supportsLatest: Boolean
         get() = true
 
@@ -28,39 +33,19 @@ abstract class Jable : AnimeHttpLegacySource() {
     private val json by injectLazy<Json>()
     private var tagsUpdated = false
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}?lang=${lang.toRequestLang()}", headers)
+    // =============================== Popular ==============================
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val doc = response.asJsoup()
-        return SAnime.create().apply {
-            val info = doc.select(".info-header")
-            title = info.select(".header-left h4").text()
-            author = info.select(".header-left .model")
-                .joinToString { it.select("span[title]").attr("title") }
-            genre = doc.select(".tags a").joinToString { it.text() }
-            update_strategy = AnimeUpdateStrategy.ONLY_FETCH_ONCE
-            status = SAnime.COMPLETED
-            description = info.select(".header-right").text()
-        }
-    }
+    private fun popularRequest(page: Int) = searchRequest("hot", page, popularFilter)
 
-    override fun episodeListParse(response: Response) = throw UnsupportedOperationException()
+    private fun popularParse(response: Response): AnimesPage = latestParse(response)
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = listOf(
-        SEpisode.create().apply {
-            name = "Episode"
-            url = anime.url
-        },
-    )
+    // =============================== Latest ===============================
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun videoListParse(response: Response): List<Video> {
-        val doc = response.asJsoup()
-        val videoUrl = doc.selectFirst("script:containsData(var hlsUrl)")!!.data()
-            .substringAfter("var hlsUrl = '").substringBefore("'")
-        return listOf(Video(videoUrl = videoUrl, videoTitle = "Default"))
-    }
+    private fun latestRequest(page: Int) = searchRequest("latest-updates", page, latestFilter)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    private fun latestParse(response: Response): AnimesPage {
         val doc = response.asJsoup()
         if (!tagsUpdated) {
             tagsUpdated = preferences.saveTags(
@@ -82,15 +67,12 @@ abstract class Jable : AnimeHttpLegacySource() {
         )
     }
 
-    override fun latestUpdatesRequest(page: Int) = searchRequest("latest-updates", page, latestFilter)
+    // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
 
-    override fun popularAnimeParse(response: Response): AnimesPage = latestUpdatesParse(response)
+    private fun searchParse(response: Response) = latestParse(response)
 
-    override fun popularAnimeRequest(page: Int) = searchRequest("hot", page, popularFilter)
-
-    override fun searchAnimeParse(response: Response) = latestUpdatesParse(response)
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotEmpty()) {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotEmpty()) {
         searchRequest(
             "search/$query",
             page,
@@ -140,6 +122,56 @@ abstract class Jable : AnimeHttpLegacySource() {
         return GET(urlBuilder.build())
     }
 
+    // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            val document = client.newCall(detailsRequest(anime)).awaitSuccess().use { it.asJsoup() }
+            detailsParse(document).apply { url = anime.url }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            listOf(
+                SEpisode.create().apply {
+                    name = "Episode"
+                    url = anime.url
+                },
+            )
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}?lang=${lang.toRequestLang()}", headers)
+
+    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
+        val info = document.select(".info-header")
+        title = info.select(".header-left h4").text()
+        author = info.select(".header-left .model")
+            .joinToString { it.select("span[title]").attr("title") }
+        genre = document.select(".tags a").joinToString { it.text() }
+        update_strategy = AnimeUpdateStrategy.ONLY_FETCH_ONCE
+        status = SAnime.COMPLETED
+        description = info.select(".header-right").text()
+    }
+
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
+        val doc = response.asJsoup()
+        val videoUrl = doc.selectFirst("script:containsData(var hlsUrl)")!!.data()
+            .substringAfter("var hlsUrl = '").substringBefore("'")
+        return listOf(Video(videoUrl = videoUrl, videoTitle = "Default"))
+    }
+
+    // =============================== Filters ==============================
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         SortFilter(
             intl.filterPopularSortTitle,
