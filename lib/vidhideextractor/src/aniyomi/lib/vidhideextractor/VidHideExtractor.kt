@@ -14,7 +14,6 @@ import keiyoushi.utils.parseAs
 import keiyoushi.utils.toHex
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -98,11 +97,10 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
             .parseAs<TrackingDto>()
             .stream
 
-        val sources = if (stream.prefer == "hls") {
-            listOf("hls" to stream.hls, "tiktok" to stream.tiktok, "tiktok_alt" to stream.tiktokAlt, "direct" to stream.direct)
-        } else {
-            listOf("tiktok" to stream.tiktok, "tiktok_alt" to stream.tiktokAlt, "hls" to stream.hls, "direct" to stream.direct)
-        }.mapNotNull { (kind, url) -> url?.takeIf(String::isNotBlank)?.let { kind to it } }
+        // The `tiktok` and `tiktok_alt` playlists serve MPEG-TS segments behind an image header,
+        // which the app's player can't read, so only the plain sources are kept
+        val sources = listOf("hls" to stream.hls, "direct" to stream.direct)
+            .mapNotNull { (kind, url) -> url?.takeIf(String::isNotBlank)?.let { kind to it } }
             .distinctBy { it.second }
 
         val subtitleList = try {
@@ -164,9 +162,6 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
 
     @Serializable
     private class StreamDto(
-        val prefer: String? = null,
-        val tiktok: String? = null,
-        @SerialName("tiktok_alt") val tiktokAlt: String? = null,
         val hls: String? = null,
         val direct: String? = null,
     )
