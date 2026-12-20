@@ -32,6 +32,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -182,21 +183,37 @@ abstract class Javgg :
         }.sortHosters()
     }
 
+    // The embed host decides; the option's label only names hosts it doesn't know (vidjavgg.xyz, abjav.xyz).
     // Null for servers fetchVideoList has no extractor for (dood, f4scom, ...).
     private fun serverName(url: String, rawServer: String): String? {
-        val server = rawServer.lowercase()
-        return when {
-            "vidara" in url || "vidara" in server -> "Vidara"
-            "streamhg" in url || "streamhg" in server -> "StreamHG"
-            listOf("earnvid", "vidhide", "streamhide", "guccihide", "streamvid").any { it in url } || "vidhide" in server -> "VidHide"
-            listOf("streamwish", "wishembed", "strwish", "wishfast", "dwish").any { it in url } || "wish" in server -> "StreamWish"
-            "filelions" in url || "fviplions" in url || "lion" in server -> "FileLions"
-            "voe" in url || "voe" in server -> "Voe"
-            "ok.ru" in url || "okru" in server -> "Okru"
-            "yourupload" in url || "yourupload" in server -> "YourUpload"
-            "turboplay" in url || "turboplay" in server -> "TurboPlay"
-            else -> null
-        }
+        val host = url.toHttpUrlOrNull()?.host ?: return null
+        return hostServer(host) ?: labelServer(rawServer.lowercase())
+    }
+
+    private fun hostServer(host: String): String? = when {
+        "vidara" in host || "gasobni" in host -> "Vidara"
+        "streamhg" in host -> "StreamHG"
+        listOf("earnvid", "vidhide", "streamhide", "guccihide", "streamvid").any { it in host } -> "VidHide"
+        listOf("streamwish", "wishembed", "strwish", "wishfast", "dwish").any { it in host } -> "StreamWish"
+        "filelions" in host || "fviplions" in host -> "FileLions"
+        "voe" in host -> "Voe"
+        host == "ok.ru" || host.endsWith(".ok.ru") -> "Okru"
+        "yourupload" in host -> "YourUpload"
+        "turboplay" in host -> "TurboPlay"
+        else -> null
+    }
+
+    private fun labelServer(server: String): String? = when {
+        "vidara" in server -> "Vidara"
+        "streamhg" in server -> "StreamHG"
+        "vidhide" in server -> "VidHide"
+        "wish" in server -> "StreamWish"
+        "lion" in server -> "FileLions"
+        "voe" in server -> "Voe"
+        "okru" in server -> "Okru"
+        "yourupload" in server -> "YourUpload"
+        "turboplay" in server -> "TurboPlay"
+        else -> null
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
