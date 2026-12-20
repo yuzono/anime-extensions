@@ -10,6 +10,9 @@ import aniyomi.lib.vkextractor.VkExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -17,7 +20,8 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.useAsJsoup
@@ -30,7 +34,7 @@ import org.jsoup.nodes.Element
 
 @Source
 abstract class AsiaLiveAction :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = false
@@ -58,9 +62,12 @@ abstract class AsiaLiveAction :
         private val ALL_VIDEOS_REGEX = Regex("var\\s+allVideos\\s*=\\s*(\\{.*?\\});", RegexOption.DOT_MATCHES_ALL)
     }
 
-    override fun popularAnimeSelector(): String = "ul.navegacion-grid li"
+    // ============================== Popular ===============================
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage()
+    }
 
-    override fun popularAnimeRequest(page: Int): Request {
+    private fun popularRequest(page: Int): Request {
         val url = if (page == 1) {
             "$baseUrl/navegacion/"
         } else {
@@ -69,7 +76,12 @@ abstract class AsiaLiveAction :
         return GET(url, headers)
     }
 
-    override fun popularAnimeFromElement(element: Element): SAnime {
+    private fun Document.toAnimesPage(): AnimesPage = AnimesPage(
+        select("ul.navegacion-grid li").map(::popularAnimeFromElement),
+        selectFirst(popularAnimeNextPageSelector()) != null,
+    )
+
+    private fun popularAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         val link = element.selectFirst("a")!!
         anime.setUrlWithoutDomain(link.attr("href"))
@@ -79,9 +91,30 @@ abstract class AsiaLiveAction :
         return anime
     }
 
-    override fun popularAnimeNextPageSelector(): String = ".paginado a:has(i.fa-angle-right)"
+    private fun popularAnimeNextPageSelector(): String = ".paginado a:has(i.fa-angle-right)"
 
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        return client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val document = response.asJsoup()
+            SAnimeUpdate(
+                anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) {
+                    document.select(episodeListSelector()).map(::episodeFromElement).reversed()
+                } else {
+                    episodes
+                },
+            )
+        }
+    }
+
+    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
         thumbnail_url = document.selectFirst("div.Poster")?.attr("style")?.extractBackgroundUrl()
             ?: document.selectFirst("figure img")?.attr("abs:src")?.getHdImg()
         document.selectFirst("h2.Title, h1.Title")?.text()?.let { title = it }
@@ -101,11 +134,9 @@ abstract class AsiaLiveAction :
         }
     }
 
-    override fun episodeListParse(response: Response) = super.episodeListParse(response).reversed()
+    private fun episodeListSelector() = "div.lista-episodios div.episodio-unico"
 
-    override fun episodeListSelector() = "div.lista-episodios div.episodio-unico"
-
-    override fun episodeFromElement(element: Element): SEpisode {
+    private fun episodeFromElement(element: Element): SEpisode {
         val link = element.selectFirst("a") ?: throw Exception("Episode link not found")
         val episode = SEpisode.create()
         episode.setUrlWithoutDomain(link.attr("href"))
@@ -137,7 +168,12 @@ abstract class AsiaLiveAction :
             .toList()
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode): Request = GET(baseUrl + episode.url, headers)
+
+    private fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
 
         val scriptData = document.selectFirst("script:containsData(var allVideos)")?.data()
@@ -208,10 +244,6 @@ abstract class AsiaLiveAction :
         else -> emptyList()
     }
 
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
         val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
@@ -224,7 +256,12 @@ abstract class AsiaLiveAction :
         ).reversed()
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage()
+    }
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
 
@@ -241,7 +278,7 @@ abstract class AsiaLiveAction :
                 if (page > 1) urlBuilder.addQueryParameter("pagina", page.toString())
                 GET(urlBuilder.build(), headers)
             }
-            else -> popularAnimeRequest(page)
+            else -> popularRequest(page)
         }
     }
 
@@ -281,20 +318,6 @@ abstract class AsiaLiveAction :
     private open class UriPartFilter(displayName: String, val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
         fun toUriPart() = vals[state].second
     }
-
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
-
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
-
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
-
-    override fun latestUpdatesNextPageSelector() = popularAnimeNextPageSelector()
-
-    override fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
-
-    override fun latestUpdatesRequest(page: Int) = popularAnimeRequest(page)
-
-    override fun latestUpdatesSelector() = popularAnimeSelector()
 
     private fun Array<String>.any(url: String): Boolean = this.any { url.contains(it, ignoreCase = true) }
 
