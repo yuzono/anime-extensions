@@ -12,17 +12,11 @@ yuzono {
 
     source {
         lang = "ar"
-        baseUrl {
-            mirrors(
-                "https://www.witanime.net",
-                "https://witanime.site",
-            )
-        }
+        baseUrl = "https://witanime.site"
     }
 }
 
 dependencies {
-    implementation(project(":lib:cloudflareinterceptor"))
     implementation(project(":lib:dailymotionextractor"))
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:mp4uploadextractor"))
