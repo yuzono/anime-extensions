@@ -41,8 +41,7 @@ abstract class Hanime :
 
     override val supportsLatest = true
 
-    override fun headersBuilder() = Headers.Builder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+    override fun headersBuilder() = super.headersBuilder()
         .add("Accept-Language", "en-US,en;q=0.9")
         .add("Origin", "https://hanime.tv")
         .add("Referer", "https://hanime.tv/")
@@ -98,7 +97,7 @@ abstract class Hanime :
         "webview" -> WebViewSignatureProvider()
         "wasm" -> {
             val binary = runCatching {
-                withContext(Dispatchers.IO) { HanimeWasmBinary.fetchWasmBinary(client) }
+                withContext(Dispatchers.IO) { HanimeWasmBinary.fetchWasmBinary(client, headers["User-Agent"]!!) }
             }.getOrNull()
             if (binary != null) {
                 ChicorySignatureProvider(binary)
