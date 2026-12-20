@@ -240,13 +240,11 @@ abstract class BLZone :
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).await().use(::hostersParse)
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        return try {
-            withContext(Dispatchers.IO) { serverVideoResolver(hoster.hosterUrl) }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            emptyList()
-        }
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = try {
+        withContext(Dispatchers.IO) { serverVideoResolver(hoster.hosterUrl) }
+    } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        emptyList()
     }
 
     private fun serverVideoResolver(url: String): List<Video> = when {
