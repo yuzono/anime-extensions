@@ -241,6 +241,8 @@ abstract class Animerco :
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        // Vidrco servers come with their videos
+        hoster.videoList?.let { return it }
         val url = hoster.hosterUrl
         // Most of these extractors block, so keep them off the caller's thread
         return withContext(Dispatchers.IO) {
