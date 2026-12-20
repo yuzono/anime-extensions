@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Egy Dead"
-    versionCode = 32
+    versionCode = 34
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "ar"
@@ -18,6 +18,11 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:doodextractor"))
+    implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:megamaxmultiserver"))
     implementation(project(":lib:mixdropextractor"))
     implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:uqloadextractor"))
+    implementation(project(":lib:vidhideextractor"))
+    implementation(project(":lib:voeextractor"))
 }

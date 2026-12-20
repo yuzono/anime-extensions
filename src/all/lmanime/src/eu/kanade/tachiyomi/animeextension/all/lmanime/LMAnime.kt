@@ -20,7 +20,7 @@ abstract class LMAnime : AnimeStream() {
     // ============================ Video Links =============================
     override val prefQualityValues = listOf("144p", "288p", "480p", "720p", "1080p")
 
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val items = response.useAsJsoup().select(videoListSelector())
         val allowed = preferences.allowedLangsPref
         return items

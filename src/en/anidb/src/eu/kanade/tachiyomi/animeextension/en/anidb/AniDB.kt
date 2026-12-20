@@ -12,11 +12,14 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeSeasonUpdate
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingMapNotNull
@@ -24,27 +27,26 @@ import keiyoushi.utils.parseAs
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
 @Source
 abstract class AniDB :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val supportsRelatedAnimes = true
+    override val hasRelatedAnime = true
 
-    override val disableRelatedAnimesBySearch = true
+    override val relatedAnimeBySearch = false
 
     private val preferences by getPreferencesLazy()
 
     private val deviceModel by lazy { preferences.kyotoDeviceModel() }
 
-    override val client = network.client.newBuilder()
-        .addInterceptor(KyotoInterceptor { deviceModel })
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(KyotoInterceptor { deviceModel })
 
     private val playlistUtils by lazy {
         PlaylistUtils(client, headers)
@@ -59,17 +61,13 @@ abstract class AniDB :
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = getSectionAnime(POPULAR_SECTION)
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/api/home", headers)
-
-    override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/api/home", headers)
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = getPostsPage(latestUpdatesRequest(page))
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getPostsPage(latestRequest(page))
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/api/latest?page=$page", headers)
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/api/latest?page=$page", headers)
 
     // =============================== Search ===============================
 
@@ -85,10 +83,10 @@ abstract class AniDB :
             if (section != null && !section.isDefault()) return getSectionAnime(section.toUriPart())
         }
 
-        return getPostsPage(searchAnimeRequest(page, query, filters))
+        return getPostsPage(searchRequest(page, query, filters))
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotBlank()) {
             val url = "$baseUrl/api/search".toHttpUrl().newBuilder()
                 .addQueryParameter("query", query)
@@ -99,12 +97,10 @@ abstract class AniDB :
 
         val categoryId = filters.firstInstanceOrNull<Filters.GenreFilter>()?.takeUnless { it.isDefault() }?.toUriPart()
             ?: filters.firstInstanceOrNull<Filters.ThemeFilter>()?.takeUnless { it.isDefault() }?.toUriPart()
-            ?: return latestUpdatesRequest(page)
+            ?: return latestRequest(page)
 
         return GET("$baseUrl/api/category?id=$categoryId&page=$page", headers)
     }
-
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("Filters are ignored when searching by text"),
@@ -116,15 +112,34 @@ abstract class AniDB :
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request = postRequest(anime.url.toPostId())
+    private fun detailsRequest(anime: SAnime): Request = postRequest(anime.url.toPostId())
 
-    override fun animeDetailsParse(response: Response): SAnime = response.parseAs<PostDto>().toSAnime()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
+                updatedAnime = response.parseAs<PostDto>().toSAnime().apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
     // ============================== Episodes ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request = apiRequest("/episodes", "id" to anime.url.toPostId().toString())
+    private fun episodeRequest(anime: SAnime): Request = apiRequest("/episodes", "id" to anime.url.toPostId().toString())
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val postId = (response.request.body as FormBody).value(0)
         val episodes = response.parseAs<EpisodesResponse>().list.orEmpty()
 
@@ -136,32 +151,59 @@ abstract class AniDB :
 
     // ============================== Seasons ===============================
 
-    override fun seasonListRequest(anime: SAnime): Request = apiRequest("/seasons", "id" to anime.url.toPostId().toString())
+    private fun seasonRequest(anime: SAnime): Request = apiRequest("/seasons", "id" to anime.url.toPostId().toString())
 
-    override fun seasonListParse(response: Response): List<SAnime> = response.parseAs<SeasonsResponse>().list.orEmpty()
+    private fun seasonsParse(response: Response): List<SAnime> = response.parseAs<SeasonsResponse>().list.orEmpty()
         .map { it.toSAnime() }
 
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate {
+        if (!fetchDetails && !fetchSeasons) return SAnimeSeasonUpdate(anime = anime, seasons = seasons)
+
+        var updatedAnime = anime
+        var updatedSeasons = seasons
+        if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
+                updatedAnime = response.parseAs<PostDto>().toSAnime().apply { url = anime.url }
+            }
+        }
+        if (fetchSeasons) {
+            client.newCall(seasonRequest(anime)).awaitSuccess().use { response ->
+                updatedSeasons = seasonsParse(response)
+            }
+        }
+        return SAnimeSeasonUpdate(updatedAnime, updatedSeasons)
+    }
+
     // Existing posts contain episodes, so expose sibling seasons through related entries.
-    override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val postId = anime.url.toPostId()
-        return getSeasonList(anime).filter { it.url.toPostId() != postId }
+        return listOf(Related("Seasons", getSeasonList(anime).filter { it.url.toPostId() != postId }))
     }
 
     // ============================ Video Links =============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val servers = serverCache[episode.url]?.takeIf { it.isNotEmpty() } ?: return super.getHosterList(episode)
-        return servers.toHosters(episode.url.substringBefore('/'))
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val servers = serverCache[episode.url]?.takeIf { it.isNotEmpty() }
+        if (servers != null) return servers.toHosters(episode.url.substringBefore('/'))
+
+        client.newCall(hosterRequest(episode)).awaitSuccess().use { response ->
+            return parseHosters(response)
+        }
     }
 
-    override fun hosterListRequest(episode: SEpisode): Request {
+    private fun hosterRequest(episode: SEpisode): Request {
         val postId = episode.url.substringBefore('/')
         val episodeId = episode.url.substringAfter('/', missingDelimiterValue = "")
         require(episodeId.isNotEmpty()) { "Stale episode entry, refresh the episode list" }
         return apiRequest("/servers", "id" to postId, "episode" to episodeId)
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = response.parseAs<ServerListDto>().list.orEmpty()
+    private fun parseHosters(response: Response): List<Hoster> = response.parseAs<ServerListDto>().list.orEmpty()
         .toHosters((response.request.body as FormBody).value(0))
 
     // Server ids are "<episodeId>/<language code>", and each one is listed twice ("Server #1", "Server #2")
@@ -179,7 +221,7 @@ abstract class AniDB :
         return sortedByDescending { it.internalData == langPref }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val postId = hoster.hosterUrl.substringBefore('/')
         val serverId = hoster.hosterUrl.substringAfter('/')
         val stream = client.newCall(apiRequest("/stream", "id" to postId, "server" to serverId))
@@ -225,7 +267,7 @@ abstract class AniDB :
     // ============================= Utilities ==============================
 
     private suspend fun getSectionAnime(name: String): AnimesPage {
-        val posts = client.get(popularAnimeRequest(1).url)
+        val posts = client.get(popularRequest(1).url)
             .parseAs<HomeDto>().sections
             .firstOrNull { it.name == name }
             ?.posts.orEmpty()

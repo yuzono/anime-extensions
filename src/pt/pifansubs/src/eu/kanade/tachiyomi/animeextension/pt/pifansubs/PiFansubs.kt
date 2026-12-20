@@ -25,7 +25,7 @@ abstract class PiFansubs : DooPlay() {
     override fun popularAnimeSelector(): String = "div#featured-titles div.poster"
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
         val players = document.select("div.source-box:not(#source-player-trailer) iframe")
         return players.map(::getPlayerUrl).flatMap(::getPlayerVideos)
@@ -53,5 +53,5 @@ abstract class PiFansubs : DooPlay() {
         .joinToString("\n\n") + "\n"
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/episodios/page/$page", headers)
+    override fun latestRequest(page: Int) = GET("$baseUrl/episodios/page/$page", headers)
 }
