@@ -11,11 +11,14 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeSeasonUpdate
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
@@ -33,6 +36,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.text.SimpleDateFormat
@@ -42,26 +46,26 @@ import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class Cinejoy :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val client = network.client.newBuilder()
-        .rateLimit(3, 1.seconds) { it.host.endsWith("wing.st") }
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3, 1.seconds) { it.host.endsWith("wing.st") }
 
     private val preferences: SharedPreferences by getPreferencesLazy()
 
     // Cinejoy catalogs through TMDB directly (same API key the site uses).
     private val apiUrl = "https://api.themoviedb.org/3"
 
-    override val disableRelatedAnimesBySearch = true
+    override val hasRelatedAnime = true
 
     override val supportsLatest = true
 
     private val extractor by lazy { CinejoyExtractor(client, headers) }
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request = tmdbRequest {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int): Request = tmdbRequest {
         addPathSegment("trending")
         addPathSegment("all")
         addPathSegment("week")
@@ -69,14 +73,14 @@ abstract class Cinejoy :
         addQueryParameter("page", page.toString())
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage = parseMediaPage(response)
+    private fun popularParse(response: Response): AnimesPage = parseMediaPage(response)
 
     // =============================== Latest ===============================
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val types = listOf("movie", "tv")
 
         val rawPages = types.parallelMap { mediaType ->
-            client.newCall(latestUpdatesRequest(page, mediaType))
+            client.newCall(latestRequest(page, mediaType))
                 .awaitSuccess()
                 .parseAs<PageDto<MediaItemDto>>()
         }
@@ -87,9 +91,7 @@ abstract class Cinejoy :
         return AnimesPage(animes.map(::mediaItemToSAnime), hasNextPage)
     }
 
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    private fun latestUpdatesRequest(page: Int, mediaType: String): Request {
+    private fun latestRequest(page: Int, mediaType: String): Request {
         val sortBy = if (mediaType == "movie") "primary_release_date.desc" else "first_air_date.desc"
         val dateField = if (mediaType == "movie") "primary_release_date.lte" else "first_air_date.lte"
 
@@ -103,8 +105,6 @@ abstract class Cinejoy :
             addQueryParameter(dateField, today())
         }
     }
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseMediaPage(response)
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(
@@ -196,10 +196,6 @@ abstract class Cinejoy :
     }
 
     private suspend fun fetchMediaPage(request: Request): PageDto<MediaItemDto> = client.newCall(request).awaitSuccess().parseAs<PageDto<MediaItemDto>>()
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = throw UnsupportedOperationException("Not used; getSearchAnime is overridden")
-
-    override fun searchAnimeParse(response: Response): AnimesPage = parseMediaPage(response)
 
     private fun textSearchRequest(page: Int, query: String, mediaType: String): Request = tmdbRequest {
         addPathSegment("search")
@@ -327,7 +323,7 @@ abstract class Cinejoy :
         type to rawId
     } ?: throw IllegalArgumentException("Invalid anime URL: ${anime.url}")
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    private fun detailsRequest(anime: SAnime): Request {
         val (type, id) = animeUrlToId(anime)
         return tmdbRequest {
             addPathSegment(type)
@@ -336,7 +332,7 @@ abstract class Cinejoy :
         }
     }
 
-    override fun animeDetailsParse(response: Response): SAnime = try {
+    private fun detailsParse(response: Response): SAnime = try {
         if ("/movie/" in response.request.url.toString()) {
             movieDetailsParse(response)
         } else {
@@ -429,48 +425,79 @@ abstract class Cinejoy :
         }
     }
 
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            val response = client.newCall(detailsRequest(anime)).awaitSuccess()
+            updatedAnime = detailsParse(response).apply { url = anime.url }
+        }
+        if (fetchEpisodes) {
+            updatedEpisodes = fetchEpisodeList(anime)
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
     // ========================== Related Titles ============================
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val (type, id) = animeUrlToId(anime)
-        return tmdbRequest {
+        val request = tmdbRequest {
             addPathSegment(type)
             addPathSegment(id)
             addPathSegment("recommendations")
             addQueryParameter("page", "1")
         }
+        return client.newCall(request).awaitSuccess().use { parseMediaPage(it) }
+            .animes
+            .let { listOf(Related("Related", it)) }
     }
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> = parseMediaPage(response).animes
 
     // ============================== Seasons ===============================
-    override suspend fun getSeasonList(anime: SAnime): List<SAnime> {
-        val response = client.newCall(animeDetailsRequest(anime)).awaitSuccess()
-        val tv = response.parseAs<TvDetailDto>()
-
-        return tv.seasons
-            .filter { it.seasonNumber > 0 }
-            .map { season ->
-                SAnime.create().apply {
-                    title = season.name.ifBlank { "Season ${season.seasonNumber}" }
-                    url = "/tv/${tv.id}/season/${season.seasonNumber}"
-                    thumbnail_url = season.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
-                        ?: tv.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
-                    description = season.overview?.takeIf { it.isNotBlank() } ?: tv.overview
-                    season_number = season.seasonNumber.toDouble()
-                    fetch_type = FetchType.Episodes
-                    status = parseStatus(tv.status)
-                    genre = tv.genres.joinToString { it.name }
-                    author = tv.productionCompanies.joinToString { it.name }
-                    artist = tv.networks.joinToString { it.name }
-                    initialized = true
-                }
-            }
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate {
+        var updatedAnime = anime
+        var updatedSeasons = seasons
+        if (fetchDetails) {
+            val response = client.newCall(detailsRequest(anime)).awaitSuccess()
+            updatedAnime = detailsParse(response).apply { url = anime.url }
+        }
+        if (fetchSeasons) {
+            val response = client.newCall(detailsRequest(anime)).awaitSuccess()
+            updatedSeasons = seasonsFromDto(response.parseAs<TvDetailDto>())
+        }
+        return SAnimeSeasonUpdate(updatedAnime, updatedSeasons)
     }
 
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException("Not used")
+    private fun seasonsFromDto(tv: TvDetailDto): List<SAnime> = tv.seasons
+        .filter { it.seasonNumber > 0 }
+        .map { season ->
+            SAnime.create().apply {
+                title = season.name.ifBlank { "Season ${season.seasonNumber}" }
+                url = "/tv/${tv.id}/season/${season.seasonNumber}"
+                thumbnail_url = season.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
+                    ?: tv.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
+                description = season.overview?.takeIf { it.isNotBlank() } ?: tv.overview
+                season_number = season.seasonNumber.toDouble()
+                fetch_type = FetchType.Episodes
+                status = parseStatus(tv.status)
+                genre = tv.genres.joinToString { it.name }
+                author = tv.productionCompanies.joinToString { it.name }
+                artist = tv.networks.joinToString { it.name }
+                initialized = true
+            }
+        }
 
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
         val path = anime.url.trimStart('/')
         val parts = path.split('/')
 
@@ -568,7 +595,7 @@ abstract class Cinejoy :
                 )
             }
             else -> {
-                val movie = client.newCall(animeDetailsRequest(anime)).awaitSuccess()
+                val movie = client.newCall(detailsRequest(anime)).awaitSuccess()
                     .parseAs<MovieDetailDto>()
                 val extraData = Triple(
                     movie.title,
@@ -590,10 +617,8 @@ abstract class Cinejoy :
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException("Not used")
-
     // ============================= Hosters ===============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val (path, extraDataEncoded) = episode.url.split("#", limit = 2)
         val servers = wingServers()
         val preferredServer = preferences.preferredServerName
@@ -617,8 +642,6 @@ abstract class Cinejoy :
                 )
             }
     }
-
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException("Not used")
 
     /**
      * Fetches the wing.st server list, cached with a TTL; falls back to the
@@ -661,7 +684,7 @@ abstract class Cinejoy :
     private val serverCacheLock = Any()
 
     // ============================ Video Links ============================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val parts = hoster.internalData.split("|||", limit = 3)
         if (parts.size < 3) return emptyList()
 

@@ -22,6 +22,7 @@ import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
@@ -35,14 +36,10 @@ abstract class AsyaAnimeleri : AnimeStream() {
         SimpleDateFormat("MMMM dd, yyyy", Locale("tr"))
     }
 
-    override val client by lazy {
-        network.client.newBuilder()
-            .addInterceptor(ShittyProtectionInterceptor(network.client))
-            .build()
-    }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(ShittyProtectionInterceptor(network.client))
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = AsyaAnimeleriFilters.getSearchParameters(filters)
         return if (query.isNotEmpty()) {
             GET("$baseUrl/page/$page/?s=$query")

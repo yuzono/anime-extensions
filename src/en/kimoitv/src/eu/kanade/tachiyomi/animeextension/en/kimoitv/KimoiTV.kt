@@ -2,14 +2,19 @@ package eu.kanade.tachiyomi.animeextension.en.kimoitv
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -19,37 +24,48 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 @Source
-abstract class KimoiTV : ParsedAnimeHttpLegacySource() {
+abstract class KimoiTV : AniSource() {
 
     override val supportsLatest = true
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/list/Anime.html?sort=top".addPage(page), headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/list/Anime.html?sort=top".addPage(page), headers)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeSelector(): String = "ul.media > li"
+    private fun popularParse(response: Response): AnimesPage = response.asJsoup().toAnimesPage(
+        popularAnimeSelector(),
+        popularAnimeNextPageSelector(),
+        ::popularAnimeFromElement,
+    )
 
-    override fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+    private fun Document.toAnimesPage(
+        selector: String,
+        nextPageSelector: String?,
+        fromElement: (Element) -> SAnime,
+    ): AnimesPage = AnimesPage(
+        animes = select(selector).map(fromElement),
+        hasNextPage = nextPageSelector?.let { selectFirst(it) } != null,
+    )
+
+    private fun popularAnimeSelector(): String = "ul.media > li"
+
+    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
         setUrlWithoutDomain(element.selectFirst("a.item")!!.attr("abs:href"))
         thumbnail_url = element.selectFirst("img")!!.attr("abs:src")
         title = element.selectFirst("div:matchesOwn(.):not(.text-muted)")!!.ownText()
     }
 
-    override fun popularAnimeNextPageSelector(): String = "ul.pagination > li.page-item:has(a.bg-dark) ~ li.page-item > a"
+    private fun popularAnimeNextPageSelector(): String = "ul.pagination > li.page-item:has(a.bg-dark) ~ li.page-item > a"
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/list/Anime.html?sort=newest".addPage(page), headers)
-
-    override fun latestUpdatesSelector(): String = popularAnimeSelector()
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = popularAnimeFromElement(element)
-
-    override fun latestUpdatesNextPageSelector(): String = popularAnimeNextPageSelector()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET("$baseUrl/list/Anime.html?sort=newest".addPage(page), headers)).awaitSuccess().use(::popularParse)
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::popularParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val sortFilter = filterList.find { it is SortFilter } as SortFilter
         val firstSelected = filterList.firstOrNull {
@@ -59,19 +75,30 @@ abstract class KimoiTV : ParsedAnimeHttpLegacySource() {
         return when {
             query.isNotBlank() -> GET("$baseUrl/search/?q=$query".addPage(page), headers)
             firstSelected != null -> GET("$baseUrl${firstSelected.toUriPart()}${sortFilter.toUriPart()}".addPage(page), headers)
-            else -> popularAnimeRequest(page)
+            else -> GET("$baseUrl/list/Anime.html?sort=top".addPage(page), headers)
         }
     }
 
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
-
-    override fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
-
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
-
     // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val document = response.asJsoup()
+            return SAnimeUpdate(
+                anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+            )
+        }
+    }
+
+    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
         thumbnail_url = document.selectFirst("div#pilled img:not(.image)")?.attr("abs:src")
         description = document.select("div#description > p").joinToString("\n\n") { it.text() }
         genre = document.select("div.section > div > div.chip").joinToString(", ") { it.text() }
@@ -79,8 +106,7 @@ abstract class KimoiTV : ParsedAnimeHttpLegacySource() {
 
     // ============================== Episodes ==============================
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
+    private fun episodesParse(document: Document): List<SEpisode> {
         val episodeList = mutableListOf<SEpisode>()
 
         document.select(episodeListSelector()).forEach { season ->
@@ -109,13 +135,13 @@ abstract class KimoiTV : ParsedAnimeHttpLegacySource() {
         return episodeList
     }
 
-    override fun episodeListSelector() = "ul.link-listview > li > a"
-
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
+    private fun episodeListSelector() = "ul.link-listview > li > a"
 
     // ============================ Video Links =============================
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
         val infoDiv = document.selectFirst("div#fileInfo[data-id]") ?: error("Failed to fetch video")
 
@@ -150,10 +176,6 @@ abstract class KimoiTV : ParsedAnimeHttpLegacySource() {
 
         return videoList
     }
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
 
     // ============================= Utilities ==============================
 

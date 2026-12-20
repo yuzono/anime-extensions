@@ -8,7 +8,7 @@ yuzono {
     name = "AnimePlayer"
     versionCode = 8
     contentWarning = ContentWarning.MIXED
-    libVersion = "14"
+    libVersion = "16"
     theme = "dooplay"
 
     source {

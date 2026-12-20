@@ -28,10 +28,10 @@ abstract class MiniOppai : AnimeStream() {
     }
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$animeListUrl/page/$page/?order=popular")
+    override fun popularRequest(page: Int) = GET("$animeListUrl/page/$page/?order=popular")
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET("$animeListUrl/page/$page/?order=update")
+    override fun latestRequest(page: Int) = GET("$animeListUrl/page/$page/?order=update")
 
     // ============================== Episodes ==============================
     override fun episodeListSelector() = "div.epsdlist > ul > li > a"
@@ -86,7 +86,7 @@ abstract class MiniOppai : AnimeStream() {
         thumbnail_url = element.selectFirst("img")!!.getImageUrl()
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = MiniOppaiFilters.getSearchParameters(filters)
         return if (query.isNotEmpty()) {
             GET("$baseUrl/page/$page/?s=$query")
