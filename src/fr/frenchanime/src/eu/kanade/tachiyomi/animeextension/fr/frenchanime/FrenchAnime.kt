@@ -57,19 +57,16 @@ abstract class FrenchAnime : DataLifeEngine() {
     // ============================== Episodes ==============================
 
     override fun episodeListParse(document: Document): List<SEpisode> {
-        val episodeList = mutableListOf<SEpisode>()
-
         val epsData = document.selectFirst("div.eps")?.text() ?: return emptyList()
-        epsData.split(" ").filter { it.isNotBlank() }.forEach {
-            val data = it.split("!", limit = 2)
-            val episode = SEpisode.create()
-            episode.episode_number = data[0].toFloatOrNull() ?: 0F
-            episode.name = "Episode ${data[0]}"
-            episode.url = data[1]
-            episodeList.add(episode)
-        }
-
-        return episodeList.reversed()
+        return epsData.split(" ").mapNotNull { token ->
+            val match = EPISODE_REGEX.matchEntire(token) ?: return@mapNotNull null
+            val (number, urls) = match.destructured
+            SEpisode.create().apply {
+                episode_number = number.toFloatOrNull() ?: 0F
+                name = "Episode $number"
+                url = urls
+            }
+        }.reversed()
     }
 
     // ============================ Video Links =============================
@@ -98,4 +95,9 @@ abstract class FrenchAnime : DataLifeEngine() {
         Server("vidmoly") { vidmolyExtractor.videosFromUrl(it) },
         Server("voe.sx") { voeExtractor.videosFromUrl(it) },
     )
+
+    companion object {
+        // "<number>!<url>,<url>…"; some entries lack the "!" ("11https://…")
+        private val EPISODE_REGEX = Regex("""(\d+(?:\.\d+)?)!?(https?://.+)""")
+    }
 }
