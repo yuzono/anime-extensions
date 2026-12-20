@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.all.nyaatorrent
 
 import androidx.preference.PreferenceScreen
-import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -19,6 +18,7 @@ import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
 import keiyoushi.source.CustomUrlPreferences
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.getPreferences
 import kotlinx.coroutines.CancellationException
 import okhttp3.Headers
@@ -178,8 +178,7 @@ abstract class NyaaTorrent :
         val desc = document.select("#torrent-description").text()
         anime.description = desc
         anime.author = document.select("a[title=user]").text()
-        val imageRegex = Regex("""\b(http|https)?:\S+(?:jpg|png|gif|bmp|webp|tiff|jpeg)(?!\.html)\b""", RegexOption.IGNORE_CASE)
-        val match = imageRegex.find(desc)
+        val match = IMAGE_REGEX.find(desc)
 
         if (match != null) {
             anime.thumbnail_url = match.value
@@ -208,7 +207,7 @@ abstract class NyaaTorrent :
                         } else {
                             it.path.trim()
                                 .replace("[", "(")
-                                .replace(Regex("]"), ")")
+                                .replace("]", ")")
                                 .replace("/", "\uD83D\uDCC2 ")
                         }
                         url = "$torrentMagnet$torrentTracker&index=${it.indexFile}"
@@ -245,17 +244,16 @@ abstract class NyaaTorrent :
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(Video(videoUrl = episode.url, videoTitle = episode.name)).toHosterList()
 
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
+
     // ============================== Preferences ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        SwitchPreferenceCompat(screen.context).apply {
-            key = IS_FILENAME_KEY
-            title = "Only display filename"
-            setDefaultValue(IS_FILENAME_DEFAULT)
-            setOnPreferenceChangeListener { _, newValue ->
-                preferences.edit().putBoolean(key, newValue as Boolean).commit()
-            }
-            summary = "Will note display full path of episode."
-        }.also(screen::addPreference)
+        screen.addSwitchPreference(
+            key = IS_FILENAME_KEY,
+            default = IS_FILENAME_DEFAULT,
+            title = "Only display filename",
+            summary = "Will note display full path of episode.",
+        )
     }
 
     // ============================== Filters ==============================
@@ -309,6 +307,7 @@ abstract class NyaaTorrent :
     )
 
     companion object {
+        private val IMAGE_REGEX = Regex("""\b(http|https)?:\S+(?:jpg|png|gif|bmp|webp|tiff|jpeg)(?!\.html)\b""", RegexOption.IGNORE_CASE)
         const val PREFIX_SEARCH = "id:"
 
         private const val IS_FILENAME_KEY = "filename"
