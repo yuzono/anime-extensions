@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.en.pornhub
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -20,6 +21,7 @@ import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.CancellationException
@@ -32,7 +34,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
-import org.jsoup.select.Elements
 import java.net.InetAddress
 import kotlin.time.Duration.Companion.seconds
 
@@ -66,12 +67,11 @@ abstract class Pornhub :
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = getVideoListPage("$baseUrl/video?o=mr&page=$page".toHttpUrl())
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getVideoListPage("$baseUrl/video?o=cm&page=$page".toHttpUrl())
 
     private suspend fun getVideoListPage(url: HttpUrl): AnimesPage {
         val document = client.get(url, docHeaders).use { it.asJsoup() }
-        val elements = document.select("li.pcVideoListItem, li.videoBox, ul#videoSearchResult li")
-        return AnimesPage(parseVideoCards(elements), hasNextPage(document))
+        return AnimesPage(parseVideoCards(document), hasNextPage(document))
     }
 
     // ============================== Search ================================
@@ -89,54 +89,49 @@ abstract class Pornhub :
             return AnimesPage(listOf(anime), false)
         }
 
-        var sort = ""
-        var orientation = ""
-        var quality = ""
-        var duration = ""
-        var production = ""
-        var category = ""
-
-        for (filter in filters) {
-            when (filter) {
-                is PornhubFilters.SortFilter -> sort = filter.selectedValue
-                is PornhubFilters.OrientationFilter -> orientation = filter.selectedValue
-                is PornhubFilters.QualityFilter -> quality = filter.selectedValue
-                is PornhubFilters.DurationFilter -> duration = filter.selectedValue
-                is PornhubFilters.ProductionFilter -> production = filter.selectedValue
-                is PornhubFilters.CategoryFilter -> category = filter.selectedValue
-                else -> Unit
-            }
+        val sort = filters.firstInstanceOrNull<SortFilter>()?.selectedValue.orEmpty()
+        val orientation = filters.firstInstanceOrNull<OrientationFilter>()?.selectedValue.orEmpty()
+        val hdOnly = filters.firstInstanceOrNull<QualityFilter>()?.selectedValue.orEmpty()
+        val duration = filters.firstInstanceOrNull<DurationFilter>()
+        val production = filters.firstInstanceOrNull<ProductionFilter>()?.selectedValue.orEmpty()
+        // Category ids are the straight ones; the transgender section is itself a category
+        val category = when (orientation) {
+            "" -> filters.firstInstanceOrNull<CategoryFilter>()?.selectedValue.orEmpty()
+            "transgender" -> TRANSGENDER_CATEGORY
+            else -> ""
         }
 
         val trimmed = query.trim()
         val url = if (trimmed.isNotEmpty()) {
-            val basePath = when (orientation) {
-                "gay" -> "$baseUrl/gay/video/search"
-                "transgender" -> "$baseUrl/transgender/search"
-                else -> "$baseUrl/video/search"
-            }
-            basePath.toHttpUrl().newBuilder().apply {
+            val path = if (orientation == "gay") "gay/video/search" else "video/search"
+            "$baseUrl/$path".toHttpUrl().newBuilder().apply {
                 addQueryParameter("search", trimmed)
+                // Search has no "hot" order and names "newest" differently from the listings
+                when (sort) {
+                    "", "ht" -> Unit
+                    "cm" -> addQueryParameter("o", "mr")
+                    else -> addQueryParameter("o", sort)
+                }
+                if (category.isNotEmpty()) addQueryParameter("filter_category", category)
+                if (production.isNotEmpty()) addQueryParameter("p", production)
+                duration?.minDuration?.let { addQueryParameter("min_duration", it) }
+                duration?.maxDuration?.let { addQueryParameter("max_duration", it) }
                 addQueryParameter("page", page.toString())
-                if (sort.isNotBlank()) addQueryParameter("o", sort)
-                if (quality.isNotBlank()) addQueryParameter("hd", "1")
-                if (production.isNotBlank()) addQueryParameter("p", production)
-                if (category.isNotBlank()) addQueryParameter("c", category)
-                if (duration.isNotBlank()) addQueryParameter("m", duration)
             }.build()
         } else {
-            val basePath = when (orientation) {
-                "gay" -> "$baseUrl/gay/video"
-                "transgender" -> "$baseUrl/transgender"
-                else -> "$baseUrl/video"
+            val path = when (orientation) {
+                "gay" -> "gay/video"
+                "transgender" -> "transgender"
+                else -> "video"
             }
-            basePath.toHttpUrl().newBuilder().apply {
+            "$baseUrl/$path".toHttpUrl().newBuilder().apply {
+                if (sort.isNotEmpty()) addQueryParameter("o", sort)
+                if (category.isNotEmpty() && orientation != "transgender") addQueryParameter("c", category)
+                if (hdOnly.isNotEmpty()) addQueryParameter("hd", hdOnly)
+                if (production.isNotEmpty()) addQueryParameter("p", production)
+                duration?.minDuration?.let { addQueryParameter("min_duration", it) }
+                duration?.maxDuration?.let { addQueryParameter("max_duration", it) }
                 addQueryParameter("page", page.toString())
-                if (category.isNotBlank()) addQueryParameter("c", category)
-                if (sort.isNotBlank()) addQueryParameter("o", sort)
-                if (quality.isNotBlank()) addQueryParameter("hd", "1")
-                if (production.isNotBlank()) addQueryParameter("p", production)
-                if (duration.isNotBlank()) addQueryParameter("m", duration)
             }.build()
         }
 
@@ -150,8 +145,7 @@ abstract class Pornhub :
         if (document.selectFirst(".noResults, h1.searchPageTitle:matches((?i)no results)") != null) {
             return AnimesPage(emptyList(), false)
         }
-        val elements = document.select("ul#videoSearchResult li, li.pcVideoListItem, li.videoBox")
-        return AnimesPage(parseVideoCards(elements), hasNextPage(document))
+        return AnimesPage(parseVideoCards(document), hasNextPage(document))
     }
 
     // =========================== Anime Details ============================
@@ -183,14 +177,13 @@ abstract class Pornhub :
     )
 
     private fun animeDetailsParse(document: Document): SAnime {
-        val uploader = document.selectFirst("div.userInfo a.usernameWrap, a.bolded[href*=/users/], a.bolded[href*=/model/]")?.text()
-        val views = document.selectFirst("div.ratingInfo div.views span.count, span.views .count")?.text()
-        val rating = document.selectFirst("span.percent")?.text()
+        val uploader = document.selectFirst("div.userRow div.userInfo div.usernameWrap a")?.text()
+        val views = document.selectFirst("div.ratingInfo div.views span.count")?.text()
 
         val title = document.selectFirst("h1.title span.inlineFree, h1.title, .video-wrapper h1")?.text()
             ?: document.selectFirst("meta[property=og:title]")!!.attr("content")
 
-        val genres = document.select("div.categoriesWrapper a[href*=/video?c=], div.tagsWrapper a.item")
+        val genres = document.select("div.categoriesWrapper a.item, div.tagsWrapper a.item")
             .map { it.text() }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -205,7 +198,6 @@ abstract class Pornhub :
             description = buildString {
                 if (!uploader.isNullOrBlank()) append("Uploader: ").append(uploader).append("\n")
                 if (!views.isNullOrBlank()) append("Views: ").append(views).append("\n")
-                if (!rating.isNullOrBlank()) append("Rating: ").append(rating).append("\n")
             }
             thumbnail_url = document.selectFirst("meta[property=og:image], meta[name=twitter:image]")?.attr("content")
         }
@@ -303,7 +295,10 @@ abstract class Pornhub :
 
     // ============================= Utilities ==============================
 
-    private fun parseVideoCards(elements: Elements): List<SAnime> = elements.mapNotNull { element ->
+    // Only the main grid: the page also lists menu, recommended and related videos
+    private fun parseVideoCards(document: Document): List<SAnime> = document.select(
+        "ul#videoCategory li.pcVideoListItem, ul#videoSearchResult li.pcVideoListItem",
+    ).mapNotNull { element ->
         val link = element.selectFirst("a[href*=/view_video.php]") ?: return@mapNotNull null
         val title = link.attr("title").ifBlank {
             element.selectFirst("span.title a, .thumbnailTitle, .vidTitleWrapper a")?.text().orEmpty()
@@ -350,12 +345,14 @@ abstract class Pornhub :
     // ============================= Settings ===============================
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        PornhubFilters.SortFilter(),
-        PornhubFilters.OrientationFilter(),
-        PornhubFilters.QualityFilter(),
-        PornhubFilters.DurationFilter(),
-        PornhubFilters.ProductionFilter(),
-        PornhubFilters.CategoryFilter(),
+        SortFilter(),
+        OrientationFilter(),
+        QualityFilter(),
+        DurationFilter(),
+        ProductionFilter(),
+        AnimeFilter.Separator(),
+        AnimeFilter.Header("Category only applies to Straight"),
+        CategoryFilter(),
     )
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -372,6 +369,7 @@ abstract class Pornhub :
     companion object {
         private const val PREF_QUALITY_KEY = "preferred_video_quality"
         private const val PREF_QUALITY_DEFAULT = "720"
+        private const val TRANSGENDER_CATEGORY = "83"
 
         private val FLASHVARS_REGEX = Regex(
             """var\s+flashvars_\d+\s*=\s*(\{.*?\});""",
