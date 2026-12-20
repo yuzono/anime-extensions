@@ -83,7 +83,8 @@ abstract class HentaiTorrent :
         val document = response.asJsoup()
         val anime = animeDetailsParse(document).apply {
             url = path
-            title = document.selectFirst("h1")!!.text()
+            title = document.selectFirst("h1")?.text()?.takeIf { it.isNotEmpty() }
+                ?: throw Exception("Anime title not found")
             thumbnail_url = document.selectFirst("div.categories ~ img")?.absUrl("src")?.toListingThumbnail()
         }
         return AnimesPage(listOf(anime), false)
@@ -211,9 +212,11 @@ abstract class HentaiTorrent :
     // Extra public trackers help find peers; the episode list must not depend on them.
     private suspend fun fetchTrackers(): List<String> = try {
         client.newCall(GET(TRACKERS_URL, headers)).awaitSuccess().use { it.body.string().lines() }
+            .filter { it.isNotBlank() }
+            .ifEmpty { FALLBACK_TRACKERS }
     } catch (e: Exception) {
         if (e is CancellationException) throw e
-        emptyList()
+        FALLBACK_TRACKERS
     }
 
     // ============================ Video Links =============================
@@ -243,6 +246,12 @@ abstract class HentaiTorrent :
         private const val NEXT_PAGE_SELECTOR = "div.pagination a:contains(Next)"
 
         private const val TRACKERS_URL = "https://raw.githubusercontent.com/ngosang/trackerslist/refs/heads/master/trackers_all_http.txt"
+        private val FALLBACK_TRACKERS = listOf(
+            "udp://tracker.opentrackr.org:1337/announce",
+            "udp://open.stealth.si:80/announce",
+            "udp://tracker.torrent.eu.org:451/announce",
+            "udp://explodie.org:6969/announce",
+        )
 
         private val BR_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
         private val TAG_REGEX = Regex("<[^>]+>")
