@@ -263,7 +263,8 @@ abstract class SushiAnimes :
         if (preferredQuality == PREF_QUALITY_DEFAULT) return hosters
 
         return hosters.sortedByDescending { hoster ->
-            qualityFromLabel(hoster.hosterName) == preferredQuality
+            !hoster.hosterName.startsWith("Player ") &&
+                qualityFromLabel(hoster.hosterName) == preferredQuality
         }
     }
 
@@ -304,10 +305,8 @@ abstract class SushiAnimes :
             val srcdocBody = srcdocIframe.attr("srcdoc")
             val srcdocDoc = Jsoup.parse(srcdocBody, baseUrl)
             val nestedIframes = srcdocDoc.select("iframe[src]")
-            val srcdocVideos = if (nestedIframes.isNotEmpty()) {
-                runCatching { parseIframeVideos(nestedIframes) }.getOrDefault(emptyList())
-            } else {
-                emptyList()
+            val srcdocVideos = nestedIframes.flatMap { iframe ->
+                runCatching { parseIframeVideos(Elements(iframe)) }.getOrDefault(emptyList())
             }.ifEmpty {
                 parseScriptVideos(srcdocBody, title)
             }
