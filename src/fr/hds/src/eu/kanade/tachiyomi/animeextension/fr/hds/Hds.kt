@@ -62,7 +62,9 @@ abstract class Hds : DooPlay() {
         val playerUrl = getPlayerUrl(player)
         return when {
             playerUrl.contains("sentinel") -> fileMoonExtractor.videosFromUrl(playerUrl)
+            // hdsplay2 serves a Byse player, which FilemoonExtractor handles
             playerUrl.contains("hdsplay") -> vidHideExtractor.videosFromUrl(playerUrl)
+                .ifEmpty { fileMoonExtractor.videosFromUrl(playerUrl, "Hdsplay - ") }
             else -> emptyList()
         }
     }
