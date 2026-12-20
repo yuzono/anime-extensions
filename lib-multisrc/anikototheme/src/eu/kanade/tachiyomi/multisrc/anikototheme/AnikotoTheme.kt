@@ -892,7 +892,7 @@ abstract class AnikotoTheme(
             val foundAnimePath = document.selectFirst(searchAnimeSelector())?.selectFirst("a[href]")?.attr("href")
                 ?: throw IllegalStateException("Search element not found")
             val resolveAnimePath = EP_URL_SUFFIX_REGEX.replace(foundAnimePath, "")
-            return client.newCall(GET(baseUrl + resolveAnimePath)).execute().useAsJsoup()
+            return client.newCall(GET(baseUrl + resolveAnimePath, headers)).execute().useAsJsoup()
         }
         return document
     }
