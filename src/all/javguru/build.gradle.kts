@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Jav Guru"
-    versionCode = 49
+    versionCode = 51
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
@@ -21,11 +21,14 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:doodextractor"))
-    implementation(project(":lib:mixdropextractor"))
-    implementation(project(":lib:unpacker"))
-    implementation(project(":lib:playlistutils"))
     implementation(project(":lib:javcoverfetcher"))
+    implementation(project(":lib:luluextractor"))
+    implementation(project(":lib:mixdropextractor"))
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:streamtapeextractor"))
+    implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:unpacker"))
+    implementation(project(":lib:vidhideextractor"))
+    implementation(project(":lib:voeextractor"))
 }

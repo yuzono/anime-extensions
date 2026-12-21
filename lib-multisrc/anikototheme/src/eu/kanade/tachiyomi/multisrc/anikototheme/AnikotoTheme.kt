@@ -3,9 +3,8 @@ package eu.kanade.tachiyomi.multisrc.anikototheme
 import android.content.SharedPreferences
 import android.util.Base64
 import android.util.Log
-import androidx.preference.ListPreference
-import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.megaplayextractor.MegaPlayExtractor
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -14,31 +13,31 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoThemeFilters.addListQueryParameter
-import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoThemeFilters.addQueryParameterIfNotEmpty
-import eu.kanade.tachiyomi.multisrc.anikototheme.dto.ResultResponse
+import eu.kanade.tachiyomi.multisrc.anikototheme.Filters.addListQueryParameter
+import eu.kanade.tachiyomi.multisrc.anikototheme.Filters.addQueryParameterIfNotEmpty
+import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
+import eu.kanade.tachiyomi.network.get
 import eu.kanade.tachiyomi.util.asJsoup
-import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
-import keiyoushi.source.model.VideoThumbnails
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.rc4
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import okhttp3.CacheControl
 import okhttp3.Headers
-import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.math.BigDecimal
@@ -62,7 +61,7 @@ abstract class AnikotoTheme(
 
     open val mapperUrl = "https://mapper.nekostream.site/api"
 
-    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = false
 
     open val useEpisodeTitles = true
 
@@ -72,25 +71,26 @@ abstract class AnikotoTheme(
     // ============================ Headers & Client =========================
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("Referer", "$baseUrl/")
+        .set("Referer", "$baseUrl/")
 
     // Built on each use, so a change of the mirror preference applies at once
     protected val docHeaders: Headers
         get() = headersBuilder().build()
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(rateLimit)
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
+        .rateLimit(rateLimit)
 
-    // Don't eagerly initialize client in multi-src class since subclass overwrite rateLimit will get 0 instead
-    internal val playlistClient by lazy { buildPlaylistClient() }
+    internal val playlistClient by lazy {
+        network.client.newBuilder()
+            .configureClient()
+            .readTimeout(30.seconds)
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+    }
 
     internal val playlistUtils by lazy { PlaylistUtils(playlistClient, headers) }
 
-    private fun buildPlaylistClient() = client.newBuilder()
-        .readTimeout(30.seconds)
-        .protocols(listOf(Protocol.HTTP_1_1))
-        .build()
-
-    private val extractors by lazy { AnikotoExtractor(this) }
+    internal val megaPlayExtractor by lazy { MegaPlayExtractor(playlistClient) }
 
     private var discoveredHtmlServersCache: Set<String>? = null
     private var discoveredMapperServersCache: Set<String>? = null
@@ -193,6 +193,9 @@ abstract class AnikotoTheme(
 
     protected open fun getHosterDisplayName(baseName: String): String = baseName
 
+    /** Normalizes raw server names from the HTML list; not used for video titles. */
+    open fun getServerDisplayName(serverName: String): String = serverName.trimEnd('-', ' ')
+
     protected open fun getTypeDisplayName(typeKey: String): String = when (typeKey) {
         "Sub" -> "Sub"
         "H-Sub" -> "H-Sub"
@@ -210,27 +213,56 @@ abstract class AnikotoTheme(
     val hostToggle: Set<String> get() = discoveredServers - excludedHosts
     val typeToggle: Set<String> get() = discoveredTypes - excludedTypes
 
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).await().use(::popularParse)
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).await().use(::latestParse)
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).await().use(::searchParse)
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        val animeUrl = anime.url.substringBefore("#")
+        val animeId = anime.url.substringAfter("#", "")
+        val reqHeaders = if (animeId.isNotEmpty()) {
+            docHeaders.newBuilder().set("X-Anime-Id", animeId).build()
+        } else {
+            docHeaders
+        }
+
+        if (fetchDetails) {
+            client.get(baseUrl + animeUrl, reqHeaders).use { response ->
+                updatedAnime = detailsParse(response).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            updatedEpisodes = fetchEpisodes(anime)
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    override val hasRelatedAnime = true
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = client.newCall(relatedRequest(anime)).await().use { response ->
+        listOf(Related("Related", relatedParse(response)))
+    }
+
     // ============================== Popular ===============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val url = baseUrl.toHttpUrl().newBuilder().apply {
+    open fun popularRequest(page: Int): Request = GET(
+        baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("most-viewed")
             addPathSegment("")
             addQueryParameter("page", page.toString())
-        }.build()
-
-        val document = client.get(url, docHeaders, cacheControl).useAsJsoup()
-        return document.toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
-    }
-
-    private fun Document.toAnimesPage(
-        selector: String,
-        nextPageSelector: String,
-        fromElement: (Element) -> SAnime,
-    ): AnimesPage {
-        val animes = select(selector).mapNotNull { runCatching { fromElement(it) }.getOrNull() }
-        return AnimesPage(animes, selectFirst(nextPageSelector) != null)
-    }
+        }.build(),
+        docHeaders,
+        cacheControl,
+    )
 
     open fun popularAnimeSelector(): String = "div.ani.items > div.item"
 
@@ -246,35 +278,47 @@ abstract class AnikotoTheme(
 
     open fun popularAnimeNextPageSelector(): String = "nav > ul.pagination > li.active ~ li"
 
+    fun popularParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        val animes = document.select(popularAnimeSelector()).mapNotNull {
+            runCatching { popularAnimeFromElement(it) }.getOrNull()
+        }
+        val nextPage = popularAnimeNextPageSelector().let { document.selectFirst(it) != null }
+        return AnimesPage(animes, nextPage)
+    }
+
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val url = baseUrl.toHttpUrl().newBuilder().apply {
+    open fun latestRequest(page: Int): Request = GET(
+        baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("latest-updated")
             addPathSegment("")
             addQueryParameter("page", page.toString())
-        }.build()
-
-        val document = client.get(url, docHeaders, cacheControl).useAsJsoup()
-        return document.toAnimesPage(latestUpdatesSelector(), latestUpdatesNextPageSelector(), ::latestUpdatesFromElement)
-    }
+        }.build(),
+        docHeaders,
+        cacheControl,
+    )
 
     open fun latestUpdatesSelector() = popularAnimeSelector()
     open fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
     open fun latestUpdatesNextPageSelector() = popularAnimeNextPageSelector()
 
-    // =============================== Search ===============================
-
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val document = client.get(searchAnimeUrl(page, query, filters), docHeaders, cacheControl).useAsJsoup()
-        return document.toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
+    fun latestParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        val animes = document.select(latestUpdatesSelector()).mapNotNull {
+            runCatching { latestUpdatesFromElement(it) }.getOrNull()
+        }
+        val nextPage = latestUpdatesNextPageSelector().let { document.selectFirst(it) != null }
+        return AnimesPage(animes, nextPage)
     }
 
-    protected open fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
-        val params = AnikotoThemeFilters.getSearchParameters(filters)
+    // =============================== Search ===============================
+
+    open fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+        val params = Filters.getSearchParameters(filters)
         val vrf = if (query.isNotEmpty()) vrfEncrypt(query) else ""
 
-        return baseUrl.toHttpUrl().newBuilder().apply {
+        val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("filter")
             addQueryParameter("keyword", query)
             addQueryParameter("page", page.toString())
@@ -292,32 +336,46 @@ abstract class AnikotoTheme(
             addQueryParameterIfNotEmpty("ep_max", params.episodesMax)
             addQueryParameterIfNotEmpty("sort", params.sort)
         }.build().toString()
+
+        return GET(url, docHeaders, cacheControl)
     }
 
     open fun searchAnimeSelector() = popularAnimeSelector()
     open fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
     open fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
 
-    override fun getFilterList(): AnimeFilterList = AnikotoThemeFilters.getFilterList(hasSourceFilter, hasEpisodeFilter)
+    fun searchParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        val animes = document.select(searchAnimeSelector()).mapNotNull {
+            runCatching { searchAnimeFromElement(it) }.getOrNull()
+        }
+        val nextPage = searchAnimeNextPageSelector().let { document.selectFirst(it) != null }
+        return AnimesPage(animes, nextPage)
+    }
+
+    override fun getFilterList(): AnimeFilterList = Filters.getFilterList(hasSourceFilter, hasEpisodeFilter)
 
     // =========================== Anime Details ============================
 
+    fun detailsParse(response: Response): SAnime = parseAnimeDetails(response.asJsoup())
+
     open fun parseAnimeDetails(document: Document): SAnime {
-        val titleElement = document.selectFirst("h1.title, h2.title")
-        val animeId = document.selectFirst("[data-id]")?.attr("data-id")
-            ?: document.selectFirst("[data-tip]")?.attr("data-tip")
+        val newDocument = resolveSearchAnime(document)
+        val titleElement = newDocument.selectFirst("h1.title, h2.title")
+        val animeId = newDocument.selectFirst("[data-id]")?.attr("data-id")
+            ?: newDocument.selectFirst("[data-tip]")?.attr("data-tip")
 
         return SAnime.create().apply {
-            setUrlWithoutDomain(document.location())
+            setUrlWithoutDomain(newDocument.location())
             if (!animeId.isNullOrBlank()) url += "#$animeId"
             titleElement?.let { getTitle(it) }?.takeIf { it.isNotEmpty() }?.let { title = it }
-            genre = document.select("div:contains(Genres) > span > a").joinToString { it.text() }
-            author = document.select("div:contains(Studios) > span > a").joinToString { it.text() }
-            status = parseStatus(document.select("div:contains(Status) > span").text())
-            description = buildDescription(document, titleElement)
+            genre = newDocument.select("div:contains(Genres) > span > a").joinToString { it.text() }
+            author = newDocument.select("div:contains(Studios) > span > a").joinToString { it.text() }
+            status = parseStatus(newDocument.select("div:contains(Status) > span").text())
+            description = buildDescription(newDocument, titleElement)
 
             if (detailThumbnailSelector.isNotEmpty()) {
-                document.selectFirst(detailThumbnailSelector)?.let { img ->
+                newDocument.selectFirst(detailThumbnailSelector)?.let { img ->
                     val url = img.attr("data-src").ifBlank { img.attr("src") }
                     if (url.isNotEmpty()) thumbnail_url = url
                 }
@@ -327,130 +385,130 @@ abstract class AnikotoTheme(
 
     // ============================== Related ===============================
 
-    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+    open fun relatedAnimeId(document: Document): String? = document.selectFirst("[data-id]")?.attr("data-id")
+        ?: document.selectFirst("[data-tip]")?.attr("data-tip")
+
+    open fun watchOrderHref(element: Element): String? = element.selectFirst("a[href*=/watch/]")?.attr("href")
+        ?: element.attr("href").takeIf { it.contains("/watch/") }
+
+    open fun recommendedItems(document: Document): List<Element> = document.select(recommendedSectionSelector).firstOrNull {
+        it.select(".head .title").text().equals("Recommended", ignoreCase = true)
+    }?.select("a.item").orEmpty()
+
+    open fun recommendedHref(element: Element): String? = element.attr("href")
+
+    open val distinctRelated = false
+
+    fun relatedRequest(anime: SAnime): Request {
         val animeUrl = anime.url.substringBefore("#")
         val animeId = anime.url.substringAfter("#", "")
+        return if (animeId.isNotEmpty()) {
+            GET(baseUrl + animeUrl, docHeaders).newBuilder()
+                .header("X-Anime-Id", animeId).build()
+        } else {
+            GET(baseUrl + animeUrl, docHeaders)
+        }
+    }
 
-        val (pageUrl, document) = client.get(baseUrl + animeUrl, docHeaders).let { it.request.url to it.asJsoup() }
-        val currentAnimePath = pageUrl.encodedPath
-
+    suspend fun relatedParse(response: Response): List<SAnime> {
         return try {
-            val id = animeId.ifBlank { relatedAnimeId(document).orEmpty() }
-            var watchOrder = if (id.isNotBlank()) fetchWatchOrder(id, pageUrl, currentAnimePath) else emptyList()
-            var recommended = recommendedItems(document).mapNotNull {
-                relatedAnimeFromElement(it, recommendedHref(it), currentAnimePath)
+            val document = response.asJsoup()
+            val currentAnimePath = response.request.url.encodedPath
+            val animeId = response.request.header("X-Anime-Id") ?: relatedAnimeId(document)
+            val resultList = mutableListOf<SAnime>()
+
+            if (!animeId.isNullOrBlank()) {
+                try {
+                    val listHeaders = headers.newBuilder().apply {
+                        set("Accept", "application/json, text/javascript, */*; q=0.01")
+                        set("Referer", response.request.url.toString())
+                        set("X-Requested-With", "XMLHttpRequest")
+                    }.build()
+
+                    client.get("$baseUrl/api/watch-order/$animeId", listHeaders).use { apiResponse ->
+                        val relatedDoc = apiResponse.parseAs<ResultResponse>().toDocument()
+                        relatedDoc.select(watchOrderItemSelector).forEach { element ->
+                            val href = watchOrderHref(element) ?: return@forEach
+                            val path = extractAnimePath(href.substringBefore("?").trim()) ?: return@forEach
+                            if (path == currentAnimePath) return@forEach
+                            val nameElement = element.selectFirst(".info .name") ?: return@forEach
+                            resultList.add(
+                                SAnime.create().apply {
+                                    url = path
+                                    title = getTitle(nameElement)
+                                    thumbnail_url = extractRelatedThumbnail(element)
+                                },
+                            )
+                        }
+                    }
+                } catch (_: Exception) { }
             }
 
-            if (distinctRelated) {
-                watchOrder = watchOrder.distinctBy { it.url }
-                val seen = watchOrder.mapTo(mutableSetOf()) { it.url }
-                recommended = recommended.filter { seen.add(it.url) }
-            }
+            recommendedItems(document).forEach { element ->
+                val href = recommendedHref(element) ?: return@forEach
+                val path = extractAnimePath(href.substringBefore("?").trim()) ?: return@forEach
 
-            listOf(Related("Watch order", watchOrder), Related("Recommended", recommended))
-                .filter { it.animes.isNotEmpty() }
-        } catch (e: CancellationException) {
-            throw e
+                if (path == currentAnimePath) return@forEach
+                val nameElement = element.selectFirst(".info .name")
+                    ?: return@forEach
+
+                resultList.add(
+                    SAnime.create().apply {
+                        url = path
+                        title = getTitle(nameElement)
+                        thumbnail_url = extractRelatedThumbnail(element)
+                    },
+                )
+            }
+            if (distinctRelated) resultList.distinctBy { it.url } else resultList
         } catch (e: Exception) {
             Log.e("AnikotoTheme", "Failed to parse related anime", e)
             emptyList()
         }
     }
 
-    private suspend fun fetchWatchOrder(animeId: String, pageUrl: HttpUrl, currentAnimePath: String): List<SAnime> = try {
-        val listHeaders = headers.newBuilder().apply {
-            add("Accept", "application/json, text/javascript, */*; q=0.01")
-            add("Referer", pageUrl.toString())
-            add("X-Requested-With", "XMLHttpRequest")
-        }.build()
-
-        client.get("$baseUrl/api/watch-order/$animeId", listHeaders)
-            .parseAs<ResultResponse>()
-            .toDocument()
-            .select(watchOrderItemSelector)
-            .mapNotNull { relatedAnimeFromElement(it, watchOrderHref(it), currentAnimePath) }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        emptyList()
-    }
-
-    private fun relatedAnimeFromElement(element: Element, href: String?, currentAnimePath: String): SAnime? {
-        val path = extractAnimePath(href?.substringBefore("?")?.trim()) ?: return null
-        if (path == currentAnimePath) return null
-        val nameElement = element.selectFirst(".info .name") ?: return null
-        return SAnime.create().apply {
-            url = path
-            title = getTitle(nameElement)
-            thumbnail_url = extractRelatedThumbnail(element)
-        }
-    }
-
-    protected open val distinctRelated = false
-
-    protected open fun relatedAnimeId(document: Document): String? = document.selectFirst("[data-id]")?.attr("data-id")
-        ?: document.selectFirst("[data-tip]")?.attr("data-tip")
-
-    protected open fun watchOrderHref(element: Element): String? = element.selectFirst("a[href*=/watch/]")?.attr("href")
-        ?: element.attr("href").takeIf { it.contains("/watch/") }
-
-    protected open fun recommendedItems(document: Document): List<Element> = document.select(recommendedSectionSelector)
-        .firstOrNull { it.select(".head .title").text().equals("Recommended", ignoreCase = true) }
-        ?.select("a.item")
-        .orEmpty()
-
-    protected open fun recommendedHref(element: Element): String? = element.attr("href")
-
     // ============================== Episodes ==============================
-
     open fun episodeListSelector() = "div.episodes ul > li > a"
 
-    override suspend fun fetchAnimeUpdate(
-        anime: SAnime,
-        episodes: List<SEpisode>,
-        fetchDetails: Boolean,
-        fetchEpisodes: Boolean,
-    ): SAnimeUpdate = coroutineScope {
-        val animeUrl = anime.url.substringBefore("#")
+    private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
         val animeId = anime.url.substringAfter("#", "")
+        val animeUrl = anime.url.substringBefore("#")
 
-        val needsPage = fetchDetails || (fetchEpisodes && animeId.isBlank())
-        val page = if (needsPage) async { fetchAnimePage(animeUrl) } else null
-
-        val details = if (fetchDetails) async { parseAnimeDetails(page!!.await()) } else null
-        val episodeList = if (fetchEpisodes) {
-            async {
-                val id = animeId.ifBlank {
-                    page!!.await().let { doc ->
-                        doc.selectFirst("[data-id]")?.attr("data-id")
-                            ?: doc.selectFirst("[data-tip]")?.attr("data-tip")
-                            ?: throw IllegalStateException("Anime ID not found")
-                    }
-                }
-                fetchEpisodeList(id, animeUrl)
+        val id = animeId.ifBlank {
+            client.get(baseUrl + animeUrl, docHeaders).use { response ->
+                val doc = resolveSearchAnime(response.asJsoup())
+                doc.selectFirst("[data-id]")?.attr("data-id")
+                    ?: doc.selectFirst("[data-tip]")?.attr("data-tip")
+                    ?: throw IllegalStateException("Anime ID not found")
             }
-        } else {
-            null
         }
 
-        SAnimeUpdate(details?.await() ?: anime, episodeList?.await() ?: episodes)
-    }
-
-    private suspend fun fetchAnimePage(animeUrl: String): Document = resolveSearchAnime(client.get(baseUrl + animeUrl, docHeaders).useAsJsoup())
-
-    private suspend fun fetchEpisodeList(animeId: String, animeUrl: String): List<SEpisode> {
         val listHeaders = headers.newBuilder().apply {
-            add("Accept", "application/json, text/javascript, */*; q=0.01")
-            add("Referer", baseUrl + animeUrl)
-            add("X-Requested-With", "XMLHttpRequest")
+            set("Accept", "application/json, text/javascript, */*; q=0.01")
+            set("Referer", baseUrl + animeUrl)
+            set("X-Requested-With", "XMLHttpRequest")
         }.build()
 
-        val response = client.get("$baseUrl/ajax/episode/list/$animeId?vrf=${vrfEncrypt(animeId)}", listHeaders)
+        client.get(
+            "$baseUrl/ajax/episode/list/$id?vrf=${vrfEncrypt(id)}",
+            listHeaders,
+        ).use { response ->
+            return episodeParse(response)
+        }
+    }
+
+    open fun episodeParse(response: Response): List<SEpisode> {
+        val referer = response.request.header("Referer")
+        if (referer.isNullOrBlank()) return emptyList()
+        val animeUrl = try {
+            referer.toHttpUrl().encodedPath
+        } catch (_: Exception) {
+            return emptyList()
+        }
 
         return try {
-            val episodeAnimeUrl = (baseUrl + animeUrl).toHttpUrl().encodedPath
             response.parseAs<ResultResponse>().toDocument().select(episodeListSelector())
-                .map { episodeFromElement(it, episodeAnimeUrl) }
+                .map { episodeFromElement(it, animeUrl) }
                 .reversed()
         } catch (e: Exception) {
             Log.e("AnikotoTheme", "Failed to parse episodes: ${e.message}")
@@ -479,7 +537,6 @@ abstract class AnikotoTheme(
 
         return SEpisode.create().apply {
             this.name = "Episode $epNum" + (if (name.isNotEmpty() && name != "Episode $epNum") ": $name" else "")
-            fillermark = isFiller(element)
             this.url = buildString {
                 append("$ids&epurl=${EP_URL_SUFFIX_REGEX.replace(animeUrl, "")}/ep-$epNum")
                 if (malId.isNotEmpty()) append("&mal=$malId")
@@ -490,6 +547,7 @@ abstract class AnikotoTheme(
             date_upload = timestamp?.let { it * 1000 }
                 ?: DATE_FORMATTER.tryParse(RELEASE_REGEX.find(tooltip)?.groupValues?.get(1))
             scanlator = listOf(sub, softSub, dub).filter(String::isNotBlank).joinToString(" & ")
+            fillermark = isFiller(element)
         }
     }
 
@@ -501,6 +559,18 @@ abstract class AnikotoTheme(
         val serverName: String,
     )
 
+    private fun videoListRequest(episode: SEpisode): Request {
+        val ids = episode.url.substringBefore("&")
+        val epurlPart = episode.url.substringAfter("epurl=").substringBefore("&")
+
+        val listHeaders = headers.newBuilder().apply {
+            set("Accept", "application/json, text/javascript, */*; q=0.01")
+            set("Referer", "$baseUrl$epurlPart")
+            set("X-Requested-With", "XMLHttpRequest")
+        }.build()
+        return GET("$baseUrl/ajax/server/list?servers=$ids", listHeaders)
+    }
+
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val isServerInvalid = preferences.getBoolean(PREF_SERVER_INVALID_FLAG, false) ||
             (prefServer.isNotEmpty() && prefServer !in discoveredServers && prefServer !in hosterNames)
@@ -510,36 +580,32 @@ abstract class AnikotoTheme(
             throw Exception("The site's video servers have changed. Please open the extension settings to update your Preferred Server.")
         }
 
-        val ids = episode.url.substringBefore("&")
-        val epurlPart = episode.url.substringAfter("epurl=").substringBefore("&")
+        client.get(
+            videoListRequest(episode).url,
+            videoListRequest(episode).headers,
+        ).use { response ->
+            val referer = response.request.header("Referer")
+            if (referer.isNullOrBlank()) return emptyList()
+            val epUrl = try {
+                referer.toHttpUrl().encodedPath
+            } catch (_: Exception) {
+                return emptyList()
+            }
 
-        val listHeaders = headers.newBuilder().apply {
-            add("Accept", "application/json, text/javascript, */*; q=0.01")
-            add("Referer", "$baseUrl$epurlPart")
-            add("X-Requested-With", "XMLHttpRequest")
-        }.build()
+            val document = try {
+                response.parseAs<ResultResponse>().toDocument()
+            } catch (e: Exception) {
+                Log.e("AnikotoTheme", "Failed to parse video list: ${e.message}")
+                return emptyList()
+            }
 
-        val epUrl = try {
-            "$baseUrl$epurlPart".toHttpUrl().encodedPath
-        } catch (_: Exception) {
-            return emptyList()
-        }
-
-        val response = client.get("$baseUrl/ajax/server/list?servers=$ids", listHeaders)
-
-        val document = try {
-            response.parseAs<ResultResponse>().toDocument()
-        } catch (e: Exception) {
-            Log.e("AnikotoTheme", "Failed to parse video list: ${e.message}")
-            return emptyList()
-        }
-
-        return extractors.getServerData(document, episode).map { server ->
-            Hoster(
-                hosterUrl = server.serverId,
-                hosterName = server.serverName,
-                internalData = "${server.type}$INTERNAL_DATA_SEPARATOR$epUrl",
-            )
+            return getServerData(document, episode).map { server ->
+                Hoster(
+                    hosterUrl = server.serverId,
+                    hosterName = server.serverName,
+                    internalData = "${server.type}$INTERNAL_DATA_SEPARATOR$epUrl",
+                )
+            }
         }
     }
 
@@ -551,29 +617,168 @@ abstract class AnikotoTheme(
         val epUrl = data[1]
         val server = VideoData(type = serverType, serverId = hoster.hosterUrl, serverName = hoster.hosterName)
 
-        return extractors.extractVideo(server, epUrl).markPreferred(server)
+        return extractVideo(server, epUrl)
     }
 
-    override fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url.substringBefore("#")
+    // ========================= Video Extraction =========================
 
-    override fun getEpisodeUrl(episode: SEpisode): String = baseUrl + episode.url.substringAfter("epurl=").substringBefore("&")
+    private suspend fun getServerData(document: Document, episode: SEpisode): List<VideoData> {
+        val serverData = parseServerListData(document).toMutableList()
+        serverData.addAll(fetchMapperServers(episode))
+        return serverData
+    }
 
-    // The preferred quality of the preferred server and type, so the app picks it
+    private suspend fun getEmbedLink(serverId: String, epUrl: String): String {
+        val listHeaders = headers.newBuilder().apply {
+            set("Accept", "application/json, text/javascript, */*; q=0.01")
+            set("Referer", baseUrl + epUrl)
+            set("X-Requested-With", "XMLHttpRequest")
+        }.build()
+
+        return client.get("$baseUrl/ajax/server?get=$serverId", listHeaders)
+            .use { response ->
+                if (!response.isSuccessful) throw Exception("Server API returned HTTP ${response.code}")
+                response.parseAs<ServerResponseDto>().result.url
+            }
+    }
+
+    private suspend fun fetchMapperServers(episode: SEpisode): List<VideoData> {
+        val epUrlStr = episode.url
+        val malId = epUrlStr.substringAfter("&mal=", "").substringBefore("&")
+            .takeIf { it.isNotEmpty() } ?: return emptyList()
+        val slug = epUrlStr.substringAfter("&slug=", "").substringBefore("&")
+            .takeIf { it.isNotEmpty() } ?: return emptyList()
+        val ts = epUrlStr.substringAfter("&ts=", "").substringBefore("&")
+            .takeIf { it.isNotEmpty() } ?: return emptyList()
+
+        val apiUrl = "$mapperUrl/mal/$malId/$slug/$ts"
+
+        return try {
+            val mapperHeaders = headers.newBuilder().apply {
+                set("Accept", "application/json, text/javascript, */*; q=0.01")
+                set("Referer", "$baseUrl/")
+                set("Origin", baseUrl)
+            }.build()
+
+            client.get(apiUrl, mapperHeaders).use { apiResponse ->
+                val mapperJson = apiResponse.parseAs<Map<String, MapperServerDto?>>()
+
+                mapperJson.keys
+                    .filter { !it.equals("status", true) }
+                    .map { mapMapperServerName(it) }
+                    .also { updateDiscoveredServers(it, isMapper = true) }
+
+                updateDiscoveredTypes(listOf("H-Sub", "A-Dub"))
+
+                val servers = mutableListOf<VideoData>()
+
+                for ((key, serverDto) in mapperJson) {
+                    if (key.equals("status", true)) continue
+                    val serverName = mapMapperServerName(key)
+
+                    listOf("sub" to "H-Sub", "dub" to "A-Dub").forEach { (typeKey, typeLabel) ->
+                        val linkDto = when (typeKey) {
+                            "sub" -> serverDto?.sub
+                            "dub" -> serverDto?.dub
+                            else -> null
+                        } ?: return@forEach
+
+                        val linkId = linkDto.url?.takeIf { it.isNotBlank() } ?: return@forEach
+
+                        if (!hostToggle.contains(serverName)) return@forEach
+                        if (!isTypeEnabled(typeLabel, typeToggle)) return@forEach
+
+                        servers.add(VideoData(typeLabel, linkId, serverName))
+                    }
+                }
+
+                servers
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Mapper API failed: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private suspend fun extractVideo(server: VideoData, epUrl: String): List<Video> = try {
+        val embedLink = if (server.serverId.startsWith("http")) {
+            server.serverId
+        } else {
+            getEmbedLink(server.serverId, epUrl)
+        }
+
+        val videos = when {
+            embedLink.endsWith(".m3u8") ->
+                extractDirectM3u8(embedLink, server)
+            isMegaPlayServer(server.serverName) || MegaPlayExtractor.isMegaPlayUrl(embedLink) ->
+                megaPlayExtractor.videosFromUrl(
+                    embedUrl = embedLink,
+                    headers = headers,
+                    referer = "$baseUrl/",
+                    videoNameGen = { quality -> "${server.type} - $quality" },
+                )
+            else -> {
+                Log.w(TAG, "No extractor for ${server.serverName}: $embedLink")
+                emptyList()
+            }
+        }
+
+        videos.map { it.forceMpegts() }.markPreferred(server)
+    } catch (e: Exception) {
+        Log.e(TAG, "Failed to extract from ${server.serverName}: ${e.message}")
+        emptyList()
+    }
+
     private fun List<Video>.markPreferred(server: VideoData): List<Video> {
-        if (buildTypeFallbackChain(prefType).none { it.equals(server.type, ignoreCase = true) }) return this
-        val preferredBase = extractBaseServerName(prefServer)
-        val isPreferredServer = server.serverName.equals(prefServer, ignoreCase = true) ||
+        if (!buildTypeFallbackChain(prefType).any { it.equals(server.type, ignoreCase = true) }) {
+            return this
+        }
+
+        val preferredServer = prefServer
+        val preferredBase = extractBaseServerName(preferredServer)
+        val isPreferredServer = server.serverName.equals(preferredServer, ignoreCase = true) ||
             extractBaseServerName(server.serverName).equals(preferredBase, ignoreCase = true)
         if (!isPreferredServer) return this
 
-        val preferredIndex = indexOfFirst { it.videoTitle.contains(prefQuality) }.takeIf { it >= 0 } ?: 0
+        val preferredIndex = indexOfFirst { it.videoTitle.contains(prefQuality) }
+            .takeIf { it >= 0 }
+            ?: 0
         return mapIndexed { index, video -> video.copy(preferred = index == preferredIndex) }
     }
 
-    override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
-        val vttUrl = video.internalData.takeIf { it.isNotBlank() } ?: return null
-        return VideoThumbnails.fromVtt(client.get(vttUrl, video.headers ?: headers))
+    private fun isMegaPlayServer(serverName: String): Boolean {
+        val name = serverName.lowercase().replace(" ", "").replace("-", "")
+        return name in setOf(
+            "vidstream2",
+            "hd1",
+            "hd2",
+        ) || name.contains("vidstream") || name.contains("hd1") || name.contains("hd2")
     }
+
+    private fun extractDirectM3u8(
+        m3u8Url: String,
+        server: VideoData,
+        referer: String = "$baseUrl/",
+    ): List<Video> {
+        val vidHeaders = headers.newBuilder()
+            .set("Referer", referer)
+            .build()
+
+        return playlistUtils.extractFromHls(
+            m3u8Url,
+            referer = referer,
+            masterHeaders = vidHeaders,
+            videoHeaders = vidHeaders,
+            videoNameGen = { quality -> "${server.type} - $quality" },
+        )
+    }
+
+    private fun Video.forceMpegts(): Video = copy(
+        mpvArgs = mpvArgs.filterNot { it.first == "demuxer-lavf-o" } +
+            ("demuxer-lavf-o" to "force_mpegts=1"),
+        ffmpegStreamArgs = ffmpegStreamArgs.filterNot { it.first == "force_mpegts" } +
+            ("force_mpegts" to "1"),
+    )
 
     // =========================== Hoster Sort ===============================
 
@@ -682,12 +887,12 @@ abstract class AnikotoTheme(
         if (scorePosition == SCORE_POS_BOTTOM && fancyScore.isNotEmpty()) append(fancyScore)
     }.trim()
 
-    protected open suspend fun resolveSearchAnime(document: Document): Document {
+    protected open fun resolveSearchAnime(document: Document): Document {
         if (document.location().startsWith("$baseUrl/filter?keyword=")) {
             val foundAnimePath = document.selectFirst(searchAnimeSelector())?.selectFirst("a[href]")?.attr("href")
                 ?: throw IllegalStateException("Search element not found")
             val resolveAnimePath = EP_URL_SUFFIX_REGEX.replace(foundAnimePath, "")
-            return client.get(baseUrl + resolveAnimePath, docHeaders).useAsJsoup()
+            return client.newCall(GET(baseUrl + resolveAnimePath, docHeaders)).execute().useAsJsoup()
         }
         return document
     }
@@ -735,7 +940,7 @@ abstract class AnikotoTheme(
         typeElements.flatMap { elem ->
             elem.select("li")
                 .filter { !it.hasClass("download-icon") }
-                .mapNotNull { it.text().takeIf { it.isNotEmpty() } }
+                .mapNotNull { it -> it.text().takeIf { it.isNotEmpty() } }
         }.also { updateDiscoveredServers(it, isMapper = false) }
 
         val effectiveTypeToggle = typeToggle
@@ -761,8 +966,6 @@ abstract class AnikotoTheme(
         }
     }
 
-    open fun getServerDisplayName(serverName: String): String = serverName.trimEnd('-', ' ')
-
     protected open fun extractRelatedThumbnail(element: Element): String? = element.selectFirst("img")?.attr("src")
 
     internal open fun mapMapperServerName(key: String): String = when {
@@ -772,8 +975,6 @@ abstract class AnikotoTheme(
         key.startsWith("Kiwi-Stream", true) -> "Kiwi-Stream"
         else -> key.replaceFirstChar { it.uppercase() }
     }
-
-    internal fun cleanHlsQuality(quality: String): String = quality.substringBefore(" (").substringBefore(" - ")
 
     fun isTypeEnabled(label: String, typeSelection: Set<String>): Boolean = typeSelection.any { it.equals(label, ignoreCase = true) }
 
@@ -892,80 +1093,73 @@ abstract class AnikotoTheme(
                 .apply()
         }
 
-        ListPreference(screen.context).apply {
-            key = PREF_TITLE_LANG_KEY
-            title = "Preferred Title Language"
-            entries = PREF_TITLE_LANG_ENTRIES
-            entryValues = PREF_TITLE_LANG_ENTRIES
-            setDefaultValue(PREF_TITLE_LANG_DEFAULT)
-            summary = "%s"
-        }.also(screen::addPreference)
+        screen.addListPreference(
+            key = PREF_TITLE_LANG_KEY,
+            default = PREF_TITLE_LANG_DEFAULT,
+            title = "Preferred Title Language",
+            summary = "%s",
+            entries = PREF_TITLE_LANG_ENTRIES.toList(),
+            entryValues = PREF_TITLE_LANG_ENTRIES.toList(),
+        )
 
-        ListPreference(screen.context).apply {
-            key = PREF_QUALITY_KEY
-            title = "Preferred Quality"
-            entries = PREF_QUALITY_DISPLAY_ENTRIES
-            entryValues = PREF_QUALITY_ENTRIES
-            setDefaultValue(PREF_QUALITY_DEFAULT)
-            summary = "%s"
-        }.also(screen::addPreference)
+        screen.addListPreference(
+            key = PREF_QUALITY_KEY,
+            default = PREF_QUALITY_DEFAULT,
+            title = "Preferred Quality",
+            summary = "%s",
+            entries = PREF_QUALITY_DISPLAY_ENTRIES.toList(),
+            entryValues = PREF_QUALITY_ENTRIES.toList(),
+        )
 
-        val preferredServerEntries = discoveredServers.map { getHosterDisplayName(it) }.toTypedArray()
-        val preferredServerValues = discoveredServers.toTypedArray()
+        screen.addListPreference(
+            key = PREF_SERVER_KEY,
+            default = discoveredServers.firstOrNull() ?: hosterNames.firstOrNull() ?: "",
+            title = "Preferred Server",
+            summary = "%s",
+            entries = discoveredServers.map { getHosterDisplayName(it) },
+            entryValues = discoveredServers.toList(),
+        )
 
-        ListPreference(screen.context).apply {
-            key = PREF_SERVER_KEY
-            title = "Preferred Server"
-            entries = preferredServerEntries
-            entryValues = preferredServerValues
-            setDefaultValue(preferredServerValues.firstOrNull() ?: "")
-            summary = "%s"
-        }.also(screen::addPreference)
+        screen.addListPreference(
+            key = PREF_TYPE_KEY,
+            default = PREF_TYPE_DEFAULT,
+            title = "Preferred Type",
+            summary = "%s",
+            entries = discoveredTypes.map { getTypeDisplayName(it) },
+            entryValues = discoveredTypes.toList(),
+        )
 
-        val typeEntries = discoveredTypes.map { getTypeDisplayName(it) }.toTypedArray()
-        val typeValues = discoveredTypes.toTypedArray()
+        screen.addListPreference(
+            key = PREF_SCORE_POSITION_KEY,
+            default = PREF_SCORE_POSITION_DEFAULT,
+            title = "Score Display Position",
+            summary = "%s",
+            entries = PREF_SCORE_POSITION_ENTRIES.toList(),
+            entryValues = PREF_SCORE_POSITION_VALUES.toList(),
+        )
 
-        ListPreference(screen.context).apply {
-            key = PREF_TYPE_KEY
-            title = "Preferred Type"
-            entries = typeEntries
-            entryValues = typeValues
-            setDefaultValue(PREF_TYPE_DEFAULT)
-            summary = "%s"
-        }.also(screen::addPreference)
+        screen.addSetPreference(
+            key = PREF_HOSTER_EXCLUDE_KEY,
+            default = emptySet(),
+            title = "Exclude Servers",
+            summary = "Choose which exact servers you want to exclude",
+            entries = discoveredServers.map { getHosterDisplayName(it) },
+            entryValues = discoveredServers.toList(),
+        )
 
-        ListPreference(screen.context).apply {
-            key = PREF_SCORE_POSITION_KEY
-            title = "Score Display Position"
-            entries = PREF_SCORE_POSITION_ENTRIES
-            entryValues = PREF_SCORE_POSITION_VALUES
-            setDefaultValue(PREF_SCORE_POSITION_DEFAULT)
-            summary = "%s"
-        }.also(screen::addPreference)
-
-        val excludeServerEntries = discoveredServers.map { getHosterDisplayName(it) }.toTypedArray()
-        val excludeServerValues = discoveredServers.toTypedArray()
-
-        MultiSelectListPreference(screen.context).apply {
-            key = PREF_HOSTER_EXCLUDE_KEY
-            title = "Exclude Servers"
-            summary = "Choose which exact servers you want to exclude"
-            entries = excludeServerEntries
-            entryValues = excludeServerValues
-            setDefaultValue(emptySet<String>())
-        }.also(screen::addPreference)
-
-        MultiSelectListPreference(screen.context).apply {
-            key = PREF_TYPE_EXCLUDE_KEY
-            title = "Exclude Types"
-            summary = "Choose which video types you want to exclude"
-            entries = typeEntries
-            entryValues = typeValues
-            setDefaultValue(emptySet<String>())
-        }.also(screen::addPreference)
+        screen.addSetPreference(
+            key = PREF_TYPE_EXCLUDE_KEY,
+            default = emptySet(),
+            title = "Exclude Types",
+            summary = "Choose which video types you want to exclude",
+            entries = discoveredTypes.map { getTypeDisplayName(it) },
+            entryValues = discoveredTypes.toList(),
+        )
     }
 
     companion object {
+        private const val TAG = "AnikotoTheme"
+
         private val SOFTSUB_REGEX = Regex("""\bsoftsub\b""", RegexOption.IGNORE_CASE)
         private val RELEASE_REGEX = Regex("""Release: (\d+/\d+/\d+ \d+:\d+)""")
         val EP_URL_SUFFIX_REGEX = Regex("""/ep-\d+$""")
