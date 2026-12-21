@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "DesiDubAnime"
-    versionCode = 20
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -19,11 +19,7 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:byseextractor"))
+    implementation(project(":lib:abyssextractor"))
     implementation(project(":lib:filemoonextractor"))
-    implementation(project(":lib:buzzheavierextractor"))
-    implementation(project(":lib:vidhideextractor"))
-    implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:unpacker"))
-    implementation(project(":lib:synchrony"))
+    implementation(project(":lib:vidmolyextractor"))
 }
