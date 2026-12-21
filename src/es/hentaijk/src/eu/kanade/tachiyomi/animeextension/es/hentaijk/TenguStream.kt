@@ -11,16 +11,18 @@ import okio.Buffer
 
 /**
  * The Tengu player's playlists, on `*.playmudos.com`, list MPEG-TS segments hidden on image
- * CDNs: each one starts with a small PNG or WebP that the site's player skips. FFmpeg won't play
+ * CDNs (`*.tiktokcdn.com`): each one starts with a small PNG or WebP that the site's player skips. FFmpeg won't play
  * a segment whose path doesn't end in a media extension, nor one that starts with an image.
  *
  * Playlists get a [SEGMENT_MARKER] path segment after such segments, and [intercept] fetches the
  * real url and drops everything before the first MPEG-TS packet.
  */
 internal object TenguStream : StreamInterceptor {
-    override fun handles(url: HttpUrl) = isPlaylist(url) || url.pathSegments.last() == SEGMENT_MARKER
+    override fun handles(url: HttpUrl) = isPlaylist(url) || (isImageCdn(url) && url.pathSegments.last() == SEGMENT_MARKER)
 
     private fun isPlaylist(url: HttpUrl) = url.host.endsWith(".playmudos.com") && url.encodedPath.endsWith(".m3u8")
+
+    private fun isImageCdn(url: HttpUrl) = url.host.endsWith(".tiktokcdn.com")
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -42,7 +44,7 @@ internal object TenguStream : StreamInterceptor {
         val rewritten = body.string().lineSequence().joinToString("\n") { line ->
             val segmentUrl = line.trim().takeIf { it.isNotEmpty() && !it.startsWith("#") }
                 ?.let(playlistUrl::resolve)
-                ?.takeUnless { url -> url.pathSegments.last().lowercase().let { it.endsWith(".ts") || it.endsWith(".m3u8") } }
+                ?.takeIf(::isImageCdn)
             segmentUrl?.newBuilder()?.addPathSegment(SEGMENT_MARKER)?.build()?.toString() ?: line
         }
         return response.newBuilder()

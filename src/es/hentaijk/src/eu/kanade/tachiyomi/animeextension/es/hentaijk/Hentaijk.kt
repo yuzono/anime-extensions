@@ -36,6 +36,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okio.ByteString.Companion.decodeBase64
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 @Source
 abstract class Hentaijk :
@@ -156,12 +158,14 @@ abstract class Hentaijk :
             .set("X-Requested-With", "XMLHttpRequest")
             .build()
 
+        // SimpleDateFormat isn't thread-safe, and updates can fetch several anime at once
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
         val episodes = mutableListOf<SEpisode>()
         var page = 1
         do {
             val episodesPage = client.post("$baseUrl/ajax/episodes/$animeId/$page", episodeHeaders, body)
                 .parseAs<EpisodesPageDto>()
-            episodesPage.data.mapTo(episodes) { it.toSEpisode(anime.url) }
+            episodesPage.data.mapTo(episodes) { it.toSEpisode(anime.url, dateFormat) }
             page++
         } while (episodesPage.currentPage < episodesPage.lastPage && episodesPage.data.isNotEmpty())
 
@@ -190,10 +194,10 @@ abstract class Hentaijk :
             ?.parseAs<List<ServerDto>>()
             .orEmpty()
             .mapNotNull { server ->
-                val url = server.remote.decodeBase64()?.utf8()?.trim()?.takeIf { it.toHttpUrlOrNull() != null } ?: return@mapNotNull null
-                val host = Host.find(server.server, url) ?: return@mapNotNull null
+                val url = server.remote.decodeBase64()?.utf8()?.trim()?.toHttpUrlOrNull() ?: return@mapNotNull null
+                val host = Host.find(url) ?: return@mapNotNull null
                 Hoster(
-                    hosterUrl = url,
+                    hosterUrl = url.toString(),
                     hosterName = host.label + languageSuffix(server.lang),
                     internalData = host.name,
                 )
@@ -265,23 +269,23 @@ abstract class Hentaijk :
 
     /** An external host of the episode page, found by its name or url. */
     private enum class Host(val label: String, private val hosts: List<String>) {
-        OKRU("Okru", listOf("ok.ru", "okru")),
-        STREAMWISH("StreamWish", listOf("streamwish", "hgcloud", "wish")),
+        OKRU("Okru", listOf("ok.ru")),
+        STREAMWISH("StreamWish", listOf("streamwish", "hgcloud")),
         VOE("VOE", listOf("voe")),
-        FILEMOON("Filemoon", listOf("filemoon", "bysekoze")),
+        FILEMOON("Filemoon", listOf("filemoon", "byse")),
         MIXDROP("Mixdrop", listOf("mixdrop", "mxdrop")),
         MP4UPLOAD("Mp4Upload", listOf("mp4upload")),
         STREAMTAPE("Streamtape", listOf("streamtape")),
-        MEGA("Mega", listOf("mega.nz", "mega")),
+        MEGA("Mega", listOf("mega.nz")),
         ;
 
+        // A full domain matches it and its subdomains, a bare name any domain label starting with it (rotating domains)
+        private fun matches(host: String) = hosts.any { key ->
+            if ('.' in key) host == key || host.endsWith(".$key") else host.split('.').dropLast(1).any { it.startsWith(key) }
+        }
+
         companion object {
-            fun find(name: String, url: String): Host? {
-                val lowercase = name.lowercase()
-                val urlHost = url.toHttpUrlOrNull()?.host.orEmpty()
-                return entries.firstOrNull { host -> host.hosts.any { it in lowercase } }
-                    ?: entries.firstOrNull { host -> host.hosts.any { it in urlHost } }
-            }
+            fun find(url: HttpUrl): Host? = entries.firstOrNull { it.matches(url.host) }
         }
     }
 

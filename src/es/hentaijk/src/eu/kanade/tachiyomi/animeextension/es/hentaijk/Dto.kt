@@ -5,7 +5,6 @@ import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.text.SimpleDateFormat
-import java.util.Locale
 
 @Serializable
 class EpisodesPageDto(
@@ -19,12 +18,12 @@ class EpisodeDto(
     private val number: Float,
     private val timestamp: String? = null,
 ) {
-    fun toSEpisode(animeUrl: String) = SEpisode.create().apply {
+    fun toSEpisode(animeUrl: String, dateFormat: SimpleDateFormat) = SEpisode.create().apply {
         val numberText = number.toString().removeSuffix(".0")
         url = "${animeUrl.trimEnd('/')}/$numberText/"
         name = "Episodio $numberText"
         episode_number = number
-        date_upload = DATE_FORMAT.tryParse(timestamp)
+        date_upload = dateFormat.tryParse(timestamp)
     }
 }
 
@@ -32,8 +31,5 @@ class EpisodeDto(
 @Serializable
 class ServerDto(
     val remote: String,
-    val server: String,
     val lang: Int? = null,
 )
-
-private val DATE_FORMAT = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
