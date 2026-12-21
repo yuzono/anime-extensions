@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "az-animex"
-    versionCode = 5
+    versionCode = 6
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -16,6 +16,6 @@ yuzono {
     }
 
     deeplink {
-        path("/anime/..*")
+        path("/..*")
     }
 }
