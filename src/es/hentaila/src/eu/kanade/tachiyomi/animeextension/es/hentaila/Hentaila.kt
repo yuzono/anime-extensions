@@ -24,6 +24,7 @@ import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getIntOrNull
 import keiyoushi.utils.getPreferencesLazy
@@ -34,9 +35,17 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.jsoup.nodes.Document
+import java.util.concurrent.ConcurrentHashMap
 
 @Source
 abstract class Hentaila :
@@ -47,8 +56,29 @@ abstract class Hentaila :
 
     private val preferences by getPreferencesLazy()
 
+    private val vipHosts: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().apply {
+        add(DEFAULT_VIP_HOST)
+    }
+
+    override val streamInterceptors: List<StreamInterceptor> = listOf(
+        object : StreamInterceptor {
+            override fun handles(url: HttpUrl): Boolean = url.host in vipHosts &&
+                (url.encodedPath.startsWith("/m3u8/") || url.encodedPath.startsWith("/segs/"))
+
+            override fun intercept(chain: Interceptor.Chain): Response {
+                val request = chain.request()
+                return if (request.url.encodedPath.startsWith("/segs/")) {
+                    interceptVipSegment(chain, request)
+                } else {
+                    interceptVipPlaylist(chain, request)
+                }
+            }
+        },
+    )
+
     companion object {
         private const val CDN_BASE_URL = "https://cdn.hentaila.com"
+        private const val DEFAULT_VIP_HOST = "cdn.hentaila.com"
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
         private val QUALITY_LIST = listOf("1080", "720", "480", "360")
@@ -71,6 +101,9 @@ abstract class Hentaila :
 
         private val MEDIA_ID_REGEX = Regex("""media/([^/?#]+)""")
         private val RESOLUTION_REGEX = Regex("""(\d+)p""")
+        private val HLS_URI_REGEX = Regex("""URI="([^"]+)"""")
+        private val PLAYLIST_MEDIA_TYPE = "application/vnd.apple.mpegurl".toMediaType()
+        private val MP4_MEDIA_TYPE = "video/mp4".toMediaType()
     }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/catalogo/__data.json?order=popular&page=$page").let(::getAnimes)
@@ -292,32 +325,112 @@ abstract class Hentaila :
         )
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = when (hoster.internalData) {
-        "VIP" -> listOf(buildVipVideo(hoster.hosterUrl, preferred = false))
-        "StreamWish" -> streamWishExtractor.videosFromUrl(hoster.hosterUrl, videoNameGen = { "StreamWish:$it" })
-        "Mp4Upload" -> mp4uploadExtractor.videosFromUrl(hoster.hosterUrl, headers = headers, prefix = "Mp4Upload")
-        "Voe" -> voeExtractor.videosFromUrl(hoster.hosterUrl)
-        "Arc" -> listOf(Video(videoUrl = hoster.hosterUrl.substringAfter("#"), videoTitle = "Arc", initialized = true))
-        "YourUpload" -> yourUploadExtractor.videoFromUrl(hoster.hosterUrl, headers = headers)
-        "BurstCloud" -> burstCloudExtractor.videoFromUrl(hoster.hosterUrl, headers = headers)
-        "Sendvid" -> sendvidExtractor.videosFromUrl(hoster.hosterUrl)
-        "MediaFire" -> mediaFireExtractor.getVideoFromUrl(hoster.hosterUrl)
-        "FireLoad" -> fireLoadExtractor.getVideoFromUrl(hoster.hosterUrl)
-        "VidHide" -> vidhideExtractor.videosFromUrl(hoster.hosterUrl)
-        else -> emptyList()
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val videos = when (hoster.internalData) {
+            "VIP" -> listOf(buildVipVideo(hoster.hosterUrl, preferred = !hoster.lazy))
+            "StreamWish" -> streamWishExtractor.videosFromUrl(hoster.hosterUrl, videoNameGen = { "StreamWish:$it" })
+            "Mp4Upload" -> mp4uploadExtractor.videosFromUrl(hoster.hosterUrl, headers = headers, prefix = "Mp4Upload")
+            "Voe" -> voeExtractor.videosFromUrl(hoster.hosterUrl)
+            "Arc" -> listOf(Video(videoUrl = hoster.hosterUrl.substringAfter("#"), videoTitle = "Arc", initialized = true))
+            "YourUpload" -> yourUploadExtractor.videoFromUrl(hoster.hosterUrl, headers = headers)
+            "BurstCloud" -> burstCloudExtractor.videoFromUrl(hoster.hosterUrl, headers = headers)
+            "Sendvid" -> sendvidExtractor.videosFromUrl(hoster.hosterUrl)
+            "MediaFire" -> mediaFireExtractor.getVideoFromUrl(hoster.hosterUrl)
+            "FireLoad" -> fireLoadExtractor.getVideoFromUrl(hoster.hosterUrl)
+            "VidHide" -> vidhideExtractor.videosFromUrl(hoster.hosterUrl)
+            else -> emptyList()
+        }
+        return videos.sortVideos().mapIndexed { index, video ->
+            video.copy(preferred = !hoster.lazy && index == 0, initialized = true)
+        }
     }
 
-    private fun buildVipVideo(m3u8Url: String, preferred: Boolean): Video = Video(
-        videoUrl = m3u8Url,
-        videoTitle = "VIP",
-        headers = headers,
-        preferred = preferred,
-        ffmpegStreamArgs = listOf(
-            "protocol_whitelist" to "http,https,tcp,tls,crypto",
-            "allowed_extensions" to "html,m3u8,mp4,m4s,ts",
-        ),
-        initialized = true,
-    )
+    private fun buildVipVideo(m3u8Url: String, preferred: Boolean): Video {
+        m3u8Url.toHttpUrlOrNull()?.host?.let(vipHosts::add)
+        return Video(
+            videoUrl = m3u8Url,
+            videoTitle = "VIP",
+            headers = headers,
+            preferred = preferred,
+            initialized = true,
+        )
+    }
+
+    private fun interceptVipSegment(chain: Interceptor.Chain, request: Request): Response {
+        val url = request.url
+        val path = url.encodedPath
+        val isRewrittenMp4 = path.endsWith(".mp4", ignoreCase = true)
+        val upstreamRequest = if (isRewrittenMp4) {
+            request.newBuilder()
+                .url(
+                    url.newBuilder()
+                        .encodedPath(path.dropLast(4) + ".html")
+                        .build(),
+                )
+                .build()
+        } else {
+            request
+        }
+        val response = chain.proceed(upstreamRequest)
+        if (!response.isSuccessful || !isRewrittenMp4) {
+            return response
+        }
+        return response.newBuilder()
+            .header("Content-Type", MP4_MEDIA_TYPE.toString())
+            .body(
+                response.body.source()
+                    .asResponseBody(MP4_MEDIA_TYPE, response.body.contentLength()),
+            )
+            .build()
+    }
+
+    private fun interceptVipPlaylist(chain: Interceptor.Chain, request: Request): Response {
+        val upstreamRequest = request.newBuilder()
+            .removeHeader("Range")
+            .removeHeader("Accept-Encoding")
+            .build()
+        val response = chain.proceed(upstreamRequest)
+        if (response.code != 200 || request.method.equals("HEAD", ignoreCase = true)) {
+            return response
+        }
+        val rewritten = rewriteVipPlaylist(response.body.string(), response.request.url)
+        return response.newBuilder()
+            .removeHeader("Content-Length")
+            .removeHeader("Content-Encoding")
+            .header("Content-Type", PLAYLIST_MEDIA_TYPE.toString())
+            .body(rewritten.toResponseBody(PLAYLIST_MEDIA_TYPE))
+            .build()
+    }
+
+    private fun rewriteVipPlaylist(playlist: String, baseUrl: HttpUrl): String = playlist
+        .lineSequence()
+        .joinToString("\n") { line ->
+            val trimmed = line.trim()
+            when {
+                trimmed.isEmpty() -> line
+                trimmed.startsWith("#") -> HLS_URI_REGEX.replace(line) { match ->
+                    val rewritten = rewriteVipSegmentUrl(match.groupValues[1], baseUrl)
+                    """URI="$rewritten""""
+                }
+                else -> rewriteVipSegmentUrl(trimmed, baseUrl)
+            }
+        }
+
+    private fun rewriteVipSegmentUrl(rawUrl: String, baseUrl: HttpUrl): String {
+        val resolved = baseUrl.resolve(rawUrl) ?: return rawUrl
+        val path = resolved.encodedPath
+        if (!path.startsWith("/m3u8/") && !path.startsWith("/segs/")) {
+            return rawUrl
+        }
+        vipHosts.add(resolved.host)
+        if (!path.startsWith("/segs/") || !path.endsWith(".html", ignoreCase = true)) {
+            return rawUrl
+        }
+        return resolved.newBuilder()
+            .encodedPath(path.dropLast(5) + ".mp4")
+            .build()
+            .toString()
+    }
 
     private fun canonicalServerName(raw: String): String? = when (raw.lowercase()) {
         "vip" -> "VIP"
