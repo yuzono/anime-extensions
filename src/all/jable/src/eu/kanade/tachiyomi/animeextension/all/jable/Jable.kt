@@ -67,7 +67,7 @@ abstract class Jable : AniSource() {
                     title = it.select(".detail .title").text()
                 }
             },
-            true,
+            doc.selectFirst(".pagination .page-link.active")?.parent()?.nextElementSibling() != null,
         )
     }
 
