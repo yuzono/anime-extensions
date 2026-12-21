@@ -8,9 +8,9 @@ object Filters {
         private val vals: Array<Pair<String, String>>,
     ) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
         fun toUriPart() = vals[state].second
-        fun isDefault() = state == 0
     }
 
+    // The API ignores other sort keys and returns the newest first
     class SortFilter :
         UriPartFilter(
             "Sort By",
@@ -18,43 +18,6 @@ object Filters {
                 Pair("Most Viewed", "views"),
                 Pair("Latest Updates", "latest_episode_updated_at"),
                 Pair("Newest Added", "created_at"),
-                Pair("Weekly Views", "weekly_views"),
-                Pair("Monthly Views", "monthly_views"),
-                Pair("Rating", "rating"),
-            ),
-        )
-
-    class StatusFilter :
-        UriPartFilter(
-            "Status",
-            arrayOf(
-                Pair("All", "all"),
-                Pair("Completed", "completed"),
-                Pair("Ongoing", "ongoing"),
-                Pair("Upcoming", "upcoming"),
-            ),
-        )
-
-    class TypeFilter :
-        UriPartFilter(
-            "Type",
-            arrayOf(
-                Pair("All", "all"),
-                Pair("Series", "series"),
-                Pair("Movie", "movies"),
-            ),
-        )
-
-    class LanguageFilter :
-        UriPartFilter(
-            "Language",
-            arrayOf(
-                Pair("English", "en"),
-                Pair("All Languages", "all"),
-                Pair("Vietnamese", "vi"),
-                Pair("Chinese", "zh"),
-                Pair("Japanese", "ja"),
-                Pair("Korean", "ko"),
             ),
         )
 
