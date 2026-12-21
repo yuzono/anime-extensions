@@ -110,17 +110,29 @@ abstract class SoloLatino : DooPlay() {
     // ============================ Video Links =============================
     override val playerOptionSelector = "[data-type][data-post][data-nume]"
 
-    override suspend fun hosterListParse(document: Document): List<Hoster> = super.hosterListParse(document).ifEmpty {
+    override suspend fun hosterListParse(document: Document): List<Hoster> {
+        val pageUrl = document.location()
+        val iframe = document.selectFirst(".pframe > iframe[src]")
+        val options = document.select(playerOptionSelector)
         // No player options: the page embeds the player itself
-        val iframe = document.selectFirst(".pframe > iframe[src]") ?: return emptyList()
-        listOf(playerHoster(iframe, "Player", document.location()))
+        if (options.isEmpty()) return listOfNotNull(iframe?.let { playerHoster(it, "Player", pageUrl) })
+
+        // The embedded player stands in for an option that gives no links
+        val iframeUrl = iframe?.attr("src").orEmpty()
+        return options.mapIndexed { index, option ->
+            val name = playerName(option).ifEmpty { "Player ${index + 1}" }
+            playerHoster(option.clone().attr(EMBEDDED_PLAYER_ATTR, iframeUrl), name, pageUrl)
+        }
     }
 
     override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
         val links = if (player.tagName() == "iframe") {
             embeddedPlayerLinks(player.attr("src"), pageUrl)
         } else {
-            playerOptionLinks(player, pageUrl)
+            playerOptionLinks(player, pageUrl).ifEmpty {
+                val iframeUrl = player.attr(EMBEDDED_PLAYER_ATTR)
+                if (iframeUrl.isEmpty()) emptyList() else embeddedPlayerLinks(iframeUrl, pageUrl)
+            }
         }
 
         return links.filter { it.first.isNotBlank() }.parallelCatchingFlatMap { (link, languageCode) ->
@@ -515,6 +527,7 @@ abstract class SoloLatino : DooPlay() {
     override val prefQualityEntries = prefQualityValues
 
     companion object {
+        private const val EMBEDDED_PLAYER_ATTR = "data-embedded-player"
         private val IFRAME_SRC_REGEX = """<iframe[^>]+src=['"]([^'"]+)""".toRegex()
         private val DATA_LINK_REGEX = """dataLink\s*=\s*([^;]+);""".toRegex(RegexOption.DOT_MATCHES_ALL)
         private const val AES_KEY = "Ak7qrvvH4WKYxV2OgaeHAEg2a5eh16vE"
