@@ -77,12 +77,12 @@ abstract class MoflixStream :
         return AnimesPage(results, false)
     }
 
-    private fun titleIdFromWebUrl(query: String): Long? {
+    private fun titleIdFromWebUrl(query: String): String? {
         val url = query.toHttpUrlOrNull() ?: return null
         if (url.host.removePrefix("www.") != baseUrl.toHttpUrl().host.removePrefix("www.")) return null
         val segments = url.pathSegments
         if (segments.firstOrNull() != "titles") throw Exception("Unsupported url")
-        return segments.getOrNull(1)?.toLongOrNull() ?: throw Exception("Unsupported url")
+        return segments.getOrNull(1)?.takeIf(String::isNotEmpty) ?: throw Exception("Unsupported url")
     }
 
     override fun getFilterList() = moflixFilters()
@@ -128,7 +128,7 @@ abstract class MoflixStream :
         )
     }
 
-    private suspend fun fetchTitle(id: Long) = client.get("$apiUrl/titles/$id?load=genres,seasons,primaryVideo").parseAs<TitlePageDto>()
+    private suspend fun fetchTitle(id: String) = client.get("$apiUrl/titles/$id?load=genres,seasons,primaryVideo").parseAs<TitlePageDto>()
 
     // ============================== Episodes ==============================
     override fun getEpisodeUrl(episode: SEpisode): String {
@@ -204,17 +204,18 @@ abstract class MoflixStream :
         val servers = (page.episode ?: page.title)?.videos.orEmpty()
             .distinctBy { it.src }
             .mapNotNull { video ->
-                val server = video.src.toHttpUrlOrNull()?.host?.let(::serverOf) ?: return@mapNotNull null
+                val url = video.src?.toHttpUrlOrNull() ?: return@mapNotNull null
+                val server = serverOf(url.host) ?: return@mapNotNull null
                 if (server.key !in enabled) return@mapNotNull null
-                server to video
+                Triple(server, url.toString(), video.language)
             }
 
         return servers.groupBy { it.first }.flatMap { (server, videos) ->
-            videos.mapIndexed { index, (_, video) ->
+            videos.mapIndexed { index, (_, url, lang) ->
                 val number = if (videos.size > 1) " ${index + 1}" else ""
-                val language = video.language?.takeIf { it.isNotBlank() && it != "de" }?.let { " [${it.uppercase()}]" } ?: ""
+                val language = lang?.takeIf { it.isNotBlank() && it != "de" }?.let { " [${it.uppercase()}]" } ?: ""
                 Hoster(
-                    hosterUrl = video.src,
+                    hosterUrl = url,
                     hosterName = server.label + number + language,
                     internalData = server.key,
                 )
@@ -293,9 +294,10 @@ abstract class MoflixStream :
     }
 
     // ============================= Utilities ==============================
-    private fun titleId(url: String): Long {
+    // Older entries may hold an encoded ID instead of a number; the API still resolves those.
+    private fun titleId(url: String): String {
         val segments = (baseUrl + url).toHttpUrl().pathSegments
-        return segments[segments.indexOf("titles") + 1].toLong()
+        return segments[segments.indexOf("titles") + 1]
     }
 
     companion object {

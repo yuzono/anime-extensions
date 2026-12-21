@@ -96,7 +96,7 @@ class VideoListDto(val videos: List<VideoDto> = emptyList())
 
 @Serializable
 class VideoDto(
-    val src: String,
+    val src: String? = null,
     val type: String? = null,
     val language: String? = null,
 )
