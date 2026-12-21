@@ -203,7 +203,7 @@ abstract class Hentaijk :
             Hoster(
                 hosterUrl = hoster.hosterUrl,
                 hosterName = hoster.hosterName,
-                internalData = hoster.internalData,
+                internalData = if (index == 0 && hoster.internalData == PLAYER) FIRST_PLAYER else hoster.internalData,
                 lazy = index >= EAGER_HOSTERS,
             )
         }
@@ -224,9 +224,11 @@ abstract class Hentaijk :
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val url = hoster.hosterUrl
-        if (hoster.internalData == PLAYER) {
-            // Its stream url expires, so it is read from the player page when played
-            return listOf(Video(videoTitle = hoster.hosterName, internalData = url, preferred = true))
+        if (hoster.internalData == PLAYER || hoster.internalData == FIRST_PLAYER) {
+            // Its stream url expires, so it is read from the player page when played. Anikku only
+            // auto-plays such a video when it is preferred, so the first hoster's is.
+            val video = Video(videoTitle = hoster.hosterName, internalData = url, preferred = hoster.internalData == FIRST_PLAYER)
+            return listOf(video)
         }
         val host = Host.entries.firstOrNull { it.name == hoster.internalData } ?: return emptyList()
         val lang = if (hoster.hosterName.endsWith(LATINO_SUFFIX)) LATINO_SUFFIX.trim() else ""
@@ -310,6 +312,7 @@ abstract class Hentaijk :
 
     companion object {
         private const val PLAYER = "player"
+        private const val FIRST_PLAYER = "first_player"
         private const val LANG_LATINO = 3
         private const val LATINO_SUFFIX = " [LAT]"
         private const val EAGER_HOSTERS = 3
