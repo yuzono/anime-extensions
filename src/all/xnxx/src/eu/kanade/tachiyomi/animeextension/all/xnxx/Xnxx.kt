@@ -43,17 +43,19 @@ abstract class Xnxx :
 
     private suspend fun animesPage(url: HttpUrl): AnimesPage {
         val document = client.get(url).asJsoup()
-        val animes = document.select(POPULAR_SELECTOR).map(::animeFromElement)
+        val animes = document.select(POPULAR_SELECTOR).mapNotNull(::animeFromElement)
         val hasNextPage = document.selectFirst(NEXT_PAGE_SELECTOR) != null
         return AnimesPage(animes, hasNextPage)
     }
 
-    private fun animeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.selectFirst("div.thumb > a")!!.absUrl("href"))
-        anime.title = element.selectFirst("div.thumb-under > p > a, div.thumb-under > a.title")!!.text()
-        anime.thumbnail_url = element.selectFirst("div.thumb img")?.attr("abs:data-src")
-        return anime
+    private fun animeFromElement(element: Element): SAnime? {
+        val link = element.selectFirst("div.thumb > a")?.absUrl("href")?.ifEmpty { null } ?: return null
+        val title = element.selectFirst("div.thumb-under > p > a, div.thumb-under > a.title")?.text()?.ifEmpty { null } ?: return null
+        return SAnime.create().apply {
+            setUrlWithoutDomain(link)
+            this.title = title
+            thumbnail_url = element.selectFirst("div.thumb img")?.attr("abs:data-src")
+        }
     }
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
