@@ -4,6 +4,10 @@ import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.voeextractor.VoeExtractor
+import eu.kanade.tachiyomi.animeextension.de.filmpalast.extractors.FirestreamExtractor
+import eu.kanade.tachiyomi.animeextension.de.filmpalast.extractors.FlyFileExtractor
+import eu.kanade.tachiyomi.animeextension.de.filmpalast.extractors.VidaraExtractor
+import eu.kanade.tachiyomi.animeextension.de.filmpalast.extractors.VixeoExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -122,10 +126,21 @@ abstract class FilmPalast :
     }
 
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
+    private val firestreamExtractor by lazy { FirestreamExtractor(client, headers) }
+    private val vixeoExtractor by lazy { VixeoExtractor(client, headers) }
+    private val flyFileExtractor by lazy { FlyFileExtractor(client, headers) }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = when (Server.fromKey(hoster.internalData)) {
-        Server.VOE -> withContext(Dispatchers.IO) { voeExtractor.videosFromUrl(hoster.hosterUrl) }
-        null -> emptyList()
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        val url = hoster.hosterUrl
+        when (Server.fromKey(hoster.internalData)) {
+            Server.VOE -> voeExtractor.videosFromUrl(url)
+            Server.VIDARA -> vidaraExtractor.videosFromUrl(url)
+            Server.FIRESTREAM -> firestreamExtractor.videosFromUrl(url)
+            Server.VIXEO -> vixeoExtractor.videosFromUrl(url)
+            Server.FLYFILE -> flyFileExtractor.videosFromUrl(url)
+            null -> emptyList()
+        }
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
@@ -140,6 +155,10 @@ abstract class FilmPalast :
 
     private enum class Server(val key: String, val label: String) {
         VOE("voe", "VOE"),
+        VIDARA("vidara", "Vidara"),
+        FIRESTREAM("firestream", "Firestream"),
+        VIXEO("vixeo", "Vixeo"),
+        FLYFILE("flyfile", "FlyFile"),
         ;
 
         companion object {
