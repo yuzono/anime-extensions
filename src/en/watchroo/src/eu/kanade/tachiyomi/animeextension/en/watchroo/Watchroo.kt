@@ -1,391 +1,205 @@
 package eu.kanade.tachiyomi.animeextension.en.watchroo
 
-import android.net.Uri
-import androidx.preference.PreferenceScreen
-import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.Track
-import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import keiyoushi.annotation.Source
-import keiyoushi.network.rateLimit
+import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
-import keiyoushi.utils.addListPreference
-import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMap
+import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.parallelMap
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import okhttp3.Headers
-import okhttp3.OkHttpClient
-import uy.kohesive.injekt.injectLazy
-import kotlin.time.Duration.Companion.seconds
+import kotlinx.serialization.json.JsonObject
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 @Source
-abstract class Watchroo :
-    AniSource(),
-    ConfigurableAnimeSource {
+abstract class Watchroo : AniSource() {
 
     override val supportsLatest = true
 
-    private val preferences by getPreferencesLazy()
-    private val json: Json by injectLazy()
-
-    private val apiUrl = "https://api.themoviedb.org/3"
-
-    /**
-     * TMDB API key used by watchroo.com's own client config
-     * (/_next/static/chunks/3qw0sofwx0l6d.js). The site embeds a bearer token
-     * whose JWT `aud` claim is this key; the site fetches all metadata from the
-     * TMDB API v3 with that account credential.
-     */
-    private val tmdbApiKey = "c54b6269f7ed68656edbde358128bfb6"
-
-    // ============================== moviesapi.to ==============================
-    // Watchroo's player iframes moviesapi.to and that SPA resolves streams through
-    // its "vidora" API. We call that API directly.
-    private val moviesApiBaseUrl = "https://moviesapi.to"
-    private val xPlayerKey = "3a67e8866ae1d2bb9e81fe7f73315a56eb3bdf5e3e755c7554c8be6910aa6b13"
-
-    private val moviesApiHeaders: Headers by lazy {
-        headers.newBuilder()
-            .set("Referer", "$moviesApiBaseUrl/")
-            .set("Origin", moviesApiBaseUrl)
-            .set("x-player-key", xPlayerKey)
-            .set("Accept", "application/json, text/plain, */*")
-            .build()
-    }
-
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
-
-    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
+    override fun headersBuilder() = super.headersBuilder()
         .add("Referer", "$baseUrl/")
-        .add("Origin", baseUrl)
-        .add("Accept", "application/json, text/plain, */*")
 
-    private val playlistUtils by lazy { PlaylistUtils(client, moviesApiHeaders) }
+    private val segmentInterceptor = SegmentInterceptor()
+
+    override val streamInterceptors = listOf(segmentInterceptor)
+
+    private val vidsrcExtractor by lazy { VidsrcExtractor(client, headers, segmentInterceptor) }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        val request = GET("$apiUrl/trending/all/day?page=$page&api_key=$tmdbApiKey", headers)
-        val dto = client.newCall(request).execute().use { it.parseAs<SearchResponseDto>(json) }
-        val animes = (dto.results ?: emptyList()).mapNotNull { it.toSAnime() }
-        val hasNext = (dto.page ?: page) < (dto.total_pages ?: page)
-        AnimesPage(animes, hasNext)
-    }
 
-    // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        val request = GET(
-            "$apiUrl/discover/movie?page=$page&sort_by=primary_release_date.desc&vote_count.gte=10&api_key=$tmdbApiKey",
-            headers,
-        )
-        val dto = client.newCall(request).execute().use { it.parseAs<SearchResponseDto>(json) }
-        val animes = (dto.results ?: emptyList()).mapNotNull { it.toSAnime() }
-        val hasNext = (dto.page ?: page) < (dto.total_pages ?: page)
-        AnimesPage(animes, hasNext)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = getAnimesPage(tmdbUrl("trending/all/day", page).build(), null)
+
+    // =============================== Latest ===============================
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        val url = tmdbUrl("discover/movie", page)
+            .addQueryParameter("sort_by", "primary_release_date.desc")
+            .addQueryParameter("primary_release_date.lte", today())
+            .addQueryParameter("vote_count.gte", "10")
+            .build()
+        return getAnimesPage(url, MOVIE)
     }
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
-        val request = if (query.isNotBlank()) {
-            GET("$apiUrl/search/multi?query=${Uri.encode(query)}&page=$page&api_key=$tmdbApiKey", headers)
-        } else {
-            var mediaType = "trending"
-            var sortBy = "popularity.desc"
-            val genreIds = mutableListOf<String>()
 
-            for (filter in filters) {
-                when (filter) {
-                    is Filters.MediaTypeFilter -> mediaType = filter.selected
-
-                    is Filters.SortFilter -> sortBy = filter.selected
-
-                    is Filters.GenreFilter -> {
-                        filter.state.forEach { check ->
-                            if (check.state) genreIds.add(check.value)
-                        }
-                    }
-
-                    else -> {}
-                }
-            }
-
-            val genreParam = if (genreIds.isNotEmpty()) "&with_genres=${genreIds.joinToString(",")}" else ""
-            val endpoint = when (mediaType) {
-                "movie" -> "$apiUrl/discover/movie?page=$page&sort_by=$sortBy$genreParam&api_key=$tmdbApiKey"
-                "tv" -> "$apiUrl/discover/tv?page=$page&sort_by=$sortBy$genreParam&api_key=$tmdbApiKey"
-                else -> "$apiUrl/trending/all/day?page=$page&api_key=$tmdbApiKey"
-            }
-            GET(endpoint, headers)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val trimmed = query.trim()
+        val siteUrl = trimmed.toHttpUrlOrNull()
+        if (siteUrl != null && siteUrl.host.removePrefix("www.") == baseUrl.toHttpUrl().host) {
+            val path = siteUrl.toAnimePath() ?: throw Exception("Unsupported url")
+            val anime = SAnime.create().apply { url = path }
+            return AnimesPage(listOf(fetchDetails(anime)), false)
         }
 
-        val dto = client.newCall(request).execute().use { it.parseAs<SearchResponseDto>(json) }
-        val animes = (dto.results ?: emptyList()).mapNotNull { it.toSAnime() }
-        val hasNext = (dto.page ?: page) < (dto.total_pages ?: page)
-        AnimesPage(animes, hasNext)
+        if (trimmed.isNotEmpty()) {
+            val url = tmdbUrl("search/multi", page)
+                .addQueryParameter("query", trimmed)
+                .build()
+            return getAnimesPage(url, null)
+        }
+
+        val type = filters.firstInstanceOrNull<TypeFilter>()?.type ?: MOVIE
+        val url = tmdbUrl("discover/$type", page).applyFilters(type, filters, today()).build()
+        return getAnimesPage(url, type)
     }
 
-    override fun getFilterList(): AnimeFilterList = Filters.getFilterList()
+    override fun getFilterList(): AnimeFilterList = getFilters()
 
-    // ===================== Anime Details & Episodes =======================
+    // Site urls: /movie/<slug>-<id>, /tv/<slug>-<id>, /player?type=movie&id=<id>, /player?type=tv&tv_id=<id>&…
+    private fun HttpUrl.toAnimePath(): String? {
+        val segments = pathSegments.filter { it.isNotEmpty() }
+        val (type, id) = when (segments.firstOrNull()) {
+            MOVIE, TV -> segments[0] to segments.getOrNull(1)?.substringAfterLast('-')
+            "player" -> when (queryParameter("type")) {
+                MOVIE -> MOVIE to queryParameter("id")
+                TV -> TV to queryParameter("tv_id")
+                else -> return null
+            }
+            else -> return null
+        }
+        return id?.toLongOrNull()?.let { "/$type/$it" }
+    }
+
+    private suspend fun getAnimesPage(url: HttpUrl, defaultType: String?): AnimesPage {
+        val data = client.get(url).parseAs<PageDto>()
+        val animes = data.results.mapNotNull { it.toSAnime(defaultType) }
+        // TMDB serves at most 500 pages.
+        return AnimesPage(animes, data.page < minOf(data.totalPages, 500))
+    }
+
+    // =========================== Anime Details ============================
+
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
         episodes: List<SEpisode>,
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
-    ): SAnimeUpdate = withContext(Dispatchers.IO) {
-        val isMovie = anime.url.contains("movie")
-        val id = anime.url.substringAfterLast("/").substringBefore("?")
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val (type, id) = anime.typeAndId()
 
-        val tvDetails = if (!isMovie && (fetchDetails || fetchEpisodes)) {
-            val showId = id.toLongOrNull()
-            if (showId != null) {
-                runCatching {
-                    client.newCall(GET("$apiUrl/tv/$showId?api_key=$tmdbApiKey", headers)).execute().use {
-                        it.parseAs<TvDetailsDto>(json)
-                    }
-                }.getOrNull()
-            } else {
-                null
-            }
-        } else {
-            null
+        if (type == MOVIE) {
+            val movie = getMovie(id)
+            return SAnimeUpdate(
+                anime = if (fetchDetails) movie.toSAnime(anime) else anime,
+                episodes = if (fetchEpisodes) listOf(movieEpisode(id, movie.releaseDate)) else episodes,
+            )
         }
 
-        val updatedAnime = if (fetchDetails) {
-            if (isMovie) {
-                runCatching {
-                    client.newCall(GET("$apiUrl/movie/$id?api_key=$tmdbApiKey", headers)).execute().use {
-                        it.parseAs<MovieDetailsDto>(json).toSAnime(anime.url)
-                    }
-                }.getOrElse {
-                    SAnime.create().apply {
-                        url = anime.url
-                        title = anime.title
-                        thumbnail_url = anime.thumbnail_url
-                    }
-                }
-            } else {
-                tvDetails?.toSAnime(anime.url) ?: SAnime.create().apply {
-                    url = anime.url
-                    title = anime.title
-                    thumbnail_url = anime.thumbnail_url
-                }
-            }
-        } else {
-            null
-        }
+        val show = getShow(id)
+        return SAnimeUpdate(
+            anime = if (fetchDetails) show.toSAnime(anime) else anime,
+            episodes = if (fetchEpisodes) getShowEpisodes(id, show) else episodes,
+        )
+    }
 
-        val updatedEpisodes = if (fetchEpisodes) {
-            if (isMovie) {
-                listOf(
-                    SEpisode.create().apply {
-                        name = "Full Movie"
-                        episode_number = 1f
-                        url = "${anime.url}#movie"
-                        scanlator = "Movie"
-                    },
-                )
-            } else {
-                val showId = id.toLongOrNull()
-                if (showId == null) {
-                    emptyList()
-                } else {
-                    val seasonNumbers = (tvDetails?.seasons ?: emptyList())
-                        .mapNotNull { it.season_number }
-                        .filter { it >= 1 }
-                        .sorted()
-                    val multiSeason = seasonNumbers.any { it > 1 }
+    private suspend fun fetchDetails(anime: SAnime): SAnime {
+        val (type, id) = anime.typeAndId()
+        return if (type == MOVIE) getMovie(id).toSAnime(anime) else getShow(id).toSAnime(anime)
+    }
 
-                    seasonNumbers.parallelCatchingFlatMap { seasonNum ->
-                        val season = client.newCall(GET("$apiUrl/tv/$showId/season/$seasonNum?api_key=$tmdbApiKey", headers))
-                            .execute().use { it.parseAs<SeasonDetailsDto>(json) }
-                        (season.episodes ?: emptyList()).map { ep ->
-                            val epNum = ep.episode_number ?: 1
-                            val episodeNumber = if (multiSeason) ((seasonNum - 1) * 100 + epNum).toFloat() else epNum.toFloat()
-                            ep.toSEpisode(showId, seasonNum, episodeNumber)
-                        }
-                    }.sortedByDescending { it.episode_number }
-                }
-            }
-        } else {
-            null
-        }
+    private suspend fun getMovie(id: String): MovieDto {
+        val url = tmdbUrl("movie/$id").addQueryParameter("append_to_response", "credits").build()
+        return client.get(url).parseAs()
+    }
 
-        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
+    private suspend fun getShow(id: String): TvDto = client.get(tmdbUrl("tv/$id").build()).parseAs()
+
+    private fun SAnime.typeAndId(): Pair<String, String> {
+        val segments = url.trim('/').split('/')
+        val type = segments.getOrNull(0)?.takeIf { it == MOVIE || it == TV }
+        val id = segments.getOrNull(1)?.takeIf { it.toLongOrNull() != null }
+        if (type == null || id == null) throw Exception("Unsupported url: $url")
+        return type to id
+    }
+
+    // ============================== Episodes ==============================
+
+    private suspend fun getShowEpisodes(id: String, show: TvDto): List<SEpisode> {
+        // Season 0 holds specials, which the players don't serve.
+        val seasons = show.seasons.map { it.seasonNumber }.filter { it > 0 }.distinct().sorted()
+        // TMDB appends at most 20 sub-requests to one call.
+        val seasonDtos = seasons.chunked(20).parallelMap { chunk ->
+            val url = tmdbUrl("tv/$id")
+                .addQueryParameter("append_to_response", chunk.joinToString(",") { "season/$it" })
+                .build()
+            val data = client.get(url).parseAs<JsonObject>()
+            chunk.mapNotNull { data["season/$it"]?.parseAs<SeasonDto>() }
+        }.flatten()
+
+        // Episodes that have not aired yet have no stream. Some aired episodes have no air date, so cut
+        // the list after the last one that has aired, not at every episode without a date.
+        val today = today()
+        val sorted = seasonDtos.flatMap { it.episodes }
+            .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+        val lastAired = sorted.indexOfLast { !it.airDate.isNullOrEmpty() && it.airDate <= today }
+        return sorted.take(lastAired + 1)
+            .filter { it.airDate.isNullOrEmpty() || it.airDate <= today }
+            .mapIndexed { index, episode -> episode.toSEpisode(id, index + 1) }
+            .reversed()
     }
 
     // ============================== Hosters ===============================
+
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val hosters = listOf(
-            Hoster(
-                hosterName = "MoviesAPI",
-                hosterUrl = "moviesapi:${episodeVidoraPath(episode)}",
-            ),
-        )
+        val url = (baseUrl + episode.url).toHttpUrl()
+        // The site's "Watchroo 2" server; "Watchroo 1" (moviesapi.to) is gone and "Watchroo 3"
+        // (111movies.net) waits on a Cloudflare Turnstile.
+        val embedUrl = when (url.queryParameter("type")) {
+            MOVIE -> "$VIDSRC_URL/movie/${url.queryParameter("id")}"
+            TV -> "$VIDSRC_URL/tv/${url.queryParameter("tv_id")}/${url.queryParameter("season_no")}/${url.queryParameter("episode_no")}"
+            else -> throw Exception("Unsupported episode url: ${episode.url}")
+        } + "?autoplay=true&serverselector=false"
 
-        val preferred = preferences.getString(PREF_HOSTER_KEY, PREF_HOSTER_DEFAULT) ?: PREF_HOSTER_DEFAULT
-        return if (preferred == PREF_HOSTER_DEFAULT) hosters else hosters.filter { it.hosterName == preferred }
+        val videos = vidsrcExtractor.videosFromUrl(embedUrl)
+        if (videos.isEmpty()) throw Exception("Vidsrc has no stream for this title")
+        return listOf(Hoster(hosterUrl = embedUrl, hosterName = "Vidsrc", videoList = videos))
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val rawUrl = hoster.hosterUrl
-        val videos = when {
-            rawUrl.startsWith("moviesapi:") -> extractMoviesApi(rawUrl.removePrefix("moviesapi:"))
-            else -> emptyList()
-        }
-        return videos.sortVideos()
-    }
+    // ============================= Utilities ==============================
 
-    // ============================ Stream Extraction ============================
+    private fun tmdbUrl(path: String, page: Int? = null): HttpUrl.Builder = "$TMDB_URL/$path".toHttpUrl().newBuilder()
+        .addQueryParameter("api_key", TMDB_API_KEY)
+        .apply { if (page != null) addQueryParameter("page", page.toString()) }
 
-    /**
-     * Calls the vidora API that powers https://moviesapi.to (the embedded player
-     * Watchroo uses). Returns an empty list when the title is not available
-     * ({"result": false, "message": "Movie not yet encoded"}) so playback can
-     * fall through to the next hoster.
-     */
-    private suspend fun extractMoviesApi(path: String): List<Video> = withContext(Dispatchers.IO) {
-        val vidoraUrl = "$moviesApiBaseUrl/api/vidora/v1$path"
-        val dto = try {
-            client.newCall(GET(vidoraUrl, moviesApiHeaders)).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
-                response.parseAs<VidoraResponseDto>(json)
-            }
-        } catch (_: Exception) {
-            return@withContext emptyList()
-        }
-        if (dto.result != true) return@withContext emptyList()
-
-        val videos = mutableListOf<Video>()
-        (dto.sources ?: emptyList()).forEach { source ->
-            val streamUrl = source.url ?: return@forEach
-            val subtitleTracks = (source.tracks ?: emptyList()).mapNotNull { track ->
-                val file = track.file ?: return@mapNotNull null
-                Track(file, track.label ?: "Unknown")
-            }
-            try {
-                val extracted = playlistUtils.extractFromHls(
-                    playlistUrl = streamUrl,
-                    referer = "$moviesApiBaseUrl/",
-                    masterHeaders = moviesApiHeaders,
-                    videoHeaders = moviesApiHeaders,
-                    videoNameGen = { quality -> "MoviesAPI - $quality" },
-                    subtitleList = subtitleTracks,
-                )
-                // The CDN obfuscates multi-quality masters: variant playlists
-                // are served as /cdn/<base64>.js URLs that return a valid m3u8
-                // body but with an `application/javascript` content type, which
-                // the player can't detect as HLS ("unrecognised file format").
-                // For those, hand the player the master URL (.m3u8) and let
-                // ExoPlayer resolve the obfuscated variants itself.
-                if (extracted.any { it.videoUrl.substringBefore("?").endsWith(".js") }) {
-                    videos.add(
-                        Video(
-                            videoUrl = streamUrl,
-                            videoTitle = "MoviesAPI (HLS)",
-                            headers = moviesApiHeaders,
-                            subtitleTracks = subtitleTracks,
-                        ),
-                    )
-                } else {
-                    videos.addAll(extracted)
-                }
-            } catch (_: Exception) {
-                videos.add(
-                    Video(
-                        videoUrl = streamUrl,
-                        videoTitle = "MoviesAPI (HLS)",
-                        headers = moviesApiHeaders,
-                        subtitleTracks = subtitleTracks,
-                    ),
-                )
-            }
-        }
-        videos
-    }
-
-    // ============================== URL Helpers ==============================
-    // episode.url shapes (permanent anchors, never contain ephemeral tokens):
-    //   movie: "/movie/550#movie"
-    //   tv:    "/tv/94997#season=1&ep=1"
-    private fun episodeVidoraPath(episode: SEpisode): String {
-        val base = episode.url.substringBefore("#")
-        val anchor = episode.url.substringAfter("#", "")
-        if (anchor == "movie") return base
-        val season = ANCHOR_SEASON.find(anchor)?.groupValues?.get(1) ?: return base
-        val ep = ANCHOR_EPISODE.find(anchor)?.groupValues?.get(1) ?: return base
-        return "$base/$season/$ep"
-    }
-
-    // ============================== Preferences ==============================
-    override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        screen.addListPreference(
-            key = PREF_HOSTER_KEY,
-            title = "Preferred Server",
-            summary = "%s",
-            entries = listOf(
-                "All Servers",
-                "MoviesAPI",
-            ),
-            entryValues = listOf(
-                "All Servers",
-                "MoviesAPI",
-            ),
-            default = PREF_HOSTER_DEFAULT,
-        )
-
-        screen.addListPreference(
-            key = PREF_QUALITY_KEY,
-            title = "Preferred Quality",
-            summary = "%s",
-            entries = listOf("1080p", "720p", "480p", "360p", "Auto"),
-            entryValues = listOf("1080", "720", "480", "360", "Auto"),
-            default = PREF_QUALITY_DEFAULT,
-        )
-    }
-
-    override fun List<Video>.sortVideos(): List<Video> {
-        val qualityPref = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
-
-        return sortedWith(
-            compareByDescending<Video> { it.videoTitle.contains(qualityPref, ignoreCase = true) }
-                .thenByDescending { getVideoQualityWeight(it.videoTitle) },
-        )
-    }
-
-    private fun getVideoQualityWeight(title: String): Int {
-        val lower = title.lowercase()
-        return when {
-            lower.contains("4k") || lower.contains("2160p") -> 4000
-            lower.contains("1080p") -> 1080
-            lower.contains("720p") -> 720
-            lower.contains("480p") -> 480
-            lower.contains("360p") -> 360
-            lower.contains("hevc") || lower.contains("x265") -> 50
-            lower.contains("av1") -> 60
-            lower.contains("10-bit") || lower.contains("hdr") -> 10
-            else -> 0
-        }
-    }
+    private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+        .apply { timeZone = TimeZone.getTimeZone("UTC") }
+        .format(Date())
 
     companion object {
-        private const val PREF_HOSTER_KEY = "preferred_hoster"
-        private const val PREF_HOSTER_DEFAULT = "All Servers"
-
-        private const val PREF_QUALITY_KEY = "preferred_quality"
-        private const val PREF_QUALITY_DEFAULT = "1080"
-
-        private val ANCHOR_SEASON = Regex("season=(\\d+)")
-        private val ANCHOR_EPISODE = Regex("ep=(\\d+)")
+        // The site reads all its metadata from TMDB in the browser, with this key.
+        private const val TMDB_URL = "https://api.themoviedb.org/3"
+        private const val TMDB_API_KEY = "c54b6269f7ed68656edbde358128bfb6"
+        private const val VIDSRC_URL = "https://vidsrc.su"
     }
 }
