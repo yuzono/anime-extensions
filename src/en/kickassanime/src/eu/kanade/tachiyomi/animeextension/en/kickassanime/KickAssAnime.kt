@@ -222,7 +222,8 @@ abstract class KickAssAnime :
         return titleEn?.takeIf { useEnglish && it.isNotBlank() } ?: title
     }
 
-    private fun String.languageName(): String = LOCALE.firstOrNull { it.first == this }?.second ?: ""
+    private fun String.languageName(): String = LOCALE.firstOrNull { it.first == this }?.second
+        ?: Locale.forLanguageTag(this).getDisplayName(Locale.ENGLISH).ifEmpty { this }
 
     private fun String?.parseStatus() = when (this) {
         "finished_airing" -> SAnime.COMPLETED
@@ -248,6 +249,7 @@ abstract class KickAssAnime :
             Pair("ja-JP", "Japanese"),
             Pair("en-US", "English"),
             Pair("es-ES", "Spanish (España)"),
+            Pair("es-419", "Spanish (Latin America)"),
             Pair("ko-KR", "Korean"),
             Pair("zh-CN", "Chinese (Simplified)"),
         )
