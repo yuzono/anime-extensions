@@ -6,9 +6,9 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 open class TaxonomyFilter(
     displayName: String,
     val param: String,
-    private val values: Array<Pair<String, String>>,
-) : AnimeFilter.Select<String>(displayName, values.map { it.first }.toTypedArray()) {
-    val selected get() = values[state].second
+    private val options: Array<Pair<String, String>>,
+) : AnimeFilter.Select<String>(displayName, options.map { it.first }.toTypedArray()) {
+    val selected get() = options[state].second
 }
 
 class GenreFilter : TaxonomyFilter("Género", "genero", GENRES)

@@ -27,6 +27,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.coroutines.cancellation.CancellationException
 
 @Source
 abstract class Azanimex : AniSource() {
@@ -171,23 +172,42 @@ abstract class Azanimex : AniSource() {
 
     // ============================== Episodes ==============================
     private suspend fun episodeListParse(document: Document): List<SEpisode> {
+        // A broken mirror shouldn't hide the episodes another mirror still serves.
+        val failures = mutableListOf<Exception>()
         val files = document.select("a.col1-boton[href]").flatMap { button ->
             val url = button.absUrl("href").toHttpUrlOrNull() ?: return@flatMap emptyList()
-            when {
-                url.host.endsWith(FIRELOAD_DOMAIN) -> fireloadFiles(url)
-                url.host.endsWith(MEDIAFIRE_DOMAIN) -> mediaFireFiles(url)
-                else -> emptyList()
+            try {
+                when {
+                    url.host.endsWith(FIRELOAD_DOMAIN) -> fireloadFiles(url)
+                    url.host.endsWith(MEDIAFIRE_DOMAIN) -> mediaFireFiles(url)
+                    else -> emptyList()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failures += e
+                emptyList()
             }
         }.filter { file -> VIDEO_EXTENSIONS.any { file.name.endsWith(it, ignoreCase = true) } }
 
-        return files
-            .groupBy { it.episodeKey }
-            .map { (_, sameEpisode) ->
+        if (files.isEmpty() && failures.isNotEmpty()) throw failures.first()
+
+        // Mirrors keep the same file names, so the cleaned name identifies an episode across hosts.
+        val episodes = files.groupBy { it.cleanName.lowercase() }.values
+        val numberCounts = episodes.mapNotNull { it.first().episodeNumber }.groupingBy { it }.eachCount()
+
+        return episodes
+            .map { sameEpisode ->
                 val first = sameEpisode.first()
+                val number = first.episodeNumber
                 SEpisode.create().apply {
                     url = sameEpisode.map { EpisodeLink(it.host, it.url) }.toJsonString()
-                    name = first.episodeNumber?.let { "Episodio ${it.toString().removeSuffix(".0")}" } ?: first.cleanName
-                    episode_number = first.episodeNumber ?: -1f
+                    name = if (number != null && numberCounts[number] == 1) {
+                        "Episodio ${number.toString().removeSuffix(".0")}"
+                    } else {
+                        first.cleanName
+                    }
+                    episode_number = number ?: -1f
                     date_upload = sameEpisode.maxOf { it.date }
                 }
             }
@@ -345,8 +365,6 @@ abstract class Azanimex : AniSource() {
             .trim()
 
         val episodeNumber: Float? = EPISODE_NUMBER_REGEX.find(cleanName)?.groupValues?.get(1)?.toFloatOrNull()
-
-        val episodeKey: String = episodeNumber?.toString() ?: cleanName.lowercase()
     }
 
     companion object {
