@@ -1,6 +1,9 @@
 package eu.kanade.tachiyomi.animeextension.all.googledriveindex
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import okhttp3.FormBody
+import okhttp3.RequestBody
 
 @Serializable
 data class ResponseData(
@@ -18,6 +21,7 @@ data class ResponseData(
             val name: String,
             val modifiedTime: String? = null,
             val size: String? = null,
+            val rootIdx: Int? = null,
         )
     }
 }
@@ -47,3 +51,23 @@ data class Details(
     val genre: List<String>? = null,
     val status: String? = null,
 )
+
+@Serializable
+class IndexRequest(
+    private val password: String? = null,
+    private val q: String? = null,
+    private val id: String? = null,
+    @SerialName("page_token") private val pageToken: String? = null,
+    @SerialName("page_index") private val pageIndex: Int? = null,
+) {
+    fun toFormBody(): RequestBody = FormBody.Builder().apply {
+        password?.let { add("password", it) }
+        q?.let { add("q", it) }
+        id?.let { add("id", it) }
+        pageToken?.let { add("page_token", it) }
+        pageIndex?.let { add("page_index", it.toString()) }
+    }.build()
+}
+
+@Serializable
+class IdPath(val path: String? = null)
