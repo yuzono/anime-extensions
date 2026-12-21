@@ -274,7 +274,7 @@ abstract class SushiAnimes :
         val parts = hoster.internalData.split("|", limit = 2)
         val id = parts.getOrNull(0)?.takeIf(String::isNotBlank) ?: return emptyList()
         val csrfToken = parts.getOrNull(1).orEmpty()
-        val playerName = hoster.hosterName
+        val playerName = hoster.hosterName.takeUnless { it.startsWith("Player ") }.orEmpty()
 
         val requestHeaders = headers.newBuilder()
             .set("Referer", hoster.hosterUrl.ifBlank { "$baseUrl/" })
