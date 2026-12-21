@@ -14,9 +14,6 @@ class PaginationDto<T>(
 )
 
 @Serializable
-class SearchDto(val results: List<TitleDto>)
-
-@Serializable
 class TitleDto(
     val id: Long,
     val name: String,
@@ -31,7 +28,6 @@ class TitleDto(
     val genres: List<GenreDto> = emptyList(),
     @SerialName("primary_video") val primaryVideo: PrimaryVideoDto? = null,
     @SerialName("release_date") val releaseDate: String? = null,
-    @SerialName("model_type") val modelType: String = "title",
 ) {
     val hasVideo get() = primaryVideo != null
 

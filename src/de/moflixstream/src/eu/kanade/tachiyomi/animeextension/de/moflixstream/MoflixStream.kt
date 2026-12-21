@@ -23,6 +23,8 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -67,14 +69,20 @@ abstract class MoflixStream :
             return channel(type, sort, page)
         }
 
-        val url = "$apiUrl/search".toHttpUrl().newBuilder()
-            .addPathSegment(trimmed)
-            .addQueryParameter("query", trimmed)
-            .build()
-        val results = client.get(url).parseAs<SearchDto>().results
-            .filter { it.modelType == "title" }
-            .map { it.toSAnime(baseUrl) }
-        return AnimesPage(results, false)
+        // The site's /search endpoint is always behind a Cloudflare challenge, while the
+        // channels accept a query and match it against the title and the original title.
+        val (movies, series) = coroutineScope {
+            val movies = async { channelPage("movies", "popularity:desc", page, trimmed) }
+            val series = async { channelPage("series", "popularity:desc", page, trimmed) }
+            movies.await() to series.await()
+        }
+        val animes = movies.data.zip(series.data) { movie, show -> listOf(movie, show) }.flatten() +
+            movies.data.drop(series.data.size) +
+            series.data.drop(movies.data.size)
+        return AnimesPage(
+            animes.map { it.toSAnime(baseUrl) },
+            movies.nextPage != null || series.nextPage != null,
+        )
     }
 
     private fun titleIdFromWebUrl(query: String): String? {
@@ -88,16 +96,21 @@ abstract class MoflixStream :
     override fun getFilterList() = moflixFilters()
 
     private suspend fun channel(slug: String, order: String?, page: Int): AnimesPage {
+        val pagination = channelPage(slug, order, page)
+        return AnimesPage(pagination.data.map { it.toSAnime(baseUrl) }, pagination.nextPage != null)
+    }
+
+    private suspend fun channelPage(slug: String, order: String?, page: Int, query: String? = null): PaginationDto<TitleDto> {
         val url = "$apiUrl/channel".toHttpUrl().newBuilder()
             .addPathSegment(slug)
             .addQueryParameter("returnContentOnly", "true")
             .apply { order?.let { addQueryParameter("order", it) } }
+            .apply { query?.let { addQueryParameter("query", it) } }
             .addQueryParameter("paginate", "simple")
             .addQueryParameter("perPage", "30")
             .addQueryParameter("page", page.toString())
             .build()
-        val pagination = client.get(url).parseAs<ChannelDto>().pagination
-        return AnimesPage(pagination.data.map { it.toSAnime(baseUrl) }, pagination.nextPage != null)
+        return client.get(url).parseAs<ChannelDto>().pagination
     }
 
     // =========================== Anime Details ============================
