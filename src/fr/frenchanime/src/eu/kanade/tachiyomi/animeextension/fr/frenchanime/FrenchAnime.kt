@@ -60,11 +60,11 @@ abstract class FrenchAnime : DataLifeEngine() {
         val epsData = document.selectFirst("div.eps")?.text() ?: return emptyList()
         return epsData.split(" ").mapNotNull { token ->
             val match = EPISODE_REGEX.matchEntire(token) ?: return@mapNotNull null
-            val (number, urls) = match.destructured
+            val (label, urls) = match.destructured
             SEpisode.create().apply {
-                episode_number = number.toFloatOrNull() ?: 0F
-                name = "Episode $number"
-                url = urls
+                episode_number = label.toFloatOrNull() ?: 0F
+                name = "Episode $label"
+                url = urls.split(",").joinToString(",") { if (it.startsWith("//")) "https:$it" else it }
             }
         }.reversed()
     }
@@ -97,7 +97,7 @@ abstract class FrenchAnime : DataLifeEngine() {
     )
 
     companion object {
-        // "<number>!<url>,<url>…"; some entries lack the "!" ("11https://…")
-        private val EPISODE_REGEX = Regex("""(\d+(?:\.\d+)?)!?(https?://.+)""")
+        // "<label>!<url>,<url>…"; some entries lack the "!" ("11https://…")
+        private val EPISODE_REGEX = Regex("""([^!/:]+?)!?((?:https?:)?//.+)""")
     }
 }
