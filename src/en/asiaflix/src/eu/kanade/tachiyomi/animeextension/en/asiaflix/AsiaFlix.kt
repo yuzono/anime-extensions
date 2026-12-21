@@ -26,7 +26,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 @Source
@@ -134,11 +133,16 @@ abstract class AsiaFlix : AniSource() {
                 name = "Episode $number"
                 episode_number = episode.number
                 scanlator = type
-                date_upload = dateFormat.tryParse(episode.epUploadDate)
+                date_upload = parseDate(episode.epUploadDate)
             }
         }
         .distinctBy { it.url }
         .sortedByDescending { it.episode_number }
+
+    // the api sends "…T15:03:58Z", "…T15:03:58.005Z" and "…T15:03:58+07:00"
+    private fun parseDate(date: String?): Long = date?.let {
+        dateFormat.tryParse(it).takeIf { time -> time != 0L } ?: dateFormatNoMillis.tryParse(it)
+    } ?: 0L
 
     /** Sub is the default type and isn't kept in the url; any other type (raw) is kept in the fragment. */
     private fun episodeTypeKey(type: String?): String? = type?.uppercase(Locale.ROOT)?.takeIf { it.isNotBlank() && it != "SUB" }?.lowercase(Locale.ROOT)
@@ -302,10 +306,7 @@ abstract class AsiaFlix : AniSource() {
             "vidhigh" to "VidHigh",
         )
 
-        private val dateFormat by lazy {
-            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-        }
+        private val dateFormat by lazy { SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.ROOT) }
+        private val dateFormatNoMillis by lazy { SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.ROOT) }
     }
 }
