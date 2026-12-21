@@ -21,6 +21,7 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -184,10 +185,10 @@ abstract class Kool :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         val ref = Ref.parse(anime.url)
-        val item = if (fetchDetails || fetchEpisodes) fetchItem(ref) else null
+        val item = if (fetchDetails || (fetchEpisodes && ref.kind != LIVE)) fetchItem(ref) else null
         return SAnimeUpdate(
             anime = if (fetchDetails) item!!.toDetails(anime.url) else anime,
-            episodes = if (fetchEpisodes) episodesOf(ref, item!!) else episodes,
+            episodes = if (fetchEpisodes) episodesOf(ref, item) else episodes,
         )
     }
 
@@ -241,13 +242,13 @@ abstract class Kool :
 
     // ============================== Episodes ==============================
 
-    private suspend fun episodesOf(ref: Ref, item: ItemDto): List<SEpisode> = when (ref.kind) {
+    private suspend fun episodesOf(ref: Ref, item: ItemDto?): List<SEpisode> = when (ref.kind) {
         MOVIE -> listOf(
             SEpisode.create().apply {
                 url = ref.url
                 name = "Film"
                 episode_number = 1F
-                date_upload = dateFormat.tryParse(item.releaseDate)
+                date_upload = dateFormat.tryParse(item?.releaseDate)
             },
         )
 
@@ -259,7 +260,7 @@ abstract class Kool :
             },
         )
 
-        else -> seriesEpisodes(ref, item)
+        else -> seriesEpisodes(ref, requireNotNull(item))
     }
 
     private suspend fun seriesEpisodes(ref: Ref, item: ItemDto): List<SEpisode> {
@@ -327,12 +328,13 @@ abstract class Kool :
 
         val language = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
         val preferred = preferences.getString(PREF_HOSTER_KEY, PREF_HOSTER_DEFAULT)!!
+        val excluded = excludedHosters
         // The player only autoplays from loaded hosters: load the best few now, the rest when picked.
         return sources
             .distinctBy { it.url }
             .mapNotNull { source ->
                 val host = source.url.toHttpUrlOrNull()?.host ?: return@mapNotNull null
-                hostLabel(host)?.let { source to it }
+                hostLabel(host)?.takeIf { it !in excluded }?.let { source to it }
             }
             .sortedWith(
                 compareByDescending<Pair<SourceDto, String>> { (source, _) -> language in source.languages }
@@ -383,7 +385,7 @@ abstract class Kool :
     }
 
     private fun hostLabel(host: String): String? = when {
-        host.contains("voe") -> "VOE"
+        host.contains("voe") || host.contains("scatch176duplicities") -> "VOE"
         DOOD_HOSTS.any { host.contains(it) } -> "Doodstream"
         host.contains("filemoon") -> "Filemoon"
         host.contains("lulu") -> "Lulu"
@@ -451,6 +453,23 @@ abstract class Kool :
             entries = HOSTERS,
             entryValues = HOSTERS,
         )
+        screen.addSetPreference(
+            key = PREF_EXCLUDED_KEY,
+            default = legacyExcludedHosters(),
+            title = "Hoster ausblenden",
+            summary = "Diese Hoster werden nie geladen.",
+            entries = HOSTERS,
+            entryValues = HOSTERS,
+        )
+    }
+
+    private val excludedHosters: Set<String>
+        get() = preferences.getStringSet(PREF_EXCLUDED_KEY, null) ?: legacyExcludedHosters()
+
+    // The old "hoster_selection" listed the hosters to use; carry over the ones a user turned off.
+    private fun legacyExcludedHosters(): Set<String> {
+        val selected = preferences.getStringSet(PREF_LEGACY_SELECTION_KEY, null) ?: return emptySet()
+        return LEGACY_HOSTER_IDS.filterKeys { it !in selected }.values.toSet()
     }
 
     companion object {
@@ -477,6 +496,9 @@ abstract class Kool :
         private const val PREF_LANGUAGE_DEFAULT = "de"
 
         private const val PREF_HOSTER_KEY = "preferred_hoster_name"
+        private const val PREF_EXCLUDED_KEY = "excluded_hosters"
+        private const val PREF_LEGACY_SELECTION_KEY = "hoster_selection"
+        private val LEGACY_HOSTER_IDS = mapOf("voe" to "VOE", "stape" to "Streamtape", "fmoon" to "Filemoon")
         private const val PREF_HOSTER_DEFAULT = "VOE"
         private val HOSTERS = listOf("VOE", "Doodstream", "Filemoon", "Lulu", "MixDrop", "Streamtape", "Supervideo", "Vidsonic")
     }
