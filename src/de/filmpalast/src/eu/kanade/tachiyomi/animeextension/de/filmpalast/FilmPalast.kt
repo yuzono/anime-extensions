@@ -23,6 +23,8 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -45,9 +47,26 @@ abstract class FilmPalast :
 
     // =============================== Search ===============================
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = animesPage("$baseUrl/search/title/$query/$page")
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        // The site answers 404 to an encoded slash.
+        val title = query.replace('/', ' ').trim()
+        val segments = if (title.isNotEmpty()) {
+            listOf("search", "title", title)
+        } else {
+            filters.toPathSegments()
+        }
+        val url = baseUrl.toHttpUrl().newBuilder().apply {
+            segments.forEach(::addPathSegment)
+            addPathSegment(page.toString())
+        }.build()
+        return animesPage(url)
+    }
 
-    private suspend fun animesPage(url: String): AnimesPage {
+    override fun getFilterList(): AnimeFilterList = getFilters()
+
+    private suspend fun animesPage(url: String): AnimesPage = animesPage(url.toHttpUrl())
+
+    private suspend fun animesPage(url: HttpUrl): AnimesPage {
         val document = client.get(url).useAsJsoup()
         val animes = document.select("article.liste > a").map(::animeFromElement)
         val hasNextPage = document.selectFirst("a.pageing:contains(vorwärts)") != null
