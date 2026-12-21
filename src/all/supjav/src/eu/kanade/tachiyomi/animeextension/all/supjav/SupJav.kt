@@ -10,22 +10,20 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
-import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.await
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Response
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.select.Elements
@@ -49,22 +47,18 @@ abstract class SupJav :
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl$langPath/popular/page/$page")
+        .useAsJsoup()
+        .toAnimesPage()
 
-    private fun popularRequest(page: Int) = GET("$baseUrl$langPath/popular/page/$page", headers)
-
-    private fun popularParse(response: Response): AnimesPage {
-        val document = response.useAsJsoup()
-        return AnimesPage(
-            animes = document.select(popularAnimeSelector()).map(::popularAnimeFromElement),
-            hasNextPage = document.selectFirst(popularAnimeNextPageSelector()) != null,
-        )
+    private fun Document.toAnimesPage(): AnimesPage {
+        val animes = select("div.posts > div.post > a").map(::animeFromElement)
+        val hasNextPage = selectFirst("div.pagination li.active:not(:nth-last-child(2))") != null
+        return AnimesPage(animes, hasNextPage)
     }
 
-    private fun popularAnimeSelector() = "div.posts > div.post > a"
-
-    private fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
-        setUrlWithoutDomain(element.attr("href"))
+    private fun animeFromElement(element: Element) = SAnime.create().apply {
+        setUrlWithoutDomain(element.absUrl("href"))
 
         element.selectFirst("img")!!.run {
             title = attr("alt")
@@ -72,30 +66,33 @@ abstract class SupJav :
         }
     }
 
-    private fun popularAnimeNextPageSelector() = "div.pagination li.active:not(:nth-last-child(2))"
-
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        if (query.startsWith("https://")) {
-            val url = query.toHttpUrl()
-            if (url.host != baseUrl.toHttpUrl().host) {
+        val link = query.toHttpUrlOrNull()
+        if (link != null) {
+            if (link.host != baseUrl.toHttpUrl().host) {
                 throw Exception("Unsupported url")
             }
-            val path = url.pathSegments.takeIf { it.isNotEmpty() }?.joinToString("/")
+            val path = link.pathSegments.takeIf { it.isNotEmpty() }?.joinToString("/")
                 ?: throw Exception("Unsupported url")
             return getSearchAnime(page, "$PREFIX_SEARCH$path", filters)
         }
         if (query.startsWith(PREFIX_SEARCH)) {
             val id = query.removePrefix(PREFIX_SEARCH)
-            return client.newCall(GET("$baseUrl/$id"))
-                .awaitSuccess()
-                .use(::searchAnimeByIdParse)
+            return searchAnimeById(id)
         }
-        return client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+        val url = "$baseUrl$langPath/".toHttpUrl().newBuilder().apply {
+            if (page > 1) addPathSegments("page/$page/")
+            addQueryParameter("s", query)
+        }.build()
+        return client.get(url)
+            .useAsJsoup()
+            .toAnimesPage()
     }
 
-    private fun searchAnimeByIdParse(response: Response): AnimesPage {
-        val details = detailsParse(response.useAsJsoup()).apply {
+    private suspend fun searchAnimeById(id: String): AnimesPage {
+        val response = client.get("$baseUrl/$id")
+        val details = animeDetailsParse(response.useAsJsoup()).apply {
             setUrlWithoutDomain(response.request.url.toString())
             initialized = true
         }
@@ -103,51 +100,23 @@ abstract class SupJav :
         return AnimesPage(listOf(details), false)
     }
 
-    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList) = GET("$baseUrl$langPath/?s=$query")
-
-    private fun searchParse(response: Response): AnimesPage {
-        val document = response.useAsJsoup()
-        return AnimesPage(
-            animes = document.select(searchAnimeSelector()).map(::searchAnimeFromElement),
-            hasNextPage = document.selectFirst(searchAnimeNextPageSelector()) != null,
-        )
-    }
-
-    private fun searchAnimeSelector() = popularAnimeSelector()
-
-    private fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
-
-    private fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
-
     // =========================== Anime Details ============================
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
         episodes: List<SEpisode>,
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
-    ): SAnimeUpdate {
-        var updatedAnime = anime
-        var updatedEpisodes = episodes
-        if (fetchDetails) {
-            client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
-                updatedAnime = detailsParse(response.useAsJsoup()).apply { url = anime.url }
-            }
-        }
-        if (fetchEpisodes) {
-            updatedEpisodes = listOf(
-                SEpisode.create().apply {
-                    name = "JAV"
-                    episode_number = 1F
-                    url = anime.url
-                },
-            )
-        }
-        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    ) = SAnimeUpdate(
+        anime = if (fetchDetails) fetchAnimeDetails(anime) else anime,
+        episodes = if (fetchEpisodes) episodeList(anime) else episodes,
+    )
+
+    private suspend fun fetchAnimeDetails(anime: SAnime): SAnime {
+        val document = client.get(baseUrl + anime.url).useAsJsoup()
+        return animeDetailsParse(document).apply { url = anime.url }
     }
 
-    private fun detailsRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
-
-    private fun detailsParse(document: Document) = SAnime.create().apply {
+    private fun animeDetailsParse(document: Document) = SAnime.create().apply {
         val content = document.selectFirst("div.content > div.post-meta")!!
         title = content.selectFirst("h2")!!.text()
         thumbnail_url = content.selectFirst("img")?.absUrl("src")
@@ -162,19 +131,37 @@ abstract class SupJav :
 
     private fun Elements.textsOrNull() = eachText().joinToString().takeUnless(String::isEmpty)
 
+    // ============================== Episodes ==============================
+    private fun episodeList(anime: SAnime): List<SEpisode> {
+        val episode = SEpisode.create().apply {
+            name = "JAV"
+            episode_number = 1F
+            url = anime.url
+        }
+
+        return listOf(episode)
+    }
+
     // ============================ Video Links =============================
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videoParse).toHosterList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(baseUrl + episode.url).useAsJsoup()
 
-    private fun videoRequest(episode: SEpisode) = GET(baseUrl + episode.url, headers)
+        val players = document.select("div.btnst > a").filter { it.text() in SUPPORTED_PLAYERS }
+        val counts = players.groupingBy { it.text() }.eachCount()
+        val seen = mutableMapOf<String, Int>()
 
-    private fun videoParse(response: Response): List<Video> {
-        val doc = response.useAsJsoup()
-
-        val players = doc.select("div.btnst > a").toList()
-            .filter { it.text() in SUPPORTED_PLAYERS }
-            .map { it.text() to it.attr("data-link").reversed() }
-
-        return players.parallelCatchingFlatMapBlocking(::videosFromPlayer)
+        return players.map { element ->
+            val player = element.text()
+            val index = seen.getOrElse(player) { 0 } + 1
+            seen[player] = index
+            val playerName = SUPPORTED_PLAYERS.getValue(player)
+            val id = element.attr("data-link").reversed()
+            Hoster(
+                hosterUrl = "$PROTECTOR_URL/supjav.php?c=$id",
+                hosterName = if (counts.getValue(player) > 1) "$playerName $index" else playerName,
+                internalData = player,
+            )
+        }
     }
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
@@ -190,31 +177,33 @@ abstract class SupJav :
         client.newBuilder().followRedirects(false).build()
     }
 
-    private suspend fun videosFromPlayer(player: Pair<String, String>): List<Video> {
-        val (hoster, id) = player
-        val url = noRedirectClient.newCall(GET("$PROTECTOR_URL/supjav.php?c=$id", protectorHeaders)).await()
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val url = noRedirectClient.get(hoster.hosterUrl, protectorHeaders, ensureSuccess = false)
             .use { it.headers["location"] }
+            ?.takeUnless(String::isEmpty)
             ?: return emptyList()
 
-        return when (hoster) {
-            "ST" -> streamtapeExtractor.videosFromUrl(url)
+        return withContext(Dispatchers.IO) {
+            when (hoster.internalData) {
+                "ST" -> streamtapeExtractor.videosFromUrl(url)
 
-            "VOE" -> voeExtractor.videosFromUrl(url)
+                "VOE" -> voeExtractor.videosFromUrl(url)
 
-            "FST" -> streamwishExtractor.videosFromUrl(url)
+                "FST" -> streamwishExtractor.videosFromUrl(url)
 
-            "TV" -> {
-                val body = client.newCall(GET(url)).awaitSuccess().bodyString()
-                val playlistUrl = body.substringAfter("var urlPlay = '", "")
-                    .substringBefore("';")
-                    .takeUnless(String::isEmpty)
-                    ?: return emptyList()
+                "TV" -> {
+                    val body = client.get(url, super.headersBuilder().build()).bodyString()
+                    val playlistUrl = body.substringAfter("var urlPlay = '", "")
+                        .substringBefore("';")
+                        .takeUnless(String::isEmpty)
+                        ?: return@withContext emptyList()
 
-                playlistUtils.extractFromHls(playlistUrl, url, videoNameGen = { "TV - $it" })
-                    .distinctBy { it.videoUrl }
+                    playlistUtils.extractFromHls(playlistUrl, url, videoNameGen = { "TV - $it" })
+                        .distinctBy { it.videoUrl }
+                }
+
+                else -> emptyList()
             }
-
-            else -> emptyList()
         }
     }
 
@@ -234,9 +223,7 @@ abstract class SupJav :
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
 
-        return sortedWith(
-            compareBy { it.videoTitle.contains(quality) },
-        ).reversed()
+        return sortedByDescending { it.videoTitle.contains(quality) }
     }
 
     companion object {
@@ -244,7 +231,12 @@ abstract class SupJav :
 
         private const val PROTECTOR_URL = "https://lk1.supremejav.com"
 
-        private val SUPPORTED_PLAYERS = setOf("TV", "FST", "VOE", "ST")
+        private val SUPPORTED_PLAYERS = mapOf(
+            "TV" to "TV",
+            "FST" to "StreamWish",
+            "VOE" to "Voe",
+            "ST" to "Streamtape",
+        )
 
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_TITLE = "Preferred video quality"

@@ -5,18 +5,23 @@ plugins {
 }
 
 yuzono {
-    name = "AniPM"
-    versionCode = 11
+    name = "Bingr"
+    versionCode = 1
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://anipm.pk"
+        // Current domains are listed at https://bingr.fans/
+        baseUrl {
+            mirrors(
+                "https://bingr.ac",
+                "https://bingr.st",
+            )
+        }
     }
 }
 
 dependencies {
-    implementation("com.github.komikku-app.nanohttpd:nanohttpd:gradle-upgrade-SNAPSHOT")
     implementation(project(":lib:playlistutils"))
 }
