@@ -158,7 +158,7 @@ abstract class SoloLatino : DooPlay() {
     }
 
     private suspend fun embeddedPlayerLinks(iframeUrl: String, referer: String): List<Pair<String, String>> {
-        val links = parseLinks(httpGet(iframeUrl, referer))
+        val links = parseLinks(httpGet(iframeUrl, referer)).filter { it.first.isNotBlank() }
         return if (links.isEmpty() && iframeUrl.contains("xyz")) listOf(Pair(iframeUrl, "unknown")) else links
     }
 
