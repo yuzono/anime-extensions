@@ -6,9 +6,9 @@ import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.rumbleextractor.RumbleExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
+import aniyomi.lib.vidaraextractor.VidaraExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.animeextension.en.animekhor.extractors.TurboVidExtractor
-import eu.kanade.tachiyomi.animeextension.en.animekhor.extractors.VidaraExtractor
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -88,7 +88,7 @@ abstract class AnimeKhor : AnimeStream() {
             }
 
             url.contains("vidara") || url.contains("vidvara") || name.contains("DaraPlayer", true) -> {
-                vidaraExtractor.videosFromUrl(url, prefix = prefix)
+                vidaraExtractor.videosFromUrl(url) { "$prefix$it" }
             }
 
             url.contains("turbovid") || url.contains("turboviplay") || url.contains("emturbovid") -> {
