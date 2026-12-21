@@ -86,78 +86,29 @@ abstract class BeatZAnime : AniSource() {
 
     // =============================== Search ===============================
 
-    // The /lista-animes/ page returns all cards in one response. Filtering is
-    // applied entirely client-side by JS via data-* attributes on each card.
-    // The server ignores any query parameters. We mirror the same logic here.
-    //
-    // To avoid relying on mutable instance fields (which would break under
-    // concurrent source calls), the filter state is encoded into the Request
-    // tag as a SearchParams data class and recovered inside searchParse().
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val url = "$baseUrl/lista-animes/".toHttpUrl().newBuilder().apply {
+            query.trim().takeIf(String::isNotEmpty)?.let { addQueryParameter("buscar", it) }
+            filters.forEach { filter ->
+                when (filter) {
+                    is UriPartFilter -> filter.getValue().takeIf(String::isNotEmpty)?.let { addQueryParameter(filter.param, it) }
+                    is GenreFilter -> filter.state.filter { it.state }.forEach { addQueryParameter("genero[]", it.name) }
+                    else -> {}
+                }
+            }
+            if (page > 1) addQueryParameter("pagina", page.toString())
+        }.build()
 
-    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val params = SearchParams(
-            query = query,
-            fuente = filters.filterIsInstance<SourceFilter>().firstOrNull()?.getValue() ?: "",
-            estado = filters.filterIsInstance<StatusFilter>().firstOrNull()?.getValue() ?: "",
-            tipo = filters.filterIsInstance<TypeFilter>().firstOrNull()?.getValue() ?: "",
-        )
-        return GET("$baseUrl/lista-animes/", headers).newBuilder()
-            .tag(SearchParams::class.java, params)
-            .build()
+        val document = client.get(url).useAsJsoup()
+        val animes = document.select("div.anime-card a.anime-card-link").map(::searchAnimeFromElement)
+        return AnimesPage(animes, document.selectFirst("a[rel=next]") != null)
     }
-
-    private fun searchAnimeSelector(): String = "div.anime-card"
 
     private fun searchAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
-        val anchor = element.selectFirst("a.anime-poster-link")!!
-        setUrlWithoutDomain(anchor.attr("href"))
-        thumbnail_url = anchor.selectFirst("img.anime-poster")?.attr("abs:src")
-        title = element.selectFirst("span.overlay-title-link")?.text()
-            ?: anchor.attr("title")
+        setUrlWithoutDomain(element.absUrl("href"))
+        thumbnail_url = element.selectFirst("img.anime-poster")?.absUrl("src")
+        title = element.selectFirst(".anime-card-title")!!.text()
     }
-
-    /**
-     * Client-side filtering that mirrors the JS on /lista-animes/.
-     *
-     * Each div.anime-card carries:
-     *   data-name   — lowercase, accent-stripped title
-     *   data-fuente — "bdrip" or "webrip"
-     *   data-estado — "finalizado" or "en emisión"
-     *   data-tipo   — "serie" or "pelicula"
-     *
-     * Both the filter values and the data attributes are accent-normalised
-     * before comparison so that e.g. "En Emision" matches "en emisión".
-     * Filter state travels from searchRequest via the Request tag to
-     * avoid any concurrency issues with mutable instance fields.
-     */
-    private fun searchParse(response: Response): AnimesPage {
-        val params = response.request.tag(SearchParams::class.java) ?: SearchParams()
-        val document = response.useAsJsoup()
-        val query = params.query.normalizeAccents()
-        val fuente = params.fuente.normalizeAccents()
-        val estado = params.estado.normalizeAccents()
-        val tipo = params.tipo.normalizeAccents()
-
-        val animes = document.select(searchAnimeSelector()).mapNotNull { el ->
-            val matchName = query.isEmpty() ||
-                el.attr("data-name").normalizeAccents().contains(query)
-            val matchFuente = fuente.isEmpty() ||
-                el.attr("data-fuente").normalizeAccents() == fuente
-            val matchEstado = estado.isEmpty() ||
-                el.attr("data-estado").normalizeAccents() == estado
-            val matchTipo = tipo.isEmpty() ||
-                el.attr("data-tipo").normalizeAccents() == tipo
-
-            if (matchName && matchFuente && matchEstado && matchTipo) {
-                searchAnimeFromElement(el)
-            } else {
-                null
-            }
-        }
-        return AnimesPage(animes, hasNextPage = false)
-    }
-    private fun searchAnimeNextPageSelector(): String? = null
 
     // ============================== Filters ===============================
 
@@ -165,6 +116,7 @@ abstract class BeatZAnime : AniSource() {
         SourceFilter(),
         StatusFilter(),
         TypeFilter(),
+        GenreFilter(),
     )
 
     // =========================== Anime Details ============================
@@ -337,14 +289,6 @@ abstract class BeatZAnime : AniSource() {
     }
 
     // ========================= Data classes / companion ===================
-
-    /** Carries search filter state through the Request tag to avoid mutable instance fields. */
-    private data class SearchParams(
-        val query: String = "",
-        val fuente: String = "",
-        val estado: String = "",
-        val tipo: String = "",
-    )
 
     companion object {
         private val PLAYABLE_FORMATS = setOf("mp4", "mkv")
