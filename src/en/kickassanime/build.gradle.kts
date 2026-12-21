@@ -33,6 +33,5 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:cryptoaes"))
     implementation(project(":lib:playlistutils"))
 }
