@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Hentaila"
-    versionCode = 52
+    versionCode = 53
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
@@ -23,6 +23,5 @@ dependencies {
     implementation(project(":lib:voeextractor"))
     implementation(project(":lib:youruploadextractor"))
     implementation(project(":lib:sendvidextractor"))
-    implementation(project(":lib:universalextractor"))
     implementation(project(":lib:vidhideextractor"))
 }
