@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Hackstore"
-    versionCode = 48
+    versionCode = 49
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -17,12 +17,8 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:streamtapeextractor"))
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:unpacker"))
     implementation(project(":lib:voeextractor"))
-    implementation(project(":lib:filemoonextractor"))
-    implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:doodextractor"))
-    implementation(project(":lib:vidhideextractor"))
-    implementation(project(":lib:goodstreamextractor"))
     implementation(project(":lib:universalextractor"))
 }
