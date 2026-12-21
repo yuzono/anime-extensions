@@ -183,7 +183,7 @@ abstract class CineCalidad :
         if (anime.isMovie()) {
             return listOf(
                 SEpisode.create().apply {
-                    url = anime.url
+                    setUrlWithoutDomain(document.location())
                     name = "Película"
                     episode_number = 1F
                 },
@@ -225,7 +225,13 @@ abstract class CineCalidad :
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val uqloadExtractor by lazy { UqloadExtractor(client) }
     private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
-    private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
+    private val streamWishExtractor by lazy {
+        val streamWishHeaders = headers.newBuilder()
+            .set("Origin", "https://streamwish.to")
+            .set("Referer", "https://streamwish.to/")
+            .build()
+        StreamWishExtractor(client, streamWishHeaders)
+    }
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val streamlareExtractor by lazy { StreamlareExtractor(client) }
     private val yourUploadExtractor by lazy { YourUploadExtractor(client) }
