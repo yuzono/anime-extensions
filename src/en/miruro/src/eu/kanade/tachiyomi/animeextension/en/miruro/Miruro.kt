@@ -1,2234 +1,548 @@
 package eu.kanade.tachiyomi.animeextension.en.miruro
 
 import android.content.SharedPreferences
-import android.os.Handler
-import android.os.Looper
-import android.util.Base64
-import android.util.Log
 import androidx.preference.PreferenceScreen
-import aniyomi.lib.anilib.AniLib
-import aniyomi.lib.anilib.DescriptionOptions
-import aniyomi.lib.anilib.FillerType
-import aniyomi.lib.anilib.MediaCoverImage
-import aniyomi.lib.anilib.MediaSnapshot
-import aniyomi.lib.anilib.MediaStudios
-import aniyomi.lib.anilib.MediaTitle
-import aniyomi.lib.anilib.StudioEdge
-import aniyomi.lib.anilib.StudioNode
-import aniyomi.lib.anilib.buildDescription
-import eu.kanade.tachiyomi.animeextension.BuildConfig
+import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.ChapterType
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.TimeStamp
+import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.await
-import eu.kanade.tachiyomi.network.awaitSuccess
-import keiyoushi.network.rateLimit
-import keiyoushi.utils.AnimeHttpLegacySource
-import keiyoushi.utils.LazyMutable
+import eu.kanade.tachiyomi.network.HttpException
+import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
-import keiyoushi.utils.decodeHex
-import keiyoushi.utils.delegate
-import keiyoushi.utils.getListPreference
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
-import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.encodeToString
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonRequestBody
+import keiyoushi.utils.toJsonString
+import keiyoushi.utils.tryParse
+import okhttp3.CacheControl
+import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Interceptor
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.IOException
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.time.Duration.Companion.seconds
+import java.util.zip.GZIPInputStream
 
-class Miruro :
-    AnimeHttpLegacySource(),
+@Source
+abstract class Miruro :
+    AniSource(),
     ConfigurableAnimeSource {
-
-    override val name = "Miruro.tv"
-
-    override val lang = "en"
 
     override val supportsLatest = true
 
+    override val hasRelatedAnime = true
+
     private val preferences: SharedPreferences by getPreferencesLazy()
 
-    override var baseUrl by LazyMutable { preferences.preferredMirror }
+    private val apiUrl: String get() = "$baseUrl/api/v1"
 
-    private val SharedPreferences.preferredMirror by preferences.delegate(PREF_MIRROR_KEY, PREF_MIRROR_DEFAULT)
-    private val SharedPreferences.includeAllSubTypes by preferences.delegate(PREF_INCLUDE_ALL_SUB_TYPES_KEY, PREF_INCLUDE_ALL_SUB_TYPES_DEFAULT)
-    private val SharedPreferences.stripHtml by preferences.delegate(PREF_STRIP_HTML_KEY, PREF_STRIP_HTML_DEFAULT)
-    private val SharedPreferences.mergeAcrossProviders by preferences.delegate(PREF_MERGE_PROVIDERS_KEY, PREF_MERGE_PROVIDERS_DEFAULT)
-    private val SharedPreferences.preferredTitleStyle by preferences.delegate(PREF_TITLE_STYLE_KEY, PREF_TITLE_STYLE_DEFAULT)
-    private val SharedPreferences.preferredProvider by preferences.delegate(PREF_PROVIDER_KEY, PREF_PROVIDER_DEFAULT)
-    private val SharedPreferences.preferredSubType by preferences.delegate(PREF_SUB_TYPE_KEY, PREF_SUB_TYPE_DEFAULT)
-    private val SharedPreferences.preferredStreamType by preferences.delegate(PREF_STREAM_TYPE_KEY, PREF_STREAM_TYPE_DEFAULT)
-    private val SharedPreferences.preferredQuality by preferences.delegate(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)
-    private val SharedPreferences.episodeSortOrder by preferences.delegate(PREF_EPISODE_SORT_KEY, PREF_EPISODE_SORT_DEFAULT)
-    private val SharedPreferences.descriptionTruncation by preferences.delegate(PREF_DESCRIPTION_TRUNCATE_KEY, PREF_DESCRIPTION_TRUNCATE_DEFAULT)
-    private val SharedPreferences.showProviderInScanlator by preferences.delegate(PREF_SHOW_PROVIDER_IN_SCANLATOR_KEY, PREF_SHOW_PROVIDER_IN_SCANLATOR_DEFAULT)
-    private val SharedPreferences.includeAllProviders by preferences.delegate(PREF_INCLUDE_ALL_PROVIDERS_KEY, PREF_INCLUDE_ALL_PROVIDERS_DEFAULT)
-    private val SharedPreferences.fillerDisplayMode by preferences.delegate(PREF_FILLER_DISPLAY_KEY, PREF_FILLER_DISPLAY_DEFAULT)
-    private val SharedPreferences.fillerMarkMixed by preferences.delegate(PREF_FILLER_MARK_MIXED_KEY, PREF_FILLER_MARK_MIXED_DEFAULT)
-    private val SharedPreferences.includeNSFW by preferences.delegate(PREF_INCLUDE_NSFW_KEY, PREF_INCLUDE_NSFW_DEFAULT)
+    private val showAdult: Boolean get() = preferences.getBoolean(PREF_ADULT_KEY, PREF_ADULT_DEFAULT)
 
-    override val client: OkHttpClient =
-        super.client.newBuilder()
-            .addNetworkInterceptor(MiruroBrowserFingerprintInterceptor())
-            .addNetworkInterceptor(MiruroDebugInterceptor())
-            .build()
+    /** [allContent] also finds adult titles, which the catalog hides unless asked. */
+    private fun apiHeaders(allContent: Boolean = showAdult): Headers = headersBuilder().apply {
+        set("Referer", "$baseUrl/")
+        if (allContent) set(CONTENT_FILTER_HEADER, "all")
+    }.build()
 
-    private val extractor by lazy {
-        MiruroExtractor(client, PIPE_KEY, PROXY_KEY, headers, preferences, baseUrl) { providerDisplayName(it) }
-    }
+    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    // ── Cookie-farming: cold-start + per-episode watch-page warm-up ──────
-    //
-    // Miruro's Cloudflare edge punishes request sequences that don't resemble
-    // a real browser navigating the site: a bare `/api/secure/pipe?e=...`
-    // call with no prior page hit is a bot signal. Two pre-fetches narrow
-    // the gap — see [ensureBaseVisit] (process-once `GET baseUrl`) and
-    // [ensureWatchPageVisited] (per-anilistId `GET watch/<id>` before the
-    // episodes pipe call). Both are idempotent and never re-throw; a failed
-    // warm-up must not block the caller's real fetch.
-    @Volatile
-    private var baseVisitedOnce: Boolean = false
+    /** Library entries are keyed by their AniList id; the site's own ids change over time. */
+    private val catalogIds = ConcurrentHashMap<String, String>()
 
-    private val watchPageWarmed: ConcurrentHashMap<Int, Boolean> = ConcurrentHashMap()
+    /** Cursor for each page of a listing, keyed by the listing's url and page number. */
+    private val cursors = ConcurrentHashMap<String, String>()
 
-    private fun ensureBaseVisit() {
-        if (baseVisitedOnce) return
-        baseVisitedOnce = true
-        val homeUrl = baseUrl
-        runCatching {
-            val req = Request.Builder()
-                .url(homeUrl)
-                .build()
-            client.newCall(req).execute().use { resp ->
-                logD { "ensureBaseVisit: $homeUrl → ${resp.code} (${resp.body?.contentLength() ?: -1}B); cookies warmed for ${homeUrl.toHttpUrl().host}" }
-            }
-        }.onFailure { e ->
-            Log.w(TAG, "ensureBaseVisit: warm-up GET $homeUrl failed: ${e.javaClass.simpleName}: ${e.message}")
-        }
-    }
+    // ============================== Popular ===============================
 
-    private fun ensureWatchPageVisited(anilistId: Int?) {
-        if (anilistId == null || anilistId <= 0) return
-        if (watchPageWarmed.putIfAbsent(anilistId, true) != null) return
-        val watchUrl = "$baseUrl/watch/$anilistId"
-        runCatching {
-            val req = Request.Builder()
-                .url(watchUrl)
-                .build()
-            client.newCall(req).execute().use { resp ->
-                logD { "ensureWatchPageVisited: $watchUrl → ${resp.code} (${resp.body?.contentLength() ?: -1}B); cookies warmed for ${watchUrl.toHttpUrl().host}" }
-            }
-        }.onFailure { e ->
-            Log.w(TAG, "ensureWatchPageVisited: warm-up GET $watchUrl failed: ${e.javaClass.simpleName}: ${e.message}")
-            // Allow a single retry on the next call if the warm-up failed.
-            watchPageWarmed.remove(anilistId)
-        }
-    }
+    override suspend fun getPopularAnime(page: Int): AnimesPage = browse(listUrl("-popularity").build(), page)
 
-    /**
-     * Network interceptor that emits structured debug logging for every
-     * request Miruro's [client] makes — the pipe API, the AniList GraphQL
-     * endpoint, and the status-page API.
-     *
-     * **Why this exists:** the previous failure modes (HTTP 403 from the pipe
-     * API, `networkResponse.networkResponse != null` from the CloudScraper
-     * checkpoint-retry leg) leave no breadcrumb in logcat until they surface
-     * as `HttpException` in [MangaScreenModel]. This interceptor pins down
-     * the actual upstream response *before* [OkHttpExtensionsKt.awaitSuccess]
-     * converts it to an exception, capturing the code, response headers, a
-     * body peek (truncated), and a coarse timing mark so issues can be
-     * diagnosed from a logcat paste alone.
-     *
-     * **Output shape (tagged `Miruro`):**
-     * ```
-     * pipe-res 403 Forbidden (583ms) cf_server=N
-     *   url: https://www.miruro.tv/api/secure/pipe?e=(eLen=824)
-     *   resp-headers: Content-Type=text/html | Content-Length=583 | …
-     *   body1: <!DOCTYPE html>…
-     * ```
-     * - 4xx/5xx → `Log.w` (always on — visible without `BuildConfig.DEBUG`).
-     * - 2xx/3xx → `Log.d`.
-     * - `pipe-res`/`anilist-res`/`net-res`: which upstream this is.
-     *
-     * Ordering: registered last in [client]'s network interceptor chain, so it
-     * observes the same Response the rest of the chain consumes (post-fingerprint;
-     * brotli/gzip decompression is handled by aniyomi's `CompressionInterceptor`,
-     * which sits closer to the connection). [MiruroBrowserFingerprintInterceptor]
-     * runs first to shape the request with browser headers before any other
-     * interceptor sees it. (An earlier version had a [ZstdDecompressInterceptor]
-     * between them, but the `zstd-jni` native library was not being packaged into
-     * the extension APK and raised `NoClassDefFoundError` on real Android devices —
-     * removed. The pipe API is now requested with `Accept-Encoding: gzip, deflate, br`
-     * only, and we let the host app's brotli interceptor decompress any `.br`
-     * response transparently. Earlier versions also referenced a `solve_leg=Y`
-     * marker carrying `X-Cloudscraper-Skip: 1` — that header was the internal
-     * retry signal of the old `CloudScraperInterceptor` solve leg, which is no
-     * longer wired into [client]; the marker is retained elsewhere for
-     * diagnostics only.)
-     */
-    private class MiruroDebugInterceptor : Interceptor {
-        override fun intercept(chain: Interceptor.Chain): Response {
-            val request = chain.request()
-            val startedAt = System.nanoTime()
-            val solveLeg = request.header("X-Cloudscraper-Skip") != null
-
-            val isInteresting = request.url.host.endsWith("miruro.", ignoreCase = true) ||
-                request.url.host.endsWith("miruro.com", ignoreCase = true) ||
-                request.url.host.endsWith("anilist.co", ignoreCase = true)
-            if (!isInteresting) return chain.proceed(request)
-
-            val maskedUrl = maskPipeParam(request.url.toString())
-            val cfSkip = if (solveLeg) " solve_leg=Y" else ""
-            val label = labelFor(request.url.host)
-
-            try {
-                val response = chain.proceed(request)
-                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                val code = response.code
-                val server = response.header("Server") ?: ""
-                val cfMitigated = response.header("cf-mitigated")
-                val cfServerFlag = if (server.equals("cloudflare", true) || server.equals("cloudflare-nginx", true)) " cf_server=Y" else " cf_server=N"
-                val mitigatedStr = cfMitigated?.let { " cf_mitigated=$it" } ?: ""
-
-                if (code in 400..599) {
-                    val bodyPeek = runCatching {
-                        response.peekBody(BODY_PEEK_BYTES)
-                            .string()
-                            .take(BODY_PEEK_CHARS)
-                            .replace("\n", "\\n")
-                    }.getOrNull() ?: "<unreadable body>"
-                    Log.w(
-                        TAG,
-                        "$label-res $code ${response.message} (${elapsedMs}ms)$cfSkip$cfServerFlag$mitigatedStr\n" +
-                            "  url: $maskedUrl\n" +
-                            "  resp-headers: ${redactedResponseHeaders(response)}\n" +
-                            "  body1: $bodyPeek",
-                    )
-                } else {
-                    Log.d(
-                        TAG,
-                        "$label-res $code ${response.message} (${elapsedMs}ms)$cfSkip$cfServerFlag$mitigatedStr url=$maskedUrl",
-                    )
-                }
-                return response
-            } catch (e: IOException) {
-                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                Log.w(
-                    TAG,
-                    "$label-iofail (${elapsedMs}ms)$cfSkip url=$maskedUrl err=${e.javaClass.simpleName}: ${e.message}",
-                )
-                throw e
-            }
-        }
-
-        private fun maskPipeParam(url: String): String {
-            val idx = url.indexOf("e=")
-            if (idx < 0) return url
-            val tail = url.substring(idx + 2)
-            val end = tail.indexOf('&').let { if (it < 0) tail.length else it }
-            return url.substring(0, idx + 2) + "(eLen=$end)" + if (end < tail.length) tail.substring(end) else ""
-        }
-
-        private fun labelFor(host: String): String = when {
-            host.endsWith("anilist.co", true) -> "anilist"
-            host.endsWith("miruro.com", true) || host.endsWith("miruro.", true) -> "pipe"
-            else -> "net"
-        }
-
-        private fun redactedResponseHeaders(response: Response): String = response.headers
-            .filterNot { (name, _) ->
-                name.equals("Server", true) || name.equals("cf-mitigated", true)
-            }
-            .joinToString(separator = " | ") { (n, v) ->
-                val vs = if (n.equals("Set-Cookie", true)) "<redacted len=${v.length}>" else v
-                "$n=$vs"
-            }
-
-        companion object {
-            private const val TAG = "Miruro"
-            private const val BODY_PEEK_BYTES = 4_096L
-            private const val BODY_PEEK_CHARS = 256
-        }
-    }
-
-    private enum class ConfigFetchState {
-        NOT_FETCHED,
-        FETCHING,
-        FETCHED,
-        FAILED,
-    }
-
-    private data class MirrorCache(
-        val entries: List<String>, // display names e.g. "miruro.tv" — only UP mirrors
-        val values: List<String>, // full URLs e.g. "https://www.miruro.tv" — only UP mirrors
-    )
-
-    private data class ProviderConfigCache(
-        val displayNames: Map<String, String>, // alias → base name, e.g. "kiwi" → "AnimePahe"
-        val entries: List<String>, // full UI labels, e.g. "AnimePahe (Sub, Download)"
-        val values: List<String>,
-        val config: ConfigResponseDto?,
-    )
-
-    @Volatile
-    private var configCache = ProviderConfigCache(
-        displayNames = KNOWN_DISPLAY_NAMES,
-        entries = DEFAULT_PROVIDER_ENTRIES,
-        values = DEFAULT_PROVIDER_VALUES,
-        config = null,
-    )
-
-    @Volatile
-    private var fetchState = ConfigFetchState.NOT_FETCHED
-
-    private var fetchAttempts = 0
-
-    @Volatile
-    private var mirrorCache = MirrorCache(
-        entries = DEFAULT_MIRROR_ENTRIES,
-        values = DEFAULT_MIRROR_VALUES,
-    )
-
-    @Volatile
-    private var mirrorFetchState = ConfigFetchState.NOT_FETCHED
-
-    private var mirrorFetchAttempts = 0
-
-    private fun providerDisplayName(alias: String): String = configCache.displayNames[alias] ?: alias.replaceFirstChar { it.uppercase() }
-
-    private fun buildProviderBaseName(
-        alias: String,
-        providerConfig: ConfigResponseDto.ProviderConfigDto?,
-    ): String {
-        val baseName = KNOWN_DISPLAY_NAMES[alias] ?: alias.replaceFirstChar { it.uppercase() }
-        val parent = providerConfig?.parent
-        val relationship = providerConfig?.relationship
-        return if (parent != null && relationship == "embed") {
-            val parentName = KNOWN_DISPLAY_NAMES[parent] ?: parent.replaceFirstChar { it.uppercase() }
-            "$baseName (via $parentName)"
-        } else {
-            baseName
-        }
-    }
-
-    private fun buildCapabilityLabel(caps: ConfigResponseDto.ProviderCapabilitiesDto?): String {
-        if (caps == null) return ""
-        val labels = mutableListOf<String>()
-        if (caps.sub) labels.add("Sub")
-        if (caps.dub) labels.add("Dub")
-        if (caps.ssub) labels.add("Soft Sub")
-        if (caps.download) labels.add("Download")
-        return if (labels.isNotEmpty()) " (${labels.joinToString(", ")})" else ""
-    }
-
-    private fun buildProviderLists(
-        config: ConfigResponseDto,
-    ): Triple<Map<String, String>, List<String>, List<String>> {
-        val visibleNativeProviders = config.providerOrder.filter { key ->
-            val pc = config.streaming[key]
-            pc != null && pc.visible && pc.relationship != "embed"
-        }
-
-        val displayNames = mutableMapOf<String, String>()
-        displayNames.putAll(KNOWN_DISPLAY_NAMES)
-        for (key in visibleNativeProviders) {
-            if (key !in displayNames) {
-                displayNames[key] = key.replaceFirstChar { it.uppercase() }
-            }
-            val pc = config.streaming[key]
-            if (pc != null) {
-                displayNames[key] = buildProviderBaseName(key, pc)
-            }
-        }
-
-        val entries = visibleNativeProviders.map { alias ->
-            val baseName = displayNames[alias] ?: alias.replaceFirstChar { it.uppercase() }
-            val caps = config.streaming[alias]?.capabilities
-            baseName + buildCapabilityLabel(caps)
-        }
-        val values = visibleNativeProviders.ifEmpty { DEFAULT_PROVIDER_VALUES }
-
-        return Triple(displayNames, entries, values)
-    }
-
-    private val handler by lazy { Handler(Looper.getMainLooper()) }
-    private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
-    private var configFetchJob: Job? = null
-    private var mirrorFetchJob: Job? = null
-
-    /**
-     * Trigger an async config fetch if not already fetched/fetching.
-     * Non-blocking — returns immediately. Results are available via [configCache] when done.
-     * [onSuccess] is invoked on the main thread after a successful fetch, useful for
-     * updating preference UI dynamically.
-     */
-    private fun launchConfigFetch(forceRefresh: Boolean = false, onSuccess: (() -> Unit)? = null) {
-        if (!forceRefresh) {
-            if (fetchState == ConfigFetchState.FETCHED || fetchState == ConfigFetchState.FETCHING) return
-            if (fetchState == ConfigFetchState.FAILED && fetchAttempts >= MAX_FETCH_ATTEMPTS) {
-                logD { "launchConfigFetch: skipping, $fetchAttempts/$MAX_FETCH_ATTEMPTS attempts failed" }
-                return
-            }
-        }
-
-        logD { "launchConfigFetch: forceRefresh=$forceRefresh, currentState=$fetchState, attempts=$fetchAttempts" }
-        fetchState = ConfigFetchState.FETCHING
-        if (forceRefresh) fetchAttempts = 0
-        configFetchJob?.cancel()
-
-        configFetchJob = scope.launch(
-            CoroutineExceptionHandler { _, throwable ->
-                Log.e(TAG, "Config fetch failed with exception", throwable)
-            },
-        ) {
-            try {
-                val request = buildPipeRequest("config", "GET")
-                val json = client.newCall(request).await().use { response ->
-                    if (!response.isSuccessful) {
-                        Log.w(TAG, "Config endpoint returned ${response.code}, keeping defaults")
-                        fetchAttempts++
-                        fetchState = ConfigFetchState.FAILED
-                        return@launch
-                    }
-                    extractor.decryptResponse(response)
-                }
-                if (json.isEmpty()) {
-                    Log.w(TAG, "Config response was empty, keeping defaults")
-                    fetchAttempts++
-                    fetchState = ConfigFetchState.FAILED
-                    return@launch
-                }
-
-                val config = jsonParser.decodeFromString<ConfigResponseDto>(json)
-                val (newDisplayNames, newEntries, newValues) = buildProviderLists(config)
-
-                configCache = ProviderConfigCache(
-                    displayNames = newDisplayNames,
-                    entries = if (newValues != DEFAULT_PROVIDER_VALUES) newEntries else DEFAULT_PROVIDER_ENTRIES,
-                    values = newValues,
-                    config = config,
-                )
-                saveConfigToPrefs(config)
-                fetchState = ConfigFetchState.FETCHED
-
-                val visibleNative = config.providerOrder.filter { key ->
-                    val pc = config.streaming[key]
-                    pc != null && pc.visible && pc.relationship != "embed"
-                }
-                if (visibleNative.isNotEmpty()) {
-                    val currentProvider = preferences.preferredProvider
-                    if (currentProvider !in visibleNative) {
-                        val newDefault = PREF_PROVIDER_DEFAULT.takeIf { it in visibleNative }
-                            ?: visibleNative.firstOrNull()
-                            ?: currentProvider
-                        Log.i(TAG, "Preferred provider '$currentProvider' no longer available, resetting to '$newDefault'")
-                        preferences.edit().putString(PREF_PROVIDER_KEY, newDefault).apply()
-                    }
-                }
-
-                Log.i(TAG, "Fetched site config: ${config.providerOrder.size} providers (${visibleNative.size} visible+native), order=$visibleNative")
-
-                onSuccess?.let { handler.post(it) }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to fetch config: ${e.message}, keeping defaults")
-                fetchAttempts++
-                fetchState = ConfigFetchState.FAILED
-            }
-        }
-    }
-
-    /**
-     * Returns the cached [ConfigResponseDto] synchronously.
-     * If not yet fetched, tries loading from SharedPreferences first,
-     * then triggers a background fetch and returns the default config.
-     * Never blocks — always returns immediately.
-     */
-    private fun getConfigSync(): ConfigResponseDto {
-        if (fetchState == ConfigFetchState.NOT_FETCHED) {
-            logD { "getConfigSync: state=NOT_FETCHED, attempting prefs load then async fetch" }
-            loadConfigFromPrefs()?.let { cached ->
-                configCache = cached
-                logD { "getConfigSync: loaded cached config from prefs (${cached.values.size} providers)" }
-            }
-            launchConfigFetch()
-        }
-        val result = configCache.config ?: defaultConfig
-        logD { "getConfigSync: returning ${if (configCache.config != null) "fetched" else "default"} config" }
-        return result
-    }
-
-    // ============================== Mirror Fetch ==============================
-
-    private fun launchMirrorFetch(forceRefresh: Boolean = false, onSuccess: (() -> Unit)? = null) {
-        if (!forceRefresh) {
-            if (mirrorFetchState == ConfigFetchState.FETCHED || mirrorFetchState == ConfigFetchState.FETCHING) return
-            if (mirrorFetchState == ConfigFetchState.FAILED && mirrorFetchAttempts >= MAX_FETCH_ATTEMPTS) {
-                logD { "launchMirrorFetch: skipping, $mirrorFetchAttempts/$MAX_FETCH_ATTEMPTS attempts failed" }
-                return
-            }
-        }
-
-        logD { "launchMirrorFetch: forceRefresh=$forceRefresh, currentState=$mirrorFetchState, attempts=$mirrorFetchAttempts" }
-        mirrorFetchState = ConfigFetchState.FETCHING
-        if (forceRefresh) mirrorFetchAttempts = 0
-        mirrorFetchJob?.cancel()
-
-        mirrorFetchJob = scope.launch(
-            CoroutineExceptionHandler { _, throwable ->
-                Log.e(TAG, "Mirror fetch failed with exception", throwable)
-            },
-        ) {
-            try {
-                val statusJson = statusPageClient.newCall(
-                    GET("$STATUS_PAGE_API_URL/status-page/miruro"),
-                ).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        Log.w(TAG, "Mirror status page returned ${response.code}, keeping defaults")
-                        mirrorFetchAttempts++
-                        mirrorFetchState = ConfigFetchState.FAILED
-                        return@launch
-                    }
-                    response.body.string()
-                }
-
-                val statusPage = jsonParser.decodeFromString<StatusPageDto>(statusJson)
-
-                val websitesGroup = statusPage.publicGroupList.firstOrNull { it.name == "Websites" }
-                if (websitesGroup == null) {
-                    Log.w(TAG, "launchMirrorFetch: no 'Websites' group in status page, keeping defaults")
-                    mirrorFetchAttempts++
-                    mirrorFetchState = ConfigFetchState.FAILED
-                    return@launch
-                }
-
-                // Fetch heartbeat data to determine which mirrors are UP
-                val heartbeatJson = statusPageClient.newCall(
-                    GET("$STATUS_PAGE_API_URL/status-page/heartbeat/miruro"),
-                ).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        Log.w(TAG, "Mirror heartbeat page returned ${response.code}, using all mirrors without status check")
-                        null
-                    } else {
-                        response.body.string()
-                    }
-                }
-
-                val upMirrorIds: Set<String>? = heartbeatJson?.let { json ->
-                    val heartbeats = jsonParser.decodeFromString<StatusHeartbeatDto>(json)
-                    heartbeats.heartbeatList.mapValues { (_, beats) ->
-                        beats.lastOrNull()?.status == 1
-                    }.filterValues { it }.keys.toSet()
-                }
-
-                val knownStreamingDomains = setOf("miruro.com")
-                val mirrors = if (upMirrorIds != null) {
-                    websitesGroup.monitorList
-                        .filter { it.id.toString() in upMirrorIds && it.name !in knownStreamingDomains }
-                } else {
-                    websitesGroup.monitorList
-                        .filter { it.name !in knownStreamingDomains }
-                }
-
-                if (mirrors.isEmpty()) {
-                    Log.w(TAG, "launchMirrorFetch: no UP mirrors found, keeping defaults")
-                    mirrorFetchAttempts++
-                    mirrorFetchState = ConfigFetchState.FAILED
-                    return@launch
-                }
-
-                val entries = mirrors.map { it.name }
-                val values = mirrors.map { "https://www.${it.name}" }
-
-                mirrorCache = MirrorCache(entries = entries, values = values)
-                saveMirrorsToPrefs(entries, values)
-                mirrorFetchState = ConfigFetchState.FETCHED
-
-                val currentMirror = preferences.preferredMirror
-                if (currentMirror !in values) {
-                    val newDefault = PREF_MIRROR_DEFAULT.takeIf { it in values }
-                        ?: values.firstOrNull()
-                        ?: currentMirror
-                    Log.i(TAG, "Preferred mirror '$currentMirror' no longer available, resetting to '$newDefault'")
-                    preferences.edit().putString(PREF_MIRROR_KEY, newDefault).apply()
-                    baseUrl = newDefault
-                }
-
-                Log.i(TAG, "Fetched mirrors: ${mirrors.size} UP mirrors from status page: $entries")
-
-                onSuccess?.let { handler.post(it) }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to fetch mirrors: ${e.message}, keeping defaults")
-                mirrorFetchAttempts++
-                mirrorFetchState = ConfigFetchState.FAILED
-            }
-        }
-    }
-
-    private fun getMirrorsSync(): MirrorCache {
-        if (mirrorFetchState == ConfigFetchState.NOT_FETCHED) {
-            logD { "getMirrorsSync: state=NOT_FETCHED, attempting prefs load then async fetch" }
-            loadMirrorsFromPrefs()?.let { cached ->
-                mirrorCache = cached
-                logD { "getMirrorsSync: loaded cached mirrors from prefs (${cached.values.size} mirrors)" }
-            }
-            launchMirrorFetch()
-        }
-        return mirrorCache
-    }
-
-    private fun getProviderOrder(): List<String> {
-        val config = getConfigSync()
-        val result = config.providerOrder.filter { key ->
-            val pc = config.streaming[key]
-            pc != null && pc.visible && pc.relationship != "embed"
-        }.ifEmpty { configCache.values }
-        logD { "getProviderOrder: ${result.size} providers: $result" }
-        return result
-    }
-
-    // ============================== Config Persistence ==============================
-
-    private fun saveConfigToPrefs(config: ConfigResponseDto) {
-        try {
-            val json = jsonParser.encodeToString(config)
-            preferences.edit().putString(PREF_CACHED_CONFIG_KEY, json).apply()
-            logD { "saveConfigToPrefs: persisted config (${json.length} bytes, ${config.providerOrder.size} providers)" }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to persist config to preferences: ${e.message}")
-        }
-    }
-
-    private fun loadConfigFromPrefs(): ProviderConfigCache? {
-        return try {
-            val json = preferences.getString(PREF_CACHED_CONFIG_KEY, null) ?: return null
-            logD { "loadConfigFromPrefs: found cached config (${json.length} bytes)" }
-            val config = jsonParser.decodeFromString<ConfigResponseDto>(json)
-            val (displayNames, entries, values) = buildProviderLists(config)
-            ProviderConfigCache(
-                displayNames = displayNames,
-                entries = if (values != DEFAULT_PROVIDER_VALUES) entries else DEFAULT_PROVIDER_ENTRIES,
-                values = values,
-                config = config,
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to load cached config from preferences: ${e.message}")
-            null
-        }
-    }
-
-    private fun saveMirrorsToPrefs(entries: List<String>, values: List<String>) {
-        try {
-            val json = jsonParser.encodeToString(
-                CachedMirrorsDto(entries = entries, values = values),
-            )
-            preferences.edit().putString(PREF_CACHED_MIRRORS_KEY, json).apply()
-            logD { "saveMirrorsToPrefs: persisted mirrors (${entries.size} mirrors)" }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to persist mirrors to preferences: ${e.message}")
-        }
-    }
-
-    private fun loadMirrorsFromPrefs(): MirrorCache? {
-        return try {
-            val json = preferences.getString(PREF_CACHED_MIRRORS_KEY, null) ?: return null
-            logD { "loadMirrorsFromPrefs: found cached mirrors (${json.length} bytes)" }
-            val cached = jsonParser.decodeFromString<CachedMirrorsDto>(json)
-            if (cached.entries.isEmpty() || cached.values.isEmpty()) return null
-            MirrorCache(entries = cached.entries, values = cached.values)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to load cached mirrors from preferences: ${e.message}")
-            null
-        }
-    }
-
-    private val defaultConfig = ConfigResponseDto(
-        streaming = mapOf(
-            "kiwi" to ConfigResponseDto.ProviderConfigDto(
-                capabilities = ConfigResponseDto.ProviderCapabilitiesDto(sub = true, download = true),
-            ),
-            "bee" to ConfigResponseDto.ProviderConfigDto(
-                capabilities = ConfigResponseDto.ProviderCapabilitiesDto(sub = true, ssub = true),
-            ),
-            "bonk" to ConfigResponseDto.ProviderConfigDto(
-                capabilities = ConfigResponseDto.ProviderCapabilitiesDto(sub = true, ssub = true, download = true, skipTimes = true),
-            ),
-            "ally" to ConfigResponseDto.ProviderConfigDto(
-                capabilities = ConfigResponseDto.ProviderCapabilitiesDto(sub = true, download = true),
-            ),
-            "moo" to ConfigResponseDto.ProviderConfigDto(
-                capabilities = ConfigResponseDto.ProviderCapabilitiesDto(sub = true, download = true),
-            ),
-            "hop" to ConfigResponseDto.ProviderConfigDto(
-                capabilities = ConfigResponseDto.ProviderCapabilitiesDto(ssub = true, thumbnails = true),
-            ),
-            "pewe" to ConfigResponseDto.ProviderConfigDto(
-                capabilities = ConfigResponseDto.ProviderCapabilitiesDto(sub = true),
-            ),
-            "nun" to ConfigResponseDto.ProviderConfigDto(
-                capabilities = ConfigResponseDto.ProviderCapabilitiesDto(sub = true),
-                relationship = "embed",
-            ),
-            "bun" to ConfigResponseDto.ProviderConfigDto(
-                capabilities = ConfigResponseDto.ProviderCapabilitiesDto(ssub = true),
-                relationship = "embed",
-            ),
-            "twin" to ConfigResponseDto.ProviderConfigDto(
-                capabilities = ConfigResponseDto.ProviderCapabilitiesDto(sub = true, ssub = true),
-                relationship = "embed",
-            ),
-            "cog" to ConfigResponseDto.ProviderConfigDto(
-                capabilities = ConfigResponseDto.ProviderCapabilitiesDto(sub = true),
-                relationship = "embed",
-            ),
-        ),
-        providerOrder = DEFAULT_PROVIDER_VALUES,
-    )
-
-    companion object {
-        const val PREFIX_SEARCH = "miruro:"
-        private const val TAG = "Miruro"
-
-        private inline fun logD(msg: () -> String) {
-            if (BuildConfig.DEBUG) Log.d(TAG, msg())
-        }
-
-        private const val MAX_FETCH_ATTEMPTS = 3
-        private const val ANIME_META_CACHE_CAP = 16
-        private const val PREF_CACHED_CONFIG_KEY = "cached_config_json"
-
-        private val PIPE_KEY = "71951034f8fbcf53d89db52ceb3dc22c".decodeHex()
-        private val PROXY_KEY = "a54d389c18527d9fd3e7f0643e27edbe".decodeHex()
-
-        internal const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
-
-        private const val PREF_PROVIDER_KEY = "preferred_provider"
-        private const val PREF_PROVIDER_TITLE = "Preferred Provider"
-
-        private val DEFAULT_PROVIDER_ENTRIES = listOf(
-            "AnimePahe (Sub, Download)",
-            "Anikoto (Sub, Soft Sub)",
-            "AniDao (Soft Sub, Download)",
-            "9Anime (Sub, Download)",
-            "Moon (Sub, Download)",
-            "Zoro (Soft Sub)",
-            "Pewe (Hard Sub)",
-            "Nun (Hard Sub, Embed)",
-            "Bun (Soft Sub, Embed)",
-            "Twin (Soft Sub, Embed)",
-            "Cog (Hard Sub, Embed)",
-        )
-        private val DEFAULT_PROVIDER_VALUES = listOf("kiwi", "bee", "bonk", "ally", "moo", "hop", "pewe", "nun", "bun", "twin", "cog")
-        private const val PREF_PROVIDER_DEFAULT = "kiwi"
-
-        private val KNOWN_DISPLAY_NAMES = mapOf(
-            "kiwi" to "AnimePahe",
-            "bee" to "Anikoto",
-            "hop" to "Zoro",
-            "ally" to "9Anime",
-            "bonk" to "AniDao",
-            "pewe" to "Pewe",
-            "nun" to "Nun",
-            "bun" to "Bun",
-            "twin" to "Twin",
-            "moo" to "Moon",
-            "cog" to "Cog",
-            "dune" to "Dune",
-            "kuz" to "Kuz",
-        )
-
-        private const val PREF_SUB_TYPE_KEY = "preferred_sub_type"
-        private const val PREF_SUB_TYPE_TITLE = "Preferred Sub/Dub"
-        private val PREF_SUB_TYPE_ENTRIES = listOf("Sub", "Dub", "Soft Sub")
-        private val PREF_SUB_TYPE_VALUES = listOf("sub", "dub", "ssub")
-        private const val PREF_SUB_TYPE_DEFAULT = "sub"
-
-        private const val PREF_STREAM_TYPE_KEY = "preferred_stream_type"
-        private const val PREF_STREAM_TYPE_TITLE = "Preferred Stream Type"
-        private val PREF_STREAM_TYPE_ENTRIES = listOf("HLS", "Embed", "All")
-        private val PREF_STREAM_TYPE_VALUES = listOf("hls", "embed", "all")
-        private const val PREF_STREAM_TYPE_DEFAULT = "hls"
-
-        private const val PREF_QUALITY_KEY = "preferred_quality"
-        private const val PREF_QUALITY_TITLE = "Preferred Quality"
-        private val PREF_QUALITY_ENTRIES = listOf("Highest Available", "1080p", "720p", "480p", "360p")
-        private val PREF_QUALITY_VALUES = listOf("0", "1080", "720", "480", "360")
-        private const val PREF_QUALITY_DEFAULT = "0"
-
-        private const val PREF_TITLE_STYLE_KEY = "preferred_title_style"
-        private const val PREF_TITLE_STYLE_TITLE = "Title Display Style"
-        private val PREF_TITLE_STYLE_ENTRIES = listOf("User Preferred", "Romaji", "English", "Native")
-        private val PREF_TITLE_STYLE_VALUES = listOf("userPreferred", "romaji", "english", "native")
-        private const val PREF_TITLE_STYLE_DEFAULT = "userPreferred"
-
-        private const val PREF_INCLUDE_ALL_SUB_TYPES_KEY = "include_all_sub_types"
-        private const val PREF_INCLUDE_ALL_SUB_TYPES_TITLE = "Include all sub/dub streams"
-        private const val PREF_INCLUDE_ALL_SUB_TYPES_DEFAULT = true
-
-        private const val PREF_STRIP_HTML_KEY = "strip_html_descriptions"
-        private const val PREF_STRIP_HTML_TITLE = "Strip HTML from descriptions"
-        private const val PREF_STRIP_HTML_DEFAULT = true
-
-        private const val PREF_MERGE_PROVIDERS_KEY = "merge_across_providers"
-        private const val PREF_MERGE_PROVIDERS_TITLE = "Merge episodes across providers"
-        private const val PREF_MERGE_PROVIDERS_DEFAULT = true
-
-        private const val PREF_EPISODE_SORT_KEY = "episode_sort_order"
-        private const val PREF_EPISODE_SORT_TITLE = "Episode List Order"
-        private val PREF_EPISODE_SORT_ENTRIES = listOf("Descending (Newest First)", "Ascending (Oldest First)")
-        private val PREF_EPISODE_SORT_VALUES = listOf("descending", "ascending")
-        private const val PREF_EPISODE_SORT_DEFAULT = "descending"
-
-        private const val PREF_DESCRIPTION_TRUNCATE_KEY = "description_truncation"
-        private const val PREF_DESCRIPTION_TRUNCATE_TITLE = "Description Truncation"
-        private val PREF_DESCRIPTION_TRUNCATE_ENTRIES = listOf("No Limit", "750 characters", "500 characters", "300 characters", "150 characters", "75 characters")
-        private val PREF_DESCRIPTION_TRUNCATE_VALUES = listOf("0", "750", "500", "300", "150", "75")
-        private const val PREF_DESCRIPTION_TRUNCATE_DEFAULT = "0"
-
-        private const val PREF_SHOW_PROVIDER_IN_SCANLATOR_KEY = "show_provider_in_scanlator"
-        private const val PREF_SHOW_PROVIDER_IN_SCANLATOR_TITLE = "Show provider names in scanlator"
-        private const val PREF_SHOW_PROVIDER_IN_SCANLATOR_DEFAULT = false
-
-        private const val PREF_INCLUDE_ALL_PROVIDERS_KEY = "include_all_providers"
-        private const val PREF_INCLUDE_ALL_PROVIDERS_TITLE = "Include all provider streams"
-        private const val PREF_INCLUDE_ALL_PROVIDERS_DEFAULT = false
-
-        private const val PREF_FILLER_DISPLAY_KEY = "filler_display_mode"
-        private const val PREF_FILLER_DISPLAY_TITLE = "Filler Episode Handling"
-        private val PREF_FILLER_DISPLAY_ENTRIES = listOf("Mark in scanlator", "Hide filler episodes", "Show all (no marks)")
-        private val PREF_FILLER_DISPLAY_VALUES = listOf("mark", "hide", "show")
-        private const val PREF_FILLER_DISPLAY_DEFAULT = "mark"
-
-        private const val PREF_FILLER_MARK_MIXED_KEY = "filler_mark_mixed"
-        private const val PREF_FILLER_MARK_MIXED_TITLE = "Also mark mixed-canon episodes"
-        private const val PREF_FILLER_MARK_MIXED_DEFAULT = true
-
-        private const val PREF_INCLUDE_NSFW_KEY = "include_nsfw"
-        private const val PREF_INCLUDE_NSFW_TITLE = "Show NSFW"
-        private const val PREF_INCLUDE_NSFW_DEFAULT = false
-
-        private const val PREF_MIRROR_KEY = "preferred_mirror"
-        private const val PREF_MIRROR_TITLE = "Preferred mirror"
-        private val DEFAULT_MIRROR_ENTRIES = listOf("miruro.tv", "miruro.to", "miruro.bz", "miruro.ru")
-        private val DEFAULT_MIRROR_VALUES = DEFAULT_MIRROR_ENTRIES.map { "https://www.$it" }
-        private val PREF_MIRROR_DEFAULT = DEFAULT_MIRROR_VALUES.first()
-        private const val PREF_CACHED_MIRRORS_KEY = "cached_mirrors_json"
-        private const val STATUS_PAGE_API_URL = "https://status.miruro.com/api"
-        private val STATUS_PAGE_API_HOST = STATUS_PAGE_API_URL.toHttpUrl().host
-
-        private val BR_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
-        private val CLOSE_P_REGEX = Regex("</p>", RegexOption.IGNORE_CASE)
-        private val HTML_TAG_REGEX = Regex("<[^>]+>")
-        private val QUALITY_REGEX = Regex("""(\d+)p""")
-
-        val SCANLATOR_SUB_TYPES = setOf("sub", "dub", "ssub", "h-sub")
-        val SUB_TYPE_DISPLAY_ORDER = listOf("sub", "dub", "ssub", "h-sub")
-    }
-
-    private val statusPageClient = network.client.newBuilder()
-        .rateLimit(1, 2.seconds) { it.host == STATUS_PAGE_API_HOST }
-        .build()
-
-    // ============================== Pipe Search ==============================
-    //
-    // Miruro's pipe API exposes two search endpoints that mirror the AniList
-    // GraphQL media query surface but route through Miruro's own backend:
-    //   path "search"        — text search; pagination {limit, offset};
-    //                          response is a bare JSON array of media.
-    //   path "search/browse" — filtered browse; pagination {page, perPage};
-    //                          response is {media:[...], pageInfo:{hasNextPage}}
-    //                          OR a bare JSON array. Used for trending/seasonal/
-    //                          genre-filtered browse — the "related by genre"
-    //                          path goes through here.
-    // Media objects in both responses have the same shape as the pipe "info"
-    // endpoint, so [parseAnimeFromMediaObj] consumes them directly. Responses
-    // are XOR-decoded + gzip-decompressed via [MiruroExtractor.decryptResponse].
-    // AniLib (AniList GraphQL) is preserved as a synchronous fallback so a
-    // Miruro backend hiccup never blanks the user's browse/search page.
-
-    private fun parseMediaListFromPipeJson(json: String): List<SAnime> {
-        val trimmed = json.trim()
-        if (trimmed.isEmpty()) return emptyList()
-        val root = runCatching { JSONObject(trimmed) }.getOrNull()
-        if (root != null) {
-            val mediaArr = root.optJSONArray("media")
-            if (mediaArr != null) {
-                return (0 until mediaArr.length()).mapNotNull { idx ->
-                    mediaArr.optJSONObject(idx)?.let { parseAnimeFromMediaObj(it) }
-                }
-            }
-            if (root.has("id")) return listOf(parseAnimeFromMediaObj(root))
-        }
-        val arr = runCatching { JSONArray(trimmed) }.getOrNull() ?: return emptyList()
-        return (0 until arr.length()).mapNotNull { idx ->
-            arr.optJSONObject(idx)?.let { parseAnimeFromMediaObj(it) }
-        }
-    }
-
-    private fun extractHasNextPageFromPipeJson(json: String, perPage: Int): Boolean {
-        val trimmed = json.trim()
-        if (trimmed.isEmpty()) return false
-        runCatching {
-            val root = JSONObject(trimmed)
-            root.optJSONObject("pageInfo")?.let { info ->
-                return info.optBoolean("hasNextPage", false)
-            }
-            root.optJSONArray("media")?.let { media ->
-                return media.length() >= perPage
-            }
-        }
-        runCatching {
-            val arr = JSONArray(trimmed)
-            return arr.length() >= perPage
-        }
-        return false
-    }
-
-    private suspend fun runPipeSearchRequest(
-        path: String,
-        query: JSONObject,
-        perPage: Int,
-    ): Pair<List<SAnime>, Boolean>? = try {
-        val request = buildPipeRequest(path, "GET", query = query)
-        val json = client.newCall(request).awaitSuccess().use { response ->
-            extractor.decryptResponse(response)
-        }
-        if (json.isBlank()) {
-            logD { "runPipeSearchRequest: empty response from $path" }
-            null
-        } else {
-            val results = parseMediaListFromPipeJson(json)
-            val hasNext = extractHasNextPageFromPipeJson(json, perPage)
-            logD { "runPipeSearchRequest: $path returned ${results.size} results, hasNext=$hasNext" }
-            results to hasNext
-        }
-    } catch (e: Exception) {
-        Log.w(TAG, "Pipe search request '$path' failed: ${e.message}, falling back to AniLib")
-        null
-    }
-
-    private fun filterParamsToPipeQuery(
-        params: MiruroFilters.FilterSearchParams,
-        type: String = "ANIME",
-        isAdult: Boolean? = null,
-    ): JSONObject {
-        val q = JSONObject()
-        q.put("type", type)
-        params.sort.takeIf { it != "all" }?.let { q.put("sort", it) }
-        params.genres.takeIf { it.isNotEmpty() }?.let {
-            val arr = JSONArray()
-            it.forEach { arr.put(it) }
-            q.put("genres", arr)
-        }
-        params.excludedGenres.takeIf { it.isNotEmpty() }?.let {
-            val arr = JSONArray()
-            it.forEach { arr.put(it) }
-            q.put("excludedGenres", arr)
-        }
-        params.tags.takeIf { it.isNotEmpty() }?.let {
-            val arr = JSONArray()
-            it.forEach { arr.put(it) }
-            q.put("tags", arr)
-        }
-        params.excludedTags.takeIf { it.isNotEmpty() }?.let {
-            val arr = JSONArray()
-            it.forEach { arr.put(it) }
-            q.put("excludedTags", arr)
-        }
-        params.formats.takeIf { it.isNotEmpty() }?.let {
-            val arr = JSONArray()
-            it.forEach { arr.put(it) }
-            q.put("format", arr)
-        }
-        params.status.takeIf { it != "all" }?.let { q.put("status", it) }
-        params.season.takeIf { it != "all" }?.let { q.put("season", it) }
-        params.year.takeIf { it != "all" }?.let {
-            it.toIntOrNull()?.let { year -> q.put("seasonYear", year) }
-        }
-        params.dubLanguage.takeIf { it != "all" }?.let { q.put("dubLanguage", it) }
-        isAdult?.let { q.put("isAdult", it) }
-        return q
-    }
-
-    private suspend fun fetchTrendingViaPipe(page: Int, perPage: Int): Pair<List<SAnime>, Boolean>? = runPipeSearchRequest(
-        "search/browse",
-        JSONObject().apply {
-            put("type", "ANIME")
-            put("status", "RELEASING")
-            put("sort", "TRENDING_DESC")
-            put("page", page)
-            put("perPage", perPage)
-        },
-        perPage,
-    )
-
-    private suspend fun fetchRecentViaPipe(page: Int, perPage: Int): Pair<List<SAnime>, Boolean>? = runPipeSearchRequest(
-        "search/browse",
-        JSONObject().apply {
-            put("type", "ANIME")
-            put("status", "RELEASING")
-            put("sort", "UPDATED_AT_DESC")
-            put("page", page)
-            put("perPage", perPage)
-        },
-        perPage,
-    )
-
-    private suspend fun fetchSearchViaPipe(query: String, page: Int, perPage: Int): Pair<List<SAnime>, Boolean>? = runPipeSearchRequest(
-        "search",
-        JSONObject().apply {
-            put("type", "ANIME")
-            put("q", query)
-            put("sort", "SEARCH_MATCH")
-            put("limit", perPage)
-            put("offset", (page - 1) * perPage)
-        },
-        perPage,
-    )
-
-    private suspend fun fetchBrowseViaPipe(
-        params: MiruroFilters.FilterSearchParams,
-        page: Int,
-        perPage: Int,
-    ): Pair<List<SAnime>, Boolean>? {
-        val query = filterParamsToPipeQuery(params)
-        query.put("page", page)
-        query.put("perPage", perPage)
-        return runPipeSearchRequest("search/browse", query, perPage)
-    }
-
-    private fun toAnimesPage(results: Pair<List<SAnime>, Boolean>?) = if (results == null) AnimesPage(emptyList(), false) else AnimesPage(results.first, results.second)
-
-    // ============================== Trending ===============================
-
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        logD { "getPopularAnime: page=$page" }
-        ensureBaseVisit()
-        launchConfigFetch()
-        val perPage = 20
-        val pipeResult = fetchTrendingViaPipe(page, perPage)
-        if (pipeResult != null) return toAnimesPage(pipeResult)
-        logD { "getPopularAnime: pipe search/browse returned null — falling back to AniLib" }
-        val (mediaList, pageInfo) = AniLib.fetchTrending(client, page = page, perPage = perPage, includeNSFW = preferences.includeNSFW)
-            ?: return AnimesPage(emptyList(), false)
-        val hasNextPage = pageInfo?.hasNextPage ?: (mediaList.size >= perPage)
-        return AnimesPage(mediaList.map { animeFromMediaSnapshot(it) }, hasNextPage)
-    }
-
-    override fun popularAnimeRequest(page: Int): Request = throw UnsupportedOperationException("Use getPopularAnime")
-
-    override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException("Use getPopularAnime")
-
-    // ============================== Latest ===============================
+    // =============================== Latest ===============================
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        logD { "getLatestUpdates: page=$page" }
-        ensureBaseVisit()
-        val perPage = 20
-        val pipeResult = fetchRecentViaPipe(page, perPage)
-        if (pipeResult != null) return toAnimesPage(pipeResult)
-        logD { "getLatestUpdates: pipe search/browse returned null — falling back to AniLib" }
-        val (mediaList, pageInfo) = AniLib.fetchRecentlyUpdated(client, page = page, perPage = perPage, includeNSFW = preferences.includeNSFW)
-            ?: return AnimesPage(emptyList(), false)
-        val hasNextPage = pageInfo?.hasNextPage ?: (mediaList.size >= perPage)
-        return AnimesPage(mediaList.map { animeFromMediaSnapshot(it) }, hasNextPage)
+        val now = Calendar.getInstance(UTC)
+        val to = dayFormat.format(now.time)
+        now.add(Calendar.DAY_OF_YEAR, -LATEST_DAYS)
+        val from = dayFormat.format(now.time)
+
+        val url = "$apiUrl/schedule".toHttpUrl().newBuilder()
+            .addQueryParameter("from", from)
+            .addQueryParameter("to", to)
+            .addQueryParameter("track", "sub,dub")
+            .addQueryParameter("limit", "10000")
+            .addQueryParameter("include", "anime")
+            .build()
+        val schedule = api<ScheduleDto>(url)
+        val animeById = schedule.included?.anime.orEmpty().associateBy { it.id }
+        val nowMillis = System.currentTimeMillis()
+
+        val animes = schedule.data
+            .map { it to airFormat.tryParse(it.airAt) }
+            .filter { (_, airAt) -> airAt in 1..nowMillis }
+            .sortedByDescending { (_, airAt) -> airAt }
+            .map { (entry, _) -> entry.animeId }
+            .distinct()
+            .mapNotNull { animeById[it]?.toSAnime() }
+
+        return AnimesPage(animes, false)
     }
 
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException("Use getLatestUpdates")
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException("Use getLatestUpdates")
-
-    // ============================== Search ===============================
+    // =============================== Search ===============================
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        logD { "getSearchAnime: query='${query.take(80)}', page=$page" }
-        ensureBaseVisit()
-        if (query.startsWith("https://")) {
-            val url = query.toHttpUrl()
-            if (url.host != baseUrl.toHttpUrl().host) {
-                throw Exception("Unsupported url")
-            }
-            if (url.pathSegments.getOrNull(0) != "watch") {
-                throw Exception("Unsupported url")
-            }
-            val anilistId = url.pathSegments.getOrNull(1)
-                ?: throw Exception("Unsupported url")
-            return getSearchAnime(page, "${PREFIX_SEARCH}$anilistId", filters)
+        query.toHttpUrlOrNull()?.let { url ->
+            if (url.host.removePrefix("www.").startsWith("miruro.")) return searchByUrl(url)
         }
 
-        if (query.startsWith(PREFIX_SEARCH)) {
-            val anilistId = query.removePrefix(PREFIX_SEARCH)
-            logD { "getSearchAnime: prefix search for anilistId=$anilistId" }
-            val request = buildPipeRequest("info/$anilistId", "GET")
-            val jsonObj = client.newCall(request).awaitSuccess().use { response ->
-                JSONObject(extractor.decryptResponse(response))
-            }
-
-            val media = jsonObj.optJSONObject("media") ?: jsonObj
-
-            val id = media.optInt("id", 0)
-            val malId = media.optInt("idMal", 0).takeIf { it > 0 }
-            if (id > 0) getOrCreateMeta(id, malId)
-
-            val anime = parseAnimeFromMediaObj(media)
-            return AnimesPage(listOf(anime), false)
-        }
-
-        launchConfigFetch()
-
-        val perPage = 20
-        val params = MiruroFilters.getSearchParameters(filters)
-
-        if (query.isNotEmpty()) {
-            val pipeResult = fetchSearchViaPipe(query, page, perPage)
-            if (pipeResult != null) {
-                logD { "getSearchAnime: used pipe 'search' for query '${query.take(40)}'" }
-                return toAnimesPage(pipeResult)
-            }
-            logD { "getSearchAnime: pipe 'search' returned null — falling back to AniLib" }
-            val (mediaList, pageInfo) = AniLib.fetchSearchAnime(client, query = query, page = page, perPage = perPage, includeNSFW = preferences.includeNSFW)
-                ?: return AnimesPage(emptyList(), false)
-            val hasNextPage = pageInfo?.hasNextPage ?: (mediaList.size >= perPage)
-            val results = applyDubPostFilter(mediaList, params.dubLanguage)
-            return AnimesPage(results.map { animeFromMediaSnapshot(it) }, hasNextPage)
-        }
-
-        val pipeBrowseResult = fetchBrowseViaPipe(params, page, perPage)
-        if (pipeBrowseResult != null) {
-            logD { "getSearchAnime: used pipe 'search/browse' with filters=$params" }
-            return toAnimesPage(pipeBrowseResult)
-        }
-        logD { "getSearchAnime: pipe 'search/browse' returned null — falling back to AniLib" }
-        val mediaFilter = params.toMediaFilter(page = page, perPage = perPage)
-        val (mediaList, pageInfo) = AniLib.fetchFilteredMedia(client, mediaFilter, includeNSFW = preferences.includeNSFW)
-            ?: return AnimesPage(emptyList(), false)
-        val hasNextPage = pageInfo?.hasNextPage ?: (mediaList.size >= perPage)
-        val results = applyDubPostFilter(mediaList, params.dubLanguage)
-        return AnimesPage(results.map { animeFromMediaSnapshot(it) }, hasNextPage)
+        val url = listUrl(filters.sort())
+            .apply { if (query.isNotBlank()) addQueryParameter("q", query.trim()) }
+            .addFilters(filters)
+            .build()
+        return browse(url, page)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = throw UnsupportedOperationException("Use getSearchAnime")
+    private suspend fun searchByUrl(url: HttpUrl): AnimesPage {
+        val id = url.pathSegments.getOrNull(1)
+            ?.takeIf { url.pathSegments.first() == "watch" && it.isNotEmpty() }
+            ?: throw Exception("Unsupported url")
+        val anime = SAnime.create().apply { this.url = id }
+        val details = fetchAnimeUpdate(anime, emptyList(), fetchDetails = true, fetchEpisodes = false).anime
+        return AnimesPage(listOf(details), false)
+    }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException("Use getSearchAnime")
+    override fun getFilterList(): AnimeFilterList = buildFilterList()
+
+    private fun listUrl(sort: String): HttpUrl.Builder = "$apiUrl/anime".toHttpUrl().newBuilder()
+        .addQueryParameter("limit", PAGE_SIZE.toString())
+        .addQueryParameter("sort", sort)
+
+    private suspend fun browse(listUrl: HttpUrl, page: Int): AnimesPage {
+        val url = if (page > 1) {
+            val cursor = cursors["$listUrl#$page"] ?: return AnimesPage(emptyList(), false)
+            listUrl.newBuilder().addQueryParameter("cursor", cursor).build()
+        } else {
+            listUrl
+        }
+        val list = api<AnimeListDto>(url)
+        val next = list.nextCursor?.takeIf { list.hasMore && it.isNotEmpty() }
+        if (next != null) {
+            if (cursors.size > MAX_CURSORS) cursors.clear()
+            cursors["$listUrl#${page + 1}"] = next
+        }
+        return AnimesPage(list.data.map { it.toSAnime() }, next != null)
+    }
 
     // ============================== Details ===============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request = buildPipeRequest("info/${anime.url}", "GET")
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        ensureBaseVisit()
-        val json = validateResponse(response).use { extractor.decryptResponse(it) }
-        logD { "animeDetailsParse: response length=${json.length}" }
-
-        val mediaJson = try {
-            val jsonObj = JSONObject(json)
-            jsonObj.optJSONObject("media")?.toString() ?: json
-        } catch (_: Exception) {
-            json
+        return withCatalogId(anime.url) { id ->
+            val details = api<AnimeDto>("$apiUrl/anime/$id".toHttpUrl(), allContent = true)
+            SAnimeUpdate(
+                anime = if (fetchDetails) details.toDetails() else anime,
+                episodes = if (fetchEpisodes) fetchEpisodes(anime.url, id, details) else episodes,
+            )
         }
-        val anilistId = try {
-            JSONObject(mediaJson).let { it.optJSONObject("media") ?: it }.optInt("id", 0)
-        } catch (_: Exception) {
-            0
-        }
-
-        val snapshot = if (anilistId > 0) {
-            try {
-                AniLib.fetchMediaDetails(client, anilistId, preferences)
-            } catch (e: Exception) {
-                logD { "animeDetailsParse: AniLib fetch failed, falling back to pipe data: ${e.message}" }
-                null
-            }
-        } else {
-            null
-        }
-
-        val malId = snapshot?.malId
-            ?: try {
-                JSONObject(mediaJson).let { it.optJSONObject("media") ?: it }.optInt("idMal", 0).takeIf { it > 0 }
-            } catch (_: Exception) {
-                null
-            }
-        if (anilistId > 0) {
-            val existing = getMeta(anilistId)
-            if (existing != null && malId != null) {
-                existing.malId = malId
-            } else if (existing == null) {
-                getOrCreateMeta(anilistId, malId)
-            }
-        }
-
-        if (snapshot != null) {
-            return buildFromSnapshot(snapshot)
-        }
-
-        logD { "animeDetailsParse: using pipe API fallback" }
-        val dto = try {
-            jsonParser.decodeFromString<AnimeMediaDto>(mediaJson)
-        } catch (_: Exception) {
-            val jsonObj = JSONObject(mediaJson)
-            val mediaObj = jsonObj.optJSONObject("media") ?: jsonObj
-            return parseAnimeDetailsFromJsonObj(mediaObj)
-        }
-
-        return buildFromDto(dto)
     }
 
-    private fun buildFromSnapshot(snapshot: MediaSnapshot): SAnime {
-        val titleStyle = preferences.preferredTitleStyle
-        val title = AniLib.resolveTitle(snapshot.title, titleStyle)
-        val coverUrl = AniLib.resolveCoverUrl(snapshot.coverImage)
-            .ifEmpty { snapshot.bannerImage?.ifEmpty { null } ?: "" }
-        val status = mapStatus(snapshot.status)
-        val studio = AniLib.resolveMainStudio(snapshot.studios)
-        val genres = snapshot.genres.takeIf { it.isNotEmpty() }?.joinToString()
-        val truncateAt = preferences.descriptionTruncation.toIntOrNull() ?: 0
-        val description = snapshot.buildDescription(
-            DescriptionOptions(
-                stripHtml = preferences.stripHtml,
-                truncateAt = truncateAt,
-                titleStyle = preferences.preferredTitleStyle,
-            ),
-        )
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withCatalogId(anime.url) { id ->
+        listOf("relations" to "Relations", "recommendations" to "Recommendations").map { (path, name) ->
+            val list = api<RelatedListDto>("$apiUrl/anime/$id/$path".toHttpUrl())
+            Related(name, list.data.mapNotNull { it.anime?.toSAnime() })
+        }
+    }
 
+    override fun getAnimeUrl(anime: SAnime): String {
+        val id = knownCatalogId(anime.url) ?: return "$baseUrl/search?query=${URLEncoder.encode(anime.title, "UTF-8")}"
+        return "$baseUrl/watch/$id"
+    }
+
+    private fun AnimeDto.toSAnime(): SAnime {
+        val key = anilistId ?: id
+        catalogIds[key] = id
         return SAnime.create().apply {
-            title.takeIf(String::isNotBlank)?.let { this.title = it }
-            thumbnail_url = coverUrl
-            this.description = description
-            genre = genres
-            this.status = status
-            author = studio
+            url = key
+            title = displayTitle()
+            thumbnail_url = coverUrl ?: bannerUrl
         }
     }
 
-    private fun buildFromDto(dto: AnimeMediaDto): SAnime {
-        val titleStyle = preferences.preferredTitleStyle
-        val title = AniLib.resolveTitle(
-            MediaTitle(
-                userPreferred = dto.title?.userPreferred,
-                romaji = dto.title?.romaji,
-                english = dto.title?.english,
-                native = dto.title?.native,
-            ),
-            titleStyle,
-        )
-        val coverUrl = AniLib.resolveCoverUrl(
-            MediaCoverImage(
-                extraLarge = dto.coverImage?.extraLarge,
-                large = dto.coverImage?.large,
-                medium = dto.coverImage?.medium,
-            ),
-        ).ifEmpty { dto.bannerImage?.ifEmpty { null } ?: "" }
-        val rawDescription = dto.description ?: ""
-        val description = if (preferences.stripHtml) stripHtml(rawDescription) else rawDescription
-        val truncatedDescription = truncateDescription(description)
-        val genres = dto.genres.takeIf { it.isNotEmpty() }?.joinToString()
-        val status = mapStatus(dto.status)
-        val studio = AniLib.resolveMainStudio(
-            MediaStudios(
-                edges = dto.studios?.edges?.map { edge ->
-                    StudioEdge(
-                        isMain = edge.isMain,
-                        node = StudioNode(name = edge.node?.name),
-                    )
-                },
-            ),
-        )
-
-        return SAnime.create().apply {
-            title.takeIf(String::isNotBlank)?.let { this.title = it }
-            thumbnail_url = coverUrl
-            this.description = truncatedDescription
-            genre = genres
-            this.status = status
-            author = studio
+    private fun AnimeDto.toDetails(): SAnime = toSAnime().apply {
+        val studioNames = studios.filter { it.isMain }.ifEmpty { studios.filter { it.isAnimationStudio } }
+        author = studioNames.joinToString { it.name }.ifEmpty { null }
+        genre = genres.joinToString().ifEmpty { null }
+        status = when (this@toDetails.status) {
+            "RELEASING", "NOT_YET_RELEASED" -> SAnime.ONGOING
+            "FINISHED" -> SAnime.COMPLETED
+            "HIATUS" -> SAnime.ON_HIATUS
+            "CANCELLED" -> SAnime.CANCELLED
+            else -> SAnime.UNKNOWN
         }
-    }
-
-    private fun mapStatus(status: String?): Int = when (status?.uppercase()) {
-        "RELEASING" -> SAnime.ONGOING
-        "FINISHED" -> SAnime.COMPLETED
-        "CANCELLED" -> SAnime.CANCELLED
-        else -> SAnime.UNKNOWN
-    }
-
-    private fun parseAnimeDetailsFromJsonObj(media: JSONObject): SAnime {
-        val titleObj = media.optJSONObject("title") ?: JSONObject()
-        val titleStyle = preferences.preferredTitleStyle
-        val title = resolveTitle(titleObj, titleStyle)
-
-        val thumbnail = extractCoverImage(media.opt("coverImage"))
-        val bannerImage = extractBannerImage(media.opt("bannerImage"))
-        val coverUrl = thumbnail.ifEmpty { bannerImage }
-
-        val rawDescription = media.optString("description", "")
-        val description = if (preferences.stripHtml) stripHtml(rawDescription) else rawDescription
-        val truncatedDescription = truncateDescription(description)
-
-        val genresArray = media.optJSONArray("genres")
-        val genres = if (genresArray != null) {
-            (0 until genresArray.length()).mapNotNull { genresArray.optString(it) }.joinToString()
-        } else {
-            null
-        }
-
-        val status = mapStatus(media.optString("status", ""))
-
-        val studio = extractMainStudio(media.opt("studios"))
-
-        val anilistId = media.optInt("id", 0)
-        val malId = media.optInt("idMal", 0).takeIf { it > 0 }
-        if (anilistId > 0) {
-            val existing = getMeta(anilistId)
-            if (existing != null && malId != null) {
-                existing.malId = malId
-            } else if (existing == null) {
-                getOrCreateMeta(anilistId, malId)
+        description = buildString {
+            this@toDetails.description?.let { append(it.stripHtml()).append("\n\n") }
+            format?.let { append("Format: ").append(it.replace('_', ' ')).append('\n') }
+            if (season != null && seasonYear != null) {
+                append("Season: ").append(season.lowercase().replaceFirstChar { it.uppercase() }).append(' ').append(seasonYear).append('\n')
             }
-        }
+            episodeCount?.let { append("Episodes: ").append(it).append('\n') }
+            averageScore?.let { append("Score: ").append(it).append("%\n") }
+            val titles = this@toDetails.title
+            val otherTitles = listOfNotNull(titles.romaji, titles.english, titles.native)
+                .plus(alternateTitles.filter { it.kind == "SYNONYM" }.map { it.value })
+                .distinct()
+                .filter { it != this@apply.title }
+            if (otherTitles.isNotEmpty()) append("\nOther titles:\n").append(otherTitles.joinToString("\n"))
+        }.trim()
+        initialized = true
+    }
 
-        return SAnime.create().apply {
-            title.takeIf(String::isNotBlank)?.let { this.title = it }
-            thumbnail_url = coverUrl
-            this.description = truncatedDescription
-            genre = genres
-            this.status = status
-            author = studio
+    private fun AnimeDto.displayTitle(): String {
+        val preferred = when (preferences.getString(PREF_TITLE_KEY, PREF_TITLE_DEFAULT)) {
+            "english" -> title.english
+            "native" -> title.native
+            else -> title.romaji
         }
+        return preferred ?: title.romaji ?: title.english ?: title.native!!
     }
 
     // ============================== Episodes ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request {
-        val anilistId = anime.url.toIntOrNull()
-            ?: throw IOException("Invalid anime URL: ${anime.url}")
-        val query = buildPipeQuery(
-            "anilistId" to anilistId,
-        )
-        return buildPipeRequest("episodes", "GET", query = query)
-    }
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val jsonObj = JSONObject(validateResponse(response).use { extractor.decryptResponse(it) })
-
-        val providers = jsonObj.optJSONObject("providers") ?: run {
-            Log.w(TAG, "episodeListParse: no 'providers' object in response")
-            return emptyList()
-        }
-        val preferredProvider = preferences.preferredProvider
-        val preferredSubType = preferences.preferredSubType
-        val mergeAcrossProviders = preferences.mergeAcrossProviders
-        val showProvider = preferences.showProviderInScanlator
-
-        val anilistId = extractAnilistIdFromPipeRequest(response.request.url.toString())
-        logD { "episodeListParse: anilistId=$anilistId, preferred=$preferredProvider, subType=$preferredSubType, merge=$mergeAcrossProviders" }
-
-        // Warm watch page before downstream sources pipe call — see [ensureWatchPageVisited].
-        ensureBaseVisit()
-        ensureWatchPageVisited(anilistId)
-
-        val availableProviders = providers.keys().asSequence().toList()
-        logD { "episodeListParse: available providers from response: $availableProviders" }
-        val providerOrder = getProviderOrder()
-        val primaryProvider = if (providers.optJSONObject(preferredProvider)?.optJSONObject("episodes") != null) {
-            preferredProvider
-        } else {
-            providerOrder.firstOrNull { it in availableProviders && providers.optJSONObject(it)?.optJSONObject("episodes") != null }
-                ?: availableProviders.firstOrNull { key -> providers.optJSONObject(key)?.optJSONObject("episodes") != null }
-                ?: run {
-                    Log.w(TAG, "episodeListParse: no provider has episodes, returning empty list")
-                    return emptyList()
-                }
-        }
-
-        if (primaryProvider != preferredProvider) {
-            logD { "episodeListParse: preferred '$preferredProvider' has no episodes, fell back to '$primaryProvider'" }
-        }
-
-        val crossProviderMap = mutableMapOf<Float, MutableMap<String, MutableMap<String, String>>>()
-        val episodeMetaMap = mutableMapOf<Float, Pair<Double, String>>()
-        val providerSubTypesMap = mutableMapOf<String, List<String>>()
-
-        for (providerKey in availableProviders) {
-            val providerData = providers.optJSONObject(providerKey) ?: continue
-            val episodesObj = providerData.optJSONObject("episodes") ?: continue
-            val subTypes = episodesObj.keys().asSequence().toList()
-            providerSubTypesMap[providerKey] = subTypes
-
-            for (subType in subTypes) {
-                val typeEpisodes = episodesObj.optJSONArray(subType) ?: continue
-                for (i in 0 until typeEpisodes.length()) {
-                    val epJson = typeEpisodes.getJSONObject(i)
-                    val number = epJson.optDouble("number", 0.0).toFloat()
-                    val id = epJson.optString("id", "")
-                    val title = epJson.optString("title", "")
-
-                    val providerEpIds = crossProviderMap.getOrPut(number) { mutableMapOf() }
-                        .getOrPut(providerKey) { mutableMapOf() }
-                    providerEpIds[subType] = id
-
-                    if (number !in episodeMetaMap) {
-                        episodeMetaMap[number] = epJson.optDouble("number", 0.0) to title
+    private suspend fun fetchEpisodes(key: String, id: String, details: AnimeDto): List<SEpisode> {
+        val nextEpisode = details.nextAiring?.episodeNumber
+        return api<EpisodeListDto>("$apiUrl/anime/$id/episodes?limit=10000".toHttpUrl(), allContent = true).data
+            // Specials have no streams, and the next episode is listed before it airs
+            .filter { it.kind != "special" && (nextEpisode == null || it.number < nextEpisode) }
+            .sortedByDescending { it.number }
+            .map { episode ->
+                SEpisode.create().apply {
+                    url = "$key/${episode.number}"
+                    episode_number = episode.number.toFloat()
+                    name = buildString {
+                        append("Episode ").append(episode.number)
+                        val title = episode.title?.takeIf { it.isNotBlank() && it != "Episode ${episode.number}" }
+                        if (title != null) append(": ").append(title)
+                    }
+                    date_upload = dayFormat.tryParse(episode.airedOn)
+                    scanlator = when (episode.canonType) {
+                        "filler" -> "Filler"
+                        "mixed" -> "Mixed canon"
+                        else -> null
                     }
                 }
             }
-        }
-
-        val episodes = mutableListOf<SEpisode>()
-        val seenNumbers = mutableSetOf<Float>()
-
-        val providersToProcess = mutableListOf<String>()
-        providersToProcess.add(primaryProvider)
-        for (providerKey in providerOrder) {
-            if (providerKey != primaryProvider && providerKey in availableProviders) {
-                providersToProcess.add(providerKey)
-            }
-        }
-        for (providerKey in availableProviders) {
-            if (providerKey != primaryProvider && providerKey !in providersToProcess) {
-                providersToProcess.add(providerKey)
-            }
-        }
-
-        val sortedEntries = crossProviderMap.entries.sortedBy { it.key }
-
-        for (providerKey in providersToProcess) {
-            if (providerKey != primaryProvider) {
-                if (mergeAcrossProviders && episodes.isEmpty()) continue
-                if (!mergeAcrossProviders && episodes.isNotEmpty()) break
-            }
-
-            sortedEntries
-                .filter { it.value.containsKey(providerKey) }
-                .forEach { (number, providerEpMap) ->
-                    if (seenNumbers.add(number)) {
-                        val (rawNumber, title) = episodeMetaMap[number] ?: return@forEach
-                        val fallbackProviders = providerEpMap.filterKeys { it != providerKey }
-                        episodes.add(
-                            buildMergedEpisode(
-                                rawNumber, title, providerKey, preferredSubType,
-                                providerEpMap[providerKey] ?: emptyMap(),
-                                providerSubTypesMap[providerKey] ?: emptyList(),
-                                showProvider,
-                                fallbackProviders, providerSubTypesMap, anilistId,
-                            ),
-                        )
-                    }
-                }
-        }
-
-        // Three independent AniLib network calls (AniList GraphQL / ani.zip / GitHub AniFiller)
-        // run concurrently instead of sequentially. Each async block preserves its exact
-        // fallback cascade and side effects so one upstream failing doesn't crash the others.
-        val (airingSchedule, epTitles, fillerResult) = runBlocking {
-            coroutineScope {
-                val airingDeferred = async {
-                    if (anilistId != null && anilistId > 0) {
-                        val meta = getMeta(anilistId)
-                        if (meta?.airingSchedule != null) {
-                            meta.airingSchedule!!
-                        } else {
-                            try {
-                                val snapshot = AniLib.fetchMediaDetails(client, anilistId, preferences)
-                                if (snapshot != null) {
-                                    AniLib.extractAiringSchedule(snapshot).schedule.also { schedule ->
-                                        if (schedule.isNotEmpty()) {
-                                            getOrCreateMeta(anilistId).airingSchedule = schedule
-                                        }
-                                    }
-                                } else {
-                                    AniLib.fetchAiringSchedule(client, anilistId, preferences).schedule.also { schedule ->
-                                        if (schedule.isNotEmpty()) {
-                                            getOrCreateMeta(anilistId).airingSchedule = schedule
-                                        }
-                                    }
-                                }
-                            } catch (e: Exception) {
-                                logD { "episodeListParse: fetchMediaDetails failed, trying fallback schedule: ${e.message}" }
-                                AniLib.fetchAiringSchedule(client, anilistId, preferences).schedule.also { schedule ->
-                                    if (schedule.isNotEmpty()) {
-                                        getOrCreateMeta(anilistId).airingSchedule = schedule
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        emptyMap()
-                    }
-                }
-
-                val epTitlesDeferred = async {
-                    if (anilistId != null && anilistId > 0) {
-                        try {
-                            AniLib.fetchEpisodeTitles(client, anilistId, preferences)
-                        } catch (e: Exception) {
-                            logD { "episodeListParse: ani.zip title fetch failed: ${e.message}" }
-                            null
-                        }
-                    } else {
-                        null
-                    }
-                }
-
-                val fillerDeferred = async {
-                    if (anilistId != null && anilistId > 0 && preferences.fillerDisplayMode != "show") {
-                        try {
-                            AniLib.fetchFillerData(client, anilistId, preferences)
-                        } catch (e: Exception) {
-                            logD { "episodeListParse: AniFiller fetch failed: ${e.message}" }
-                            null
-                        }
-                    } else {
-                        null
-                    }
-                }
-
-                Triple(airingDeferred.await(), epTitlesDeferred.await(), fillerDeferred.await())
-            }
-        }
-
-        val episodeZero = episodes.filter { it.episode_number.toInt() == 0 }
-        val episodeRest = episodes.filter { it.episode_number.toInt() != 0 }
-
-        val result = if (preferences.episodeSortOrder == "ascending") {
-            episodeZero + episodeRest
-        } else {
-            episodeZero + episodeRest.reversed()
-        }
-
-        for (ep in result) {
-            val epNum = Math.round(ep.episode_number)
-
-            ep.date_upload = airingSchedule[ep.episode_number] ?: 0L
-            if (ep.date_upload == 0L) {
-                epTitles?.airDates?.get(epNum)?.let { ep.date_upload = it }
-            }
-            if (ep.date_upload == 0L) {
-                fillerResult?.episodes?.get(epNum)?.airDate?.let { date ->
-                    if (date > 0L) ep.date_upload = date
-                }
-            }
-
-            if (ep.name == "Episode ${ep.episode_number.toInt()}" ||
-                ep.name == "Episode ${ep.episode_number.toInt()}: "
-            ) {
-                epTitles?.episodes?.get(epNum)?.resolvedTitle?.let { title ->
-                    if (title.isNotEmpty()) {
-                        ep.name = "Episode ${ep.episode_number.toInt()}: $title"
-                    }
-                }
-            }
-            if (ep.name == "Episode ${ep.episode_number.toInt()}" ||
-                ep.name == "Episode ${ep.episode_number.toInt()}: "
-            ) {
-                fillerResult?.episodes?.get(epNum)?.title?.let { title ->
-                    if (title.isNotEmpty()) {
-                        ep.name = "Episode ${ep.episode_number.toInt()}: $title"
-                    }
-                }
-            }
-
-            if (fillerResult != null) {
-                val fillerData = fillerResult.episodes[epNum]
-                if (fillerData != null) {
-                    val fillerMode = preferences.fillerDisplayMode
-                    when (fillerData.type) {
-                        FillerType.FILLER -> {
-                            if (fillerMode == "hide") {
-                                ep.name = "\u200B${ep.name}"
-                            } else {
-                                ep.scanlator = buildString {
-                                    append(ep.scanlator ?: "")
-                                    if (ep.scanlator?.isNotEmpty() == true) append(" \u2022 ")
-                                    append("Filler")
-                                }
-                            }
-                        }
-                        FillerType.MIXED_MANGA -> {
-                            if (preferences.fillerMarkMixed && fillerMode != "hide") {
-                                ep.scanlator = buildString {
-                                    append(ep.scanlator ?: "")
-                                    if (ep.scanlator?.isNotEmpty() == true) append(" \u2022 ")
-                                    append("Mixed Canon")
-                                }
-                            }
-                        }
-                        FillerType.ANIME_CANON -> {
-                            if (preferences.fillerMarkMixed && fillerMode != "hide") {
-                                ep.scanlator = buildString {
-                                    append(ep.scanlator ?: "")
-                                    if (ep.scanlator?.isNotEmpty() == true) append(" \u2022 ")
-                                    append("Anime Canon")
-                                }
-                            }
-                        }
-                        FillerType.MANGA_CANON -> { /* no mark needed */ }
-                    }
-                }
-            }
-        }
-
-        logD { "episodeListParse: ${result.size} episodes, sort=${preferences.episodeSortOrder}, filler=${preferences.fillerDisplayMode}" }
-        return result
-    }
-
-    private fun buildMergedEpisode(
-        number: Double,
-        title: String,
-        provider: String,
-        preferredSubType: String,
-        subTypeIds: Map<String, String>,
-        allSubTypes: List<String>,
-        showProvider: Boolean = true,
-        fallbackProviders: Map<String, Map<String, String>> = emptyMap(),
-        providerSubTypesMap: Map<String, List<String>> = emptyMap(),
-        anilistId: Int? = null,
-    ): SEpisode {
-        val defaultSubType = subTypeIds.keys.firstOrNull { it == preferredSubType }
-            ?: allSubTypes.firstOrNull { it in subTypeIds }
-            ?: subTypeIds.keys.first()
-        val episodeId = subTypeIds[defaultSubType] ?: ""
-
-        val episodeIdObj = JSONObject().apply {
-            put("episodeId", episodeId)
-            put("provider", provider)
-            put("defaultSubType", defaultSubType)
-            put("subTypes", JSONObject(subTypeIds))
-            if (fallbackProviders.isNotEmpty()) {
-                val fallbackObj = JSONObject()
-                for ((fbProvider, fbSubTypes) in fallbackProviders) {
-                    fallbackObj.put(fbProvider, JSONObject(fbSubTypes))
-                }
-                put("fallbackProviders", fallbackObj)
-            }
-            val fbProviderSubTypes = JSONObject()
-            for ((fbProvider, fbSubTypeList) in providerSubTypesMap) {
-                if (fbProvider == provider || fbProvider !in fallbackProviders) continue
-                val arr = JSONArray()
-                fbSubTypeList.forEach { arr.put(it) }
-                fbProviderSubTypes.put(fbProvider, arr)
-            }
-            if (fbProviderSubTypes.length() > 0) {
-                put("fallbackProviderSubTypes", fbProviderSubTypes)
-            }
-            anilistId?.let { put("anilistId", it) }
-        }
-
-        val allAvailableSubTypes = mutableSetOf<String>()
-        allAvailableSubTypes.addAll(subTypeIds.keys)
-        for ((_, fbSubTypes) in fallbackProviders) {
-            allAvailableSubTypes.addAll(fbSubTypes.keys)
-        }
-
-        val scanlatorLabel = allAvailableSubTypes
-            .filter { it in SCANLATOR_SUB_TYPES }
-            .sortedBy { SUB_TYPE_DISPLAY_ORDER.indexOf(it).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }
-            .joinToString(", ") { formatSubTypeLabel(it) }
-
-        val providerLabel = buildString {
-            append(providerDisplayName(provider))
-            if (fallbackProviders.isNotEmpty()) {
-                fallbackProviders.keys.forEach { fbKey ->
-                    append(", ")
-                    append(providerDisplayName(fbKey))
-                }
-            }
-        }
-
-        return SEpisode.create().apply {
-            episode_number = number.toFloat()
-            name = if (title.isNotEmpty()) "Episode ${number.toInt()}: $title" else "Episode ${number.toInt()}"
-            setUrlWithoutDomain(episodeIdObj.toString())
-            scanlator = buildString {
-                if (showProvider) append("$providerLabel \u2022 ")
-                append(scanlatorLabel)
-            }
-        }
-    }
-
-    // ============================ Video Links ============================
-
-    private class AnimeMeta(
-        val anilistId: Int,
-        var malId: Int? = null,
-        @Volatile var airingSchedule: Map<Float, Long>? = null,
-    )
-
-    private val animeMetaCache = ConcurrentHashMap<Int, AnimeMeta>()
-
-    private fun getOrCreateMeta(anilistId: Int, malId: Int? = null): AnimeMeta = animeMetaCache.computeIfAbsent(anilistId) {
-        if (animeMetaCache.size > ANIME_META_CACHE_CAP) {
-            animeMetaCache.clear()
-        }
-        AnimeMeta(anilistId, malId)
-    }
-
-    private fun getMeta(anilistId: Int): AnimeMeta? = animeMetaCache[anilistId]
-
-    override fun videoListRequest(episode: SEpisode): Request {
-        val episodeData = JSONObject(episode.url)
-        val query = buildPipeQuery(
-            "episodeId" to episodeData.getString("episodeId"),
-            "provider" to episodeData.getString("provider"),
-            "category" to episodeData.getString("defaultSubType"),
-            "_ep" to episode.url,
-        )
-        return buildPipeRequest("sources", "GET", query = query)
-    }
-
-    override fun videoListParse(response: Response): List<Video> {
-        val episodeData = extractEpisodeDataFromPipeRequest(response.request.url.toString())
-        val provider = episodeData?.optString("provider", "") ?: ""
-        val subTypesObj = episodeData?.optJSONObject("subTypes")
-        val defaultSubType = episodeData?.optString("defaultSubType", "sub") ?: "sub"
-        val fallbackProvidersObj = episodeData?.optJSONObject("fallbackProviders")
-        val anilistId = episodeData?.optString("anilistId", "") ?: ""
-        logD { "videoListParse: provider=$provider, defaultSubType=$defaultSubType, hasSubTypes=${subTypesObj != null}, hasFallbacks=${fallbackProvidersObj != null}" }
-
-        val videos = mutableListOf<Video>()
-
-        val primaryEpisodeId = episodeData?.optString("episodeId", "") ?: ""
-        val primaryVideos = extractor.parseStreamsFromResponse(
-            response,
-            defaultSubType,
-            provider,
-            primaryEpisodeId,
-            anilistId,
-        )
-        logD { "videoListParse: ${primaryVideos.size} primary streams (subType=$defaultSubType, provider=$provider)" }
-        videos.addAll(primaryVideos)
-
-        if (preferences.includeAllSubTypes && subTypesObj != null && subTypesObj.length() > 1) {
-            val requests = mutableListOf<Pair<String, String>>()
-            for (subTypeKey in subTypesObj.keys()) {
-                if (subTypeKey == defaultSubType) continue
-                val subEpId = subTypesObj.optString(subTypeKey, "")
-                if (subEpId.isEmpty()) continue
-                requests.add(subTypeKey to subEpId)
-            }
-            logD { "videoListParse: fetching ${requests.size} additional sub-types: ${requests.map { it.first }}" }
-
-            videos.addAll(
-                requests.parallelCatchingFlatMapBlocking { (subTypeKey, subEpId) ->
-                    val query = buildPipeQuery(
-                        "episodeId" to subEpId,
-                        "provider" to provider,
-                        "category" to subTypeKey,
-                    )
-                    client.newCall(buildPipeRequest("sources", "GET", query = query)).execute().use { resp ->
-                        extractor.parseStreamsFromResponse(resp, subTypeKey, provider, subEpId, anilistId)
-                    }
-                },
-            )
-        }
-
-        if (fallbackProvidersObj != null && fallbackProvidersObj.length() > 0) {
-            val shouldFetchFallbacks = preferences.includeAllProviders || videos.isEmpty()
-            if (shouldFetchFallbacks) {
-                val reason = if (videos.isEmpty()) "primary returned no videos" else "include all providers is enabled"
-                logD { "videoListParse: fetching ${fallbackProvidersObj.length()} fallback providers ($reason)" }
-                val fallbackResults = fallbackProvidersObj.keys().asSequence().toList().parallelCatchingFlatMapBlocking { fbProvider ->
-                    val fbSubTypes = fallbackProvidersObj.optJSONObject(fbProvider) ?: return@parallelCatchingFlatMapBlocking emptyList()
-                    val fbRequests = mutableListOf<Pair<String, String>>()
-                    for (subTypeKey in fbSubTypes.keys()) {
-                        val fbEpId = fbSubTypes.optString(subTypeKey, "")
-                        if (fbEpId.isEmpty()) continue
-                        fbRequests.add(subTypeKey to fbEpId)
-                    }
-                    logD { "videoListParse: trying fallback provider '$fbProvider' with ${fbRequests.size} sub-types" }
-                    fbRequests.parallelCatchingFlatMapBlocking { (subTypeKey, fbEpId) ->
-                        val query = buildPipeQuery(
-                            "episodeId" to fbEpId,
-                            "provider" to fbProvider,
-                            "category" to subTypeKey,
-                        )
-                        try {
-                            client.newCall(buildPipeRequest("sources", "GET", query = query)).execute().use { resp ->
-                                extractor.parseStreamsFromResponse(resp, subTypeKey, fbProvider, fbEpId, anilistId)
-                            }
-                        } catch (e: Exception) {
-                            Log.w(TAG, "videoListParse: fallback provider '$fbProvider' sub-type '$subTypeKey' failed: ${e.message}")
-                            emptyList()
-                        }
-                    }
-                }
-                if (fallbackResults.isNotEmpty()) {
-                    logD { "videoListParse: fallback providers returned ${fallbackResults.size} videos" }
-                    videos.addAll(fallbackResults)
-                } else {
-                    Log.w(TAG, "videoListParse: all fallback providers returned no videos")
-                }
-            }
-        }
-
-        logD { "videoListParse: returning ${videos.size} total videos" }
-        return videos
-    }
-
-    override fun List<Video>.sortVideos(): List<Video> {
-        val quality = preferences.preferredQuality
-        val subTypeLabel = formatSubTypeLabel(preferences.preferredSubType)
-        val providerName = providerDisplayName(preferences.preferredProvider)
-        val qualityInt = quality.toIntOrNull() ?: 0
-        val streamTypePref = preferences.preferredStreamType
-        val includeAllProviders = preferences.includeAllProviders
-
-        var working: List<Video> = this
-
-        if (!includeAllProviders) {
-            val providerFiltered = working.filter { it.videoTitle.contains(providerName) }
-            if (providerFiltered.isNotEmpty()) {
-                logD { "video.sort: provider filter: ${working.size} → ${providerFiltered.size} (preferred=$providerName)" }
-                working = providerFiltered
-            } else {
-                logD { "video.sort: provider filter matched nothing (preferred=$providerName), keeping all ${working.size} videos" }
-            }
-        }
-
-        val filtered: List<Video> = when (streamTypePref) {
-            "hls" -> working.filter { it.videoTitle.contains("HLS") }
-            "embed" -> working.filter { it.videoTitle.contains("EMBED") }
-            else -> working
-        }
-
-        if (filtered.isEmpty()) {
-            logD { "video.sort: streamType='$streamTypePref' filtered out all ${working.size} videos, returning unfiltered by stream type" }
-            return working
-        }
-
-        val sorted = filtered.sortedWith(
-            compareByDescending<Video> { it.videoTitle.contains("HLS") }
-                .thenByDescending { it.videoTitle.contains(providerName) }
-                .thenByDescending { it.videoTitle.contains(subTypeLabel) }
-                .thenByDescending {
-                    val q = QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                    when {
-                        qualityInt == 0 -> q
-                        q == qualityInt -> 100000
-                        q > 0 -> q
-                        it.videoTitle.contains(quality) -> 99999
-                        else -> 0
-                    }
-                },
-        )
-        logD { "video.sort: $size → ${working.size} after provider filter → ${filtered.size} after streamType='$streamTypePref' filter → ${sorted.size} sorted (quality=$quality, provider=$providerName, subType=$subTypeLabel, includeAll=$includeAllProviders)" }
-        return sorted
-    }
-
-    // ============================== URL ==============================
-
-    override fun getAnimeUrl(anime: SAnime): String = "$baseUrl/watch/${anime.url}"
-
-    fun close() {
-        configFetchJob?.cancel()
-        mirrorFetchJob?.cancel()
-        scope.cancel()
     }
 
     override fun getEpisodeUrl(episode: SEpisode): String {
-        val episodeData = try {
-            JSONObject(episode.url)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse episode URL data: ${e.message}")
-            return baseUrl
-        }
-        val anilistId = episodeData.optInt("anilistId", 0)
-        return if (anilistId > 0) "$baseUrl/watch/$anilistId" else baseUrl
+        val (key, number) = episode.keyAndNumber() ?: return baseUrl
+        val id = knownCatalogId(key) ?: return baseUrl
+        return "$baseUrl/watch/$id?ep=$number"
     }
 
-    // ============================== Filters ==============================
+    private fun SEpisode.keyAndNumber(): Pair<String, String>? {
+        // Episodes saved by the old extension kept JSON with the AniList id but not the number
+        if (url.startsWith("{")) {
+            val anilistId = runCatching { url.parseAs<LegacyEpisodeDto>().anilistId }.getOrNull() ?: return null
+            return anilistId.toString() to episode_number.toInt().toString()
+        }
+        return url.substringBeforeLast('/') to url.substringAfterLast('/')
+    }
 
-    override fun getFilterList(): AnimeFilterList = MiruroFilters.FILTER_LIST
+    // ============================== Hosters ===============================
 
-    // ============================== Preferences ==============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val (key, number) = episode.keyAndNumber() ?: throw Exception("Refresh the episode list to play this episode")
+        val playback = withCatalogId(key) { id ->
+            api<PlaybackDto>("$apiUrl/anime/$id/episodes/$number/play".toHttpUrl(), allContent = true)
+        }
+        val available = playback.tracks
+            .filter { track -> track.providers.any { provider -> provider.servers.any { it.streams.isNotEmpty() } } }
+            .map { it.track }
+        // Load the preferred audio's servers right away, or the first audio there is when it is missing
+        val eagerTracks = preferredTracks().filter { it in available }.ifEmpty { available.take(1) }
+
+        return playback.tracks.flatMap { track ->
+            track.providers.flatMap { provider ->
+                provider.servers.filter { it.streams.isNotEmpty() }.mapIndexed { index, server ->
+                    val name = "${providerName(provider.provider)} ${serverName(server.server, index)} (${trackName(track.track)})"
+                    val data = HosterDataDto(
+                        name = name,
+                        headers = server.headers,
+                        streams = server.streams,
+                        subtitles = provider.subtitles,
+                        intro = provider.intro,
+                        outro = provider.outro,
+                        thumbnails = provider.thumbnails?.vtt,
+                    )
+                    Hoster(
+                        hosterName = name,
+                        internalData = data.toJsonString(),
+                        lazy = track.track !in eagerTracks,
+                    )
+                }
+            }
+        }
+    }
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val tracks = preferredTracks().map(::trackName)
+        val provider = providerName(preferences.getString(PREF_PROVIDER_KEY, PREF_PROVIDER_DEFAULT)!!)
+        return sortedWith(
+            compareBy<Hoster> { hoster ->
+                tracks.indexOfFirst { hoster.hosterName.endsWith("($it)") }.takeIf { it >= 0 } ?: tracks.size
+            }.thenByDescending { it.hosterName.startsWith("$provider ") },
+        )
+    }
+
+    private fun preferredTracks(): List<String> = when (preferences.getString(PREF_TRACK_KEY, PREF_TRACK_DEFAULT)) {
+        "dub" -> listOf("dub")
+        "ssub" -> listOf("ssub", "sub")
+        else -> listOf("sub", "ssub")
+    }
+
+    // =============================== Videos ===============================
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val data = hoster.internalData.parseAs<HosterDataDto>()
+        val streamHeaders = headersBuilder().apply { data.headers.forEach { (name, value) -> set(name, value) } }.build()
+        val subtitles = data.subtitles.map { Track(it.file, it.label ?: it.language ?: "Unknown") }
+        val timestamps = listOfNotNull(
+            data.intro?.toTimeStamp("Intro", ChapterType.Opening),
+            data.outro?.toTimeStamp("Outro", ChapterType.Ending),
+        )
+
+        return data.streams.flatMap { stream ->
+            if (stream.format == "hls") {
+                playlistUtils.extractFromHls(
+                    playlistUrl = stream.url,
+                    referer = data.headers["Referer"] ?: "$baseUrl/",
+                    masterHeaders = streamHeaders,
+                    videoHeaders = streamHeaders,
+                    videoNameGen = { quality -> "${data.name} - $quality" },
+                    subtitleList = subtitles,
+                )
+            } else {
+                listOf(
+                    Video(
+                        videoUrl = stream.url,
+                        videoTitle = "${data.name} - ${stream.quality ?: "Default"}",
+                        headers = streamHeaders,
+                        subtitleTracks = subtitles,
+                    ),
+                )
+            }
+        }.map { video ->
+            video.copy(timestamps = timestamps, internalData = data.thumbnails.orEmpty())
+        }
+    }
+
+    override fun List<Video>.sortVideos(): List<Video> {
+        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
+        return sortedWith(
+            compareByDescending<Video> { quality != "0" && it.videoTitle.contains("${quality}p") }
+                .thenByDescending { QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+        )
+    }
+
+    override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
+        val vtt = video.internalData.toHttpUrlOrNull() ?: return null
+        return VideoThumbnails.fromVtt(client.get(vtt, video.headers ?: headers))
+    }
+
+    private fun SkipDto.toTimeStamp(name: String, type: ChapterType): TimeStamp? {
+        val start = start ?: return null
+        val end = end?.takeIf { it > start } ?: return null
+        return TimeStamp(start, end, name, type)
+    }
+
+    // ============================= Utilities ==============================
+
+    private fun knownCatalogId(key: String): String? = catalogIds[key] ?: key.takeUnless { it.isAnilistId() }
+
+    /** The site's current id for a library key: an AniList id, or a site id from an entry without one. */
+    private suspend fun catalogId(key: String): String {
+        catalogIds[key]?.let { return it }
+        val id = if (key.isAnilistId()) {
+            val url = "$apiUrl/anime".toHttpUrl().newBuilder()
+                .addQueryParameter("anilist_id_in", key)
+                .addQueryParameter("limit", LOOKUP_SIZE.toString())
+                .build()
+            api<AnimeListDto>(url, allContent = true).data.firstOrNull { key in it.externalIds?.anilist.orEmpty() }?.id
+                ?: throw Exception("This anime is no longer on Miruro")
+        } else {
+            val body = IdentitiesRequestDto(listOf(key)).toJsonRequestBody()
+            client.post("$apiUrl/identities", apiHeaders(allContent = true), body).parseCatalog<IdentitiesDto>().data[key]?.animeId ?: key
+        }
+        catalogIds[key] = id
+        return id
+    }
+
+    /** Runs [block] with the site's id for [key], looking it up again once if a cached id went stale. */
+    private suspend fun <T> withCatalogId(key: String, block: suspend (String) -> T): T {
+        val cached = catalogIds[key]
+        return try {
+            block(cached ?: catalogId(key))
+        } catch (e: HttpException) {
+            if (cached == null || e.code !in 400..499) throw e
+            catalogIds.remove(key, cached)
+            block(catalogId(key))
+        }
+    }
+
+    private fun String.isAnilistId() = isNotEmpty() && all { it.isDigit() }
+
+    private suspend inline fun <reified T> api(url: HttpUrl, allContent: Boolean = showAdult): T = client.get(url, apiHeaders(allContent), CacheControl.FORCE_NETWORK).parseCatalog()
+
+    /** Catalog responses are gzipped JSON XORed with a fixed key, served as octet-stream. */
+    private inline fun <reified T> Response.parseCatalog(): T = use {
+        val stream = body.byteStream()
+        if (body.contentType()?.subtype == "octet-stream") {
+            GZIPInputStream(XorInputStream(stream, CATALOG_KEY)).parseAs<T>()
+        } else {
+            stream.parseAs<T>()
+        }
+    }
+
+    private class XorInputStream(input: InputStream, private val key: ByteArray) : FilterInputStream(input) {
+        private var position = 0L
+
+        override fun read(): Int {
+            val byte = super.read()
+            if (byte == -1) return -1
+            return (byte xor key[(position++ % key.size).toInt()].toInt()) and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = super.read(b, off, len)
+            for (i in off until off + count.coerceAtLeast(0)) {
+                b[i] = (b[i].toInt() xor key[(position++ % key.size).toInt()].toInt()).toByte()
+            }
+            return count
+        }
+
+        override fun skip(n: Long): Long = throw UnsupportedOperationException()
+
+        override fun markSupported(): Boolean = false
+    }
+
+    private fun String.stripHtml(): String = replace(BR_REGEX, "\n").replace(TAG_REGEX, "").trim()
+
+    private fun providerName(provider: String): String = PROVIDER_NAMES[provider] ?: provider.replaceFirstChar { it.uppercase() }
+
+    // Some providers name servers after internal hosts
+    private fun serverName(server: String, index: Int): String = if (server.length > MAX_SERVER_NAME) "Server ${index + 1}" else server
+
+    private fun trackName(track: String): String = when (track) {
+        "sub" -> "Sub"
+        "ssub" -> "Soft Sub"
+        "dub" -> "Dub"
+        "raw" -> "Raw"
+        else -> track.replaceFirstChar { it.uppercase() }
+    }
+
+    // ============================== Settings ==============================
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        logD { "setupPreferenceScreen: fetchState=$fetchState, cacheProviders=${configCache.values}" }
-        getConfigSync()
-        getMirrorsSync()
-
-        val mirrorPref = screen.getListPreference(
-            key = PREF_MIRROR_KEY,
-            title = PREF_MIRROR_TITLE,
-            entries = mirrorCache.entries,
-            entryValues = mirrorCache.values,
-            default = PREF_MIRROR_DEFAULT,
+        screen.addListPreference(
+            key = PREF_TITLE_KEY,
+            default = PREF_TITLE_DEFAULT,
+            title = "Title language",
             summary = "%s",
-            onChange = { pref, value ->
-                logD { "Mirror changed: $baseUrl → $value, invalidating config cache" }
-                baseUrl = value
-                configCache = ProviderConfigCache(
-                    displayNames = KNOWN_DISPLAY_NAMES,
-                    entries = DEFAULT_PROVIDER_ENTRIES,
-                    values = DEFAULT_PROVIDER_VALUES,
-                    config = null,
-                )
-                fetchState = ConfigFetchState.NOT_FETCHED
-                fetchAttempts = 0
-                preferences.edit().remove(PREF_CACHED_CONFIG_KEY).apply()
-                launchConfigFetch(forceRefresh = true)
-                pref.summary = value
-                true
-            },
+            entries = listOf("Romaji", "English", "Native"),
+            entryValues = listOf("romaji", "english", "native"),
         )
-        screen.addPreference(mirrorPref)
-
-        launchMirrorFetch(onSuccess = {
-            logD { "setupPreferenceScreen: async mirror fetch completed, updating mirror pref (${mirrorCache.entries.size} entries)" }
-            mirrorPref.entries = mirrorCache.entries.toTypedArray()
-            mirrorPref.entryValues = mirrorCache.values.toTypedArray()
-            mirrorPref.summary = preferences.preferredMirror
-        })
-
-        val providerPref = screen.getListPreference(
+        screen.addListPreference(
+            key = PREF_TRACK_KEY,
+            default = PREF_TRACK_DEFAULT,
+            title = "Preferred audio",
+            summary = "%s",
+            entries = listOf("Sub", "Soft Sub", "Dub"),
+            entryValues = listOf("sub", "ssub", "dub"),
+        )
+        screen.addListPreference(
             key = PREF_PROVIDER_KEY,
-            title = PREF_PROVIDER_TITLE,
-            entries = configCache.entries,
-            entryValues = configCache.values,
             default = PREF_PROVIDER_DEFAULT,
-            summary = providerDisplayName(preferences.preferredProvider),
-            onChange = { pref, value ->
-                pref.summary = providerDisplayName(value)
-                true
-            },
-        )
-        screen.addPreference(providerPref)
-
-        launchConfigFetch(onSuccess = {
-            logD { "setupPreferenceScreen: async fetch completed, updating provider pref (${configCache.entries.size} entries)" }
-            providerPref.entries = configCache.entries.toTypedArray()
-            providerPref.entryValues = configCache.values.toTypedArray()
-            val currentProvider = preferences.preferredProvider
-            providerPref.summary = providerDisplayName(currentProvider)
-        })
-
-        screen.addListPreference(
-            key = PREF_SUB_TYPE_KEY,
-            title = PREF_SUB_TYPE_TITLE,
-            entries = PREF_SUB_TYPE_ENTRIES,
-            entryValues = PREF_SUB_TYPE_VALUES,
-            default = PREF_SUB_TYPE_DEFAULT,
+            title = "Preferred provider",
             summary = "%s",
+            entries = PROVIDER_NAMES.values.toList(),
+            entryValues = PROVIDER_NAMES.keys.toList(),
         )
-
-        screen.addListPreference(
-            key = PREF_STREAM_TYPE_KEY,
-            title = PREF_STREAM_TYPE_TITLE,
-            entries = PREF_STREAM_TYPE_ENTRIES,
-            entryValues = PREF_STREAM_TYPE_VALUES,
-            default = PREF_STREAM_TYPE_DEFAULT,
-            summary = "%s",
-        )
-
         screen.addListPreference(
             key = PREF_QUALITY_KEY,
-            title = PREF_QUALITY_TITLE,
-            entries = PREF_QUALITY_ENTRIES,
-            entryValues = PREF_QUALITY_VALUES,
             default = PREF_QUALITY_DEFAULT,
+            title = "Preferred quality",
             summary = "%s",
+            entries = listOf("Highest available", "1080p", "720p", "480p", "360p"),
+            entryValues = listOf("0", "1080", "720", "480", "360"),
         )
-
-        screen.addListPreference(
-            key = PREF_TITLE_STYLE_KEY,
-            title = PREF_TITLE_STYLE_TITLE,
-            entries = PREF_TITLE_STYLE_ENTRIES,
-            entryValues = PREF_TITLE_STYLE_VALUES,
-            default = PREF_TITLE_STYLE_DEFAULT,
-            summary = "%s",
-        )
-
         screen.addSwitchPreference(
-            key = PREF_INCLUDE_ALL_SUB_TYPES_KEY,
-            title = PREF_INCLUDE_ALL_SUB_TYPES_TITLE,
-            default = PREF_INCLUDE_ALL_SUB_TYPES_DEFAULT,
-            summary = "When disabled, only fetches streams for the preferred sub type.",
-        )
-
-        screen.addSwitchPreference(
-            key = PREF_STRIP_HTML_KEY,
-            title = PREF_STRIP_HTML_TITLE,
-            default = PREF_STRIP_HTML_DEFAULT,
-            summary = "Strips HTML tags from anime descriptions.",
-        )
-
-        screen.addSwitchPreference(
-            key = PREF_MERGE_PROVIDERS_KEY,
-            title = PREF_MERGE_PROVIDERS_TITLE,
-            default = PREF_MERGE_PROVIDERS_DEFAULT,
-            summary = "Adds episodes from other providers that are missing from the preferred provider.",
-        )
-
-        screen.addSwitchPreference(
-            key = PREF_SHOW_PROVIDER_IN_SCANLATOR_KEY,
-            title = PREF_SHOW_PROVIDER_IN_SCANLATOR_TITLE,
-            default = PREF_SHOW_PROVIDER_IN_SCANLATOR_DEFAULT,
-            summary = "Shows the provider name in the episode scanlator field.",
-        )
-
-        screen.addSwitchPreference(
-            key = PREF_INCLUDE_ALL_PROVIDERS_KEY,
-            title = PREF_INCLUDE_ALL_PROVIDERS_TITLE,
-            default = PREF_INCLUDE_ALL_PROVIDERS_DEFAULT,
-            summary = "When enabled, includes video streams from all available providers. When disabled, only the preferred provider's streams are shown.",
-        )
-
-        screen.addListPreference(
-            key = PREF_EPISODE_SORT_KEY,
-            title = PREF_EPISODE_SORT_TITLE,
-            entries = PREF_EPISODE_SORT_ENTRIES,
-            entryValues = PREF_EPISODE_SORT_VALUES,
-            default = PREF_EPISODE_SORT_DEFAULT,
-            summary = "%s",
-        )
-
-        screen.addListPreference(
-            key = PREF_DESCRIPTION_TRUNCATE_KEY,
-            title = PREF_DESCRIPTION_TRUNCATE_TITLE,
-            entries = PREF_DESCRIPTION_TRUNCATE_ENTRIES,
-            entryValues = PREF_DESCRIPTION_TRUNCATE_VALUES,
-            default = PREF_DESCRIPTION_TRUNCATE_DEFAULT,
-            summary = "%s",
-        )
-
-        screen.addListPreference(
-            key = PREF_FILLER_DISPLAY_KEY,
-            title = PREF_FILLER_DISPLAY_TITLE,
-            entries = PREF_FILLER_DISPLAY_ENTRIES,
-            entryValues = PREF_FILLER_DISPLAY_VALUES,
-            default = PREF_FILLER_DISPLAY_DEFAULT,
-            summary = "%s",
-        )
-
-        screen.addSwitchPreference(
-            key = PREF_FILLER_MARK_MIXED_KEY,
-            title = PREF_FILLER_MARK_MIXED_TITLE,
-            default = PREF_FILLER_MARK_MIXED_DEFAULT,
-            summary = "When enabled, mixed-canon episodes are also tagged. Only applies when filler handling is set to 'Mark in scanlator'.",
-        )
-
-        screen.addSwitchPreference(
-            key = PREF_INCLUDE_NSFW_KEY,
-            title = PREF_INCLUDE_NSFW_TITLE,
-            default = PREF_INCLUDE_NSFW_DEFAULT,
-            summary = "Includes adult/NSFW anime in search and browse results. Note: Miruro providers seldom have fully NSFW anime (hentai) available regardless of this setting.",
+            key = PREF_ADULT_KEY,
+            default = PREF_ADULT_DEFAULT,
+            title = "Show adult content",
+            summary = "Include 18+ titles in browse and search",
         )
     }
 
-    // ============================== Helpers ==============================
+    companion object {
+        private val CATALOG_KEY = "miruro/catalog".toByteArray()
+        private const val CONTENT_FILTER_HEADER = "X-Miruro-Content-Filter"
 
-    private fun truncateDescription(description: String): String {
-        val limit = preferences.descriptionTruncation.toIntOrNull() ?: 0
-        if (limit <= 0 || description.length <= limit) return description
-        val cutIndex = description.lastIndexOf(' ', limit)
-        return if (cutIndex > limit * 2 / 3) {
-            description.substring(0, cutIndex) + "\u2026"
-        } else {
-            description.substring(0, limit) + "\u2026"
-        }
-    }
+        private const val PAGE_SIZE = 18
+        private const val LOOKUP_SIZE = 100
+        private const val LATEST_DAYS = 7
+        private const val MAX_CURSORS = 500
+        private const val MAX_SERVER_NAME = 16
 
-    private fun formatSubTypeLabel(subType: String): String = when (subType) {
-        "sub" -> "Sub"
-        "dub" -> "Dub"
-        "ssub" -> "Soft Sub"
-        "h-sub" -> "Hard Sub"
-        else -> subType.replaceFirstChar { it.uppercase() }
-    }
-    // ============================== Pipe API ===============================
+        private val UTC = TimeZone.getTimeZone("UTC")
+        private val dayFormat = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { timeZone = UTC }
+        private val airFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply { timeZone = UTC }
 
-    private fun extractAnilistIdFromPipeRequest(url: String): Int? {
-        return try {
-            val encoded = url.substringAfter("e=", "")
-            if (encoded.isEmpty()) return null
-            val decoded = Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-            val payload = JSONObject(String(decoded, Charsets.UTF_8))
-            val query = payload.optJSONObject("query") ?: return null
-            query.optInt("anilistId", -1).takeIf { it > 0 }
-        } catch (e: Exception) {
-            logD { "Failed to extract anilistId from pipe URL: ${e.message}" }
-            null
-        }
-    }
+        private val BR_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+        private val TAG_REGEX = Regex("""<[^>]+>""")
+        private val QUALITY_REGEX = Regex("""(\d{3,4})p""")
 
-    private fun extractEpisodeDataFromPipeRequest(url: String): JSONObject? {
-        return try {
-            val encoded = url.substringAfter("e=", "")
-                .substringBefore("&")
-            if (encoded.isEmpty()) return null
-            val decoded = Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-            val payload = JSONObject(String(decoded, Charsets.UTF_8))
-            val query = payload.optJSONObject("query") ?: return null
-            val epDataStr = query.optString("_ep", "")
-            if (epDataStr.isEmpty()) return null
-            JSONObject(epDataStr)
-        } catch (e: Exception) {
-            logD { "Failed to extract episode data from pipe URL: ${e.message}" }
-            null
-        }
-    }
+        private val PROVIDER_NAMES = mapOf(
+            "icarus" to "Icarus",
+            "anikoto" to "Anikoto",
+            "kickassanime" to "KickAssAnime",
+            "animepahe" to "AnimePahe",
+            "aniwaves" to "AniWaves",
+        )
 
-    private fun buildPipeRequest(
-        path: String,
-        method: String = "GET",
-        query: JSONObject = JSONObject(),
-        body: JSONObject = JSONObject(),
-    ): Request {
-        logD { "buildPipeRequest: $method $path, queryKeys=${query.keys().asSequence().toList()}" }
-        val payload = JSONObject().apply {
-            put("path", path)
-            put("method", method)
-            put("query", query)
-            put("body", if (body.length() == 0) JSONObject.NULL else body)
-            put("version", "0.2.0")
-            put("timestamp", System.currentTimeMillis())
-        }
-
-        val jsonBytes = payload.toString().toByteArray(Charsets.UTF_8)
-        val encoded = Base64.encodeToString(jsonBytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-
-        return GET("$baseUrl/api/secure/pipe?e=$encoded")
-    }
-
-    private fun buildPipeQuery(vararg pairs: Pair<String, Any?>): JSONObject = JSONObject().apply {
-        for ((key, value) in pairs) {
-            if (value == null) continue
-            when (value) {
-                is Int -> put(key, value)
-                is Long -> put(key, value)
-                is Double -> put(key, value)
-                is String -> put(key, value)
-                is Boolean -> put(key, value)
-                is JSONArray -> put(key, value)
-                is JSONObject -> put(key, value)
-                else -> put(key, value.toString())
-            }
-        }
-    }
-
-    private fun stripHtml(input: String): String = input
-        .replace(BR_REGEX, "\n")
-        .replace(CLOSE_P_REGEX, "\n")
-        .replace(HTML_TAG_REGEX, "")
-        .trim()
-
-    private fun validateResponse(response: Response): Response {
-        val code = response.code
-        if (code == 444) {
-            Log.w(TAG, "validateResponse: HTTP 444 — provider does not have this content")
-            response.close()
-            throw IOException("Provider does not have this content")
-        }
-        if (code >= 500) {
-            Log.w(TAG, "validateResponse: HTTP $code — server error")
-            response.close()
-            throw IOException("Series not yet available (HTTP $code)")
-        }
-        return response
-    }
-
-    private fun extractCoverImage(coverImage: Any?): String = when (coverImage) {
-        is JSONObject -> coverImage.optString("extraLarge", "")
-            .ifEmpty { coverImage.optString("large", "") }
-            .ifEmpty { coverImage.optString("medium", "") }
-        is String -> coverImage
-        else -> ""
-    }
-
-    private fun extractBannerImage(bannerImage: Any?): String = when (bannerImage) {
-        is String -> bannerImage
-        else -> ""
-    }
-
-    private fun extractMainStudio(studios: Any?): String {
-        val edges = when (studios) {
-            is JSONObject -> studios.optJSONArray("edges")
-            is JSONArray -> studios
-            else -> return ""
-        } ?: return ""
-
-        for (i in 0 until edges.length()) {
-            val edge = edges.optJSONObject(i) ?: continue
-            if (edge.optBoolean("isMain", false)) {
-                return edge.optJSONObject("node")?.optString("name", "") ?: ""
-            }
-        }
-
-        return edges.optJSONObject(0)?.optJSONObject("node")?.optString("name", "") ?: ""
-    }
-
-    private fun animeFromMediaSnapshot(media: MediaSnapshot): SAnime {
-        val title = AniLib.resolveTitle(media.title, preferences.preferredTitleStyle)
-        val coverUrl = AniLib.resolveCoverUrl(media.coverImage)
-        val bannerUrl = media.bannerImage?.ifEmpty { null } ?: ""
-
-        return SAnime.create().apply {
-            this.title = title.ifBlank { "Unknown" }
-            thumbnail_url = coverUrl.ifEmpty { bannerUrl }
-            setUrlWithoutDomain(media.id.toString())
-        }
-    }
-
-    private fun applyDubPostFilter(
-        mediaList: List<MediaSnapshot>,
-        dubLanguage: String,
-    ): List<MediaSnapshot> {
-        if (dubLanguage == "all") return mediaList
-        // AniList has no dub language filter; the dub language is Miruro-specific.
-        // We apply it as a client-side post-filter by checking if the show's
-        // title or synonyms reference the selected language — but this is imprecise.
-        // For now, return unfiltered: the dub filter applies at stream-selection
-        // time in video parsing, not at browse time.
-        return mediaList
-    }
-
-    private fun resolveTitle(titleObj: JSONObject, style: String): String {
-        val fallbackChain = when (style) {
-            "romaji" -> listOf("romaji", "userPreferred", "english", "native")
-            "english" -> listOf("english", "romaji", "userPreferred", "native")
-            "native" -> listOf("native", "userPreferred", "romaji", "english")
-            else -> listOf("userPreferred", "romaji", "english", "native")
-        }
-        return fallbackChain.firstNotNullOfOrNull { key ->
-            titleObj.optString(key, "")
-                .takeIf { it.isNotBlank() && it != "null" }
-        } ?: ""
-    }
-
-    private fun parseAnimeFromMediaObj(media: JSONObject): SAnime {
-        val titleObj = media.optJSONObject("title") ?: JSONObject()
-        val titleStyle = preferences.preferredTitleStyle
-        val title = resolveTitle(titleObj, titleStyle)
-
-        val id = media.optInt("id", 0).toString()
-        val thumbnail = extractCoverImage(media.opt("coverImage"))
-        val bannerImage = extractBannerImage(media.opt("bannerImage"))
-
-        return SAnime.create().apply {
-            this.title = title.ifBlank { "Unknown" }
-            thumbnail_url = thumbnail.ifEmpty { bannerImage }
-            setUrlWithoutDomain(id)
-        }
+        private const val PREF_TITLE_KEY = "preferred_title_style"
+        private const val PREF_TITLE_DEFAULT = "romaji"
+        private const val PREF_TRACK_KEY = "preferred_sub_type"
+        private const val PREF_TRACK_DEFAULT = "sub"
+        private const val PREF_PROVIDER_KEY = "preferred_stream_provider"
+        private const val PREF_PROVIDER_DEFAULT = "icarus"
+        private const val PREF_QUALITY_KEY = "preferred_quality"
+        private const val PREF_QUALITY_DEFAULT = "0"
+        private const val PREF_ADULT_KEY = "include_nsfw"
+        private const val PREF_ADULT_DEFAULT = false
     }
 }
