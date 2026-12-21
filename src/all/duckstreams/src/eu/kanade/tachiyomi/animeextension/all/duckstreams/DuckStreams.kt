@@ -729,6 +729,7 @@ abstract class DuckStreams :
             episodeOffset = episodeOffset,
             selectedSeason = media.season,
             groupBySeason = media.season == null,
+            anymexSeasonsHack = preferences.anymexSeasonsHack,
         )
         if (preferences.showStreamDiagnostics) {
             val absoluteCount = episodes.count { parseMediaUrl(it.url)?.absoluteEpisode != null }
@@ -1353,6 +1354,7 @@ abstract class DuckStreams :
     private var SharedPreferences.releaseSubtitleRequests by preferences.delegate(PREF_RELEASE_SUBTITLES_KEY, true)
     private var SharedPreferences.includeHttpStreams by preferences.delegate(PREF_INCLUDE_HTTP_KEY, true)
     private var SharedPreferences.showSpecials by preferences.delegate(PREF_SPECIALS_KEY, false)
+    private var SharedPreferences.anymexSeasonsHack by preferences.delegate(PREF_ANYMEX_SEASONS_HACK_KEY, false)
     private var SharedPreferences.minResolutionName by preferences.delegate(PREF_MIN_RESOLUTION_KEY, MIN_RESOLUTION_ANY)
     private val SharedPreferences.minResolution: Int
         get() = minResolutionName.toIntOrNull() ?: 0
@@ -1496,6 +1498,14 @@ abstract class DuckStreams :
             default = false,
             title = "Show anime specials",
             summary = "Append season-0 OVAs/specials after regular episodes",
+            onComplete = { clearSessionCaches() },
+        )
+
+        screen.addSwitchPreference(
+            key = PREF_ANYMEX_SEASONS_HACK_KEY,
+            default = false,
+            title = "Seasons Anymex hack",
+            summary = "Get the seasons feature working on anymex until ryan properly implements it",
             onComplete = { clearSessionCaches() },
         )
 
@@ -1649,6 +1659,7 @@ abstract class DuckStreams :
         private const val PREF_RELEASE_SUBTITLES_KEY = "pref_release_subtitles"
         private const val PREF_INCLUDE_HTTP_KEY = "pref_include_http_streams"
         private const val PREF_SPECIALS_KEY = "pref_show_specials"
+        private const val PREF_ANYMEX_SEASONS_HACK_KEY = "pref_anymex_seasons_hack"
         private const val PREF_MIN_RESOLUTION_KEY = "pref_min_resolution"
         private const val PREF_TEST_MANIFESTS_KEY = "pref_test_manifests"
         private const val MIN_RESOLUTION_ANY = "any"

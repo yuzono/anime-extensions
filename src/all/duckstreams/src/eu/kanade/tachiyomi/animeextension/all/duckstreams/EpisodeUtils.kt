@@ -277,6 +277,7 @@ internal fun buildEpisodeList(
     episodeOffset: Int = 0,
     selectedSeason: Int? = null,
     groupBySeason: Boolean = false,
+    anymexSeasonsHack: Boolean = false,
 ): List<SEpisode> {
     val rawVideos = meta?.videos.orEmpty()
     val isAnime = meta?.genres?.any { it.equals("Anime", ignoreCase = true) } == true ||
@@ -369,9 +370,10 @@ internal fun buildEpisodeList(
         }
         val title = episodeTitle(video, "Episode $displayNumber")
 
-        // Display formatting: TV shows keep "Season S - Episode E - Title" for flat lists;
-        // inside a season view, Dartotsu grouped view, or anime below 60 episodes, use the clean title.
+        // Display formatting: when AnymeX seasons hack is enabled on flat grouped lists, prefix
+        // titles with "S{season} E{ep} - " so AnymeXExtensionRuntimeBridge's regex detects seasons.
         val episodeName = when {
+            anymexSeasonsHack && groupBySeason && selectedSeason == null -> "S$season E$displayNumber - $title"
             useSeasonLocalNumbers -> title
             isAnime && regular.size >= 60 -> if (title == "Episode $number") title else "Episode $number - $title"
             isAnime -> title
@@ -403,14 +405,16 @@ internal fun buildEpisodeList(
         val number = nextNumber + index
         val videoId = video.id.takeIf(String::isNotBlank) ?: "${media.baseId}:$season:$episode"
         val title = episodeTitle(video, "Special $episode")
-        val specialName = if (isAnime || useSeasonLocalNumbers) {
-            if (title == "Special $episode" || title.startsWith("Special ", ignoreCase = true)) {
-                title
-            } else {
-                "Special $episode - $title"
+        val specialName = when {
+            anymexSeasonsHack && groupBySeason && selectedSeason == null -> "S0 E$episode - $title"
+            isAnime || useSeasonLocalNumbers -> {
+                if (title == "Special $episode" || title.startsWith("Special ", ignoreCase = true)) {
+                    title
+                } else {
+                    "Special $episode - $title"
+                }
             }
-        } else {
-            "Season 0 - Episode $episode - $title"
+            else -> "Season 0 - Episode $episode - $title"
         }
         val label = if (useSeasonLocalNumbers) seasonLabel(0) else null
         buildEpisode(video, number, season, episode, specialName, videoId, absoluteEpisode = null, scanlatorLabel = label)
