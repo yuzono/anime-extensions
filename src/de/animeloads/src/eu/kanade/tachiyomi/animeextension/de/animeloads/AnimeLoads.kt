@@ -32,6 +32,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
 import org.jsoup.select.Elements
 import java.net.URLDecoder
 
@@ -751,11 +752,38 @@ abstract class AnimeLoads :
         val anime = SAnime.create()
         anime.thumbnail_url = document.select("#description img.img-responsive").attr("src")
         anime.title = document.select("div.page-header > h1").attr("title")
-        anime.genre = document.select("#description div.label-group a.label.label-info").joinToString(", ") { it.text() }
-        anime.description = document.select("div.pt20").not("strong").text()
-        anime.author = document.select("div.col-md-6.text-left p:nth-child(3) a").joinToString(", ") { it.text() }
-        anime.status = SAnime.COMPLETED
+        anime.genre = document.select("#description a.label[href*=/main-genre/], #description a.label[href*=/subsidiary-genre/]")
+            .map { it.text() }
+            .distinct()
+            .joinToString()
+        anime.description = document.selectFirst("#description div.description")?.toDescription()
+        anime.status = document.selectFirst("#description div.label-status a.label")?.attr("href")
+            ?.substringAfterLast("/")
+            .let { parseStatus(it) }
         return anime
+    }
+
+    private fun Element.toDescription(): String {
+        val element = clone()
+        element.select("strong:contains(Quelle:)").remove()
+        val text = buildString {
+            element.traverse { node, _ ->
+                when {
+                    node is TextNode -> append(node.text())
+                    node is Element && node.normalName() in LINE_BREAK_TAGS -> append('\n')
+                }
+            }
+        }
+        return text.lines()
+            .joinToString("\n") { it.trim() }
+            .replace(MULTIPLE_NEWLINES_REGEX, "\n\n")
+            .trim()
+    }
+
+    private fun parseStatus(status: String?) = when (status) {
+        "running" -> SAnime.ONGOING
+        "complete" -> SAnime.COMPLETED
+        else -> SAnime.UNKNOWN
     }
 
     // Anime & Episode Updates
@@ -827,5 +855,7 @@ abstract class AnimeLoads :
 
     companion object {
         private const val NEXT_PAGE_SELECTOR = "ul.pagination li:not(.disabled) i.glyphicon-forward"
+        private val LINE_BREAK_TAGS = setOf("br", "p")
+        private val MULTIPLE_NEWLINES_REGEX = Regex("\n{3,}")
     }
 }
