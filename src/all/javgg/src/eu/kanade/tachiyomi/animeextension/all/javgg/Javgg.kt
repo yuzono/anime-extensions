@@ -3,8 +3,8 @@ package eu.kanade.tachiyomi.animeextension.all.javgg
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.okruextractor.OkruExtractor
-import aniyomi.lib.playlistutils.PlaylistUtils
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
+import aniyomi.lib.vidaraextractor.VidaraExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.youruploadextractor.YourUploadExtractor
@@ -14,23 +14,16 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
-import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parseAs
-import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.useAsJsoup
-import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
@@ -46,7 +39,7 @@ abstract class Javgg :
 
     private val preferences by getPreferencesLazy()
 
-    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
+    private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
 
     companion object {
         private const val PREF_QUALITY_KEY = "preferred_quality"
@@ -220,7 +213,7 @@ abstract class Javgg :
         val url = hoster.hosterUrl
         val name = hoster.hosterName
         return when (hoster.internalData) {
-            "Vidara" -> extractVidara(url, name)
+            "Vidara" -> vidaraExtractor.videosFromUrl(url) { "$name - $it" }
 
             "VidHide", "StreamHG" -> {
                 val extHeaders = headers.newBuilder().set("Referer", "$baseUrl/").build()
@@ -248,42 +241,6 @@ abstract class Javgg :
 
             else -> emptyList()
         }.sortVideos()
-    }
-
-    private suspend fun extractVidara(url: String, name: String): List<Video> {
-        val embedUrl = url.toHttpUrl()
-        val segments = embedUrl.pathSegments.filter(String::isNotEmpty)
-        val prefixIndex = segments.indexOfFirst { it == "e" || it == "v" }
-        val filecode = (if (prefixIndex >= 0) segments.getOrNull(prefixIndex + 1) else segments.lastOrNull())
-            ?: return emptyList()
-        val body = VidaraRequest(filecode, "web").toJsonRequestBody()
-
-        // The embed host serves the API; the others are fallbacks for when it is down.
-        val hosts = listOf(embedUrl.host, "vidara.so", "gasobni.com").distinct()
-        for (host in hosts) {
-            val apiHeaders = headers.newBuilder()
-                .set("Referer", url)
-                .set("Origin", "https://$host")
-                .build()
-
-            val videos = try {
-                val data = client.post("https://$host/api/stream", apiHeaders, body)
-                    .parseAs<VidaraResponse>()
-                val streamUrl = data.streamingUrl?.takeIf(String::isNotBlank) ?: continue
-                playlistUtils.extractFromHls(
-                    playlistUrl = streamUrl,
-                    referer = "https://$host/",
-                    videoNameGen = { "$name - $it" },
-                    subtitleList = data.subtitleTracks(),
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                continue
-            }
-            if (videos.isNotEmpty()) return videos
-        }
-        return emptyList()
     }
 
     private suspend fun extractTurboPlay(url: String, name: String): List<Video> {
@@ -362,26 +319,4 @@ abstract class Javgg :
             }
         }.also(screen::addPreference)
     }
-
-    @Serializable
-    private class VidaraRequest(
-        private val filecode: String,
-        private val device: String,
-    )
-
-    @Serializable
-    private class VidaraResponse(
-        @SerialName("streaming_url") val streamingUrl: String? = null,
-        private val subtitles: List<VidaraSubtitle>? = null,
-    ) {
-        fun subtitleTracks() = subtitles.orEmpty().mapNotNull { sub ->
-            sub.filePath?.takeIf(String::isNotBlank)?.let { Track(it, sub.language ?: "Subtitle") }
-        }
-    }
-
-    @Serializable
-    private class VidaraSubtitle(
-        @SerialName("file_path") val filePath: String? = null,
-        val language: String? = null,
-    )
 }

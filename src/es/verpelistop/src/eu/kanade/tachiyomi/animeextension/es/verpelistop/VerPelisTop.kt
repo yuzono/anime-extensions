@@ -22,6 +22,7 @@ import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.useAsJsoup
 import okhttp3.CacheControl
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -113,7 +114,7 @@ abstract class VerPelisTop : DooPlay() {
                     val (lang, _) = info
                     when (matched) {
                         "streamtape" -> streamTapeExtractor.videosFromUrl(url, quality = "$lang - StreamTape")
-                        "filemoon" -> filemoonExtractor.videosFromUrl(url, prefix = "$lang - FileMoon: ")
+                        "filemoon" -> filemoonExtractor.videosFromUrl(url.toEmbedUrl(), prefix = "$lang - FileMoon: ")
                         "hexload" -> hexloadExtractor.videosFromUrl(url, "$lang - HexLoad")
                         "uqload" -> uqloadExtractor.videosFromUrl(url, "$lang -")
                         "streamwish" -> streamWishExtractor.videosFromUrl(url, "$lang - StreamWish")
@@ -140,7 +141,8 @@ abstract class VerPelisTop : DooPlay() {
         "hexload" to listOf("hexload"),
         "streamwish" to listOf("wishembed", "streamwish", "strwish", "wish", "Kswplayer", "Swhoi", "Multimovies", "Uqloads", "neko-stream", "swdyu", "iplayerhls", "streamgg"),
         "streamtape" to listOf("streamtape", "stp", "stape", "shavetape"),
-        "filemoon" to listOf("filemoon", "moonplayer", "moviesm4u", "files.im", "bysezoxexe"),
+        // Byse is Filemoon's platform and rotates its hosts: match any host that starts with "byse"
+        "filemoon" to listOf("filemoon", "moonplayer", "moviesm4u", "files.im", "//byse"),
         "vidhide" to listOf("ahvsh", "streamhide", "guccihide", "streamvid", "vidhide", "kinoger", "smoothpre", "dhtpre", "peytonepre", "earnvids", "ryderjet", "earn", "hgcloud", "hglink", "minochinos", "movearnpre", "dintezuvio"),
     )
 
@@ -201,6 +203,13 @@ abstract class VerPelisTop : DooPlay() {
             "audinifer.com",
             "masukestin.com",
         )
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     private fun String.redirectHgCloudHgLink(): String = hgCloudLinkDomains.firstOrNull(::contains)?.let {

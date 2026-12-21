@@ -28,6 +28,8 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
@@ -180,7 +182,7 @@ abstract class Latanime :
         return when (serverFamily(url.toHttpUrl().host)) {
             "voe" -> voeExtractor.videosFromUrl(url, prefix)
             "okru" -> okruExtractor.videosFromUrl(url, prefix)
-            "filemoon" -> filemoonExtractor.videosFromUrl(url, prefix = prefix)
+            "filemoon" -> withContext(Dispatchers.IO) { filemoonExtractor.videosFromUrl(url.toEmbedUrl(), prefix = prefix) }
             "mp4upload" -> mp4uploadExtractor.videosFromUrl(url, headers, prefix = prefix)
             "uqload" -> uqloadExtractor.videosFromUrl(url, prefix)
             "doodstream" -> doodExtractor.videosFromUrl(url, prefix)
@@ -192,6 +194,13 @@ abstract class Latanime :
             // UniversalExtractor labels the video with the host itself
             else -> universalExtractor.videosFromUrl(url, headers)
         }.distinctBy { it.videoUrl }
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     override fun List<Video>.sortVideos(): List<Video> {

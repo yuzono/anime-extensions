@@ -234,7 +234,7 @@ abstract class ArabSeed :
         Server.DOOD -> doodExtractor.videosFromUrl(url, quality)
         Server.STREAMWISH -> streamwishExtractor.videosFromUrl(url) { "StreamWish - $quality $it" }
         Server.VOE -> voeExtractor.videosFromUrl(url, "$quality ")
-        Server.FILEMOON -> filemoonExtractor.videosFromUrl(url, "Filemoon $quality - ", filemoonHeaders, "$baseUrl/")
+        Server.FILEMOON -> filemoonExtractor.videosFromUrl(url.toEmbedUrl(), "Filemoon $quality - ", filemoonHeaders, "$baseUrl/")
         null -> emptyList()
     }
 
@@ -258,6 +258,13 @@ abstract class ArabSeed :
     private fun embedUrlOf(link: String): String {
         val id = link.toHttpUrlOrNull()?.takeIf { "vid" in it.pathSegments }?.queryParameter("id") ?: return link
         return runCatching { String(Base64.decode(id, Base64.DEFAULT)) }.getOrDefault(link)
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     private enum class Server { DIRECT, DOOD, STREAMWISH, VOE, FILEMOON }
