@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.fr.frenchanime
 
 import aniyomi.lib.doodextractor.DoodExtractor
+import aniyomi.lib.luluextractor.LuluExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.sibnetextractor.SibnetExtractor
 import aniyomi.lib.streamhubextractor.StreamHubExtractor
@@ -13,6 +14,7 @@ import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.vudeoextractor.VudeoExtractor
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.multisrc.datalifeengine.DataLifeEngine
+import eu.kanade.tachiyomi.multisrc.datalifeengine.VidaraExtractor
 import keiyoushi.annotation.Source
 import org.jsoup.nodes.Document
 
@@ -81,9 +83,11 @@ abstract class FrenchAnime : DataLifeEngine() {
     private val streamHubExtractor by lazy { StreamHubExtractor(client) }
     private val vidmolyExtractor by lazy { VidMolyExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
+    private val luluExtractor by lazy { LuluExtractor(client, headers) }
 
     override val servers = listOf(
-        Server("dood", "d0000d") { doodExtractor.videosFromUrl(it) },
+        Server("dood", "d0000d", "vide0") { doodExtractor.videosFromUrl(it) },
         Server("upstream") { upstreamExtractor.videosFromUrl(it) },
         Server("vudeo") { vudeoExtractor.videosFromUrl(it) },
         Server("uqload") { uqloadExtractor.videosFromUrl(it) },
@@ -93,7 +97,9 @@ abstract class FrenchAnime : DataLifeEngine() {
         Server("ok.ru") { okruExtractor.videosFromUrl(it) },
         Server("streamhub.gg") { streamHubExtractor.videosFromUrl(it) },
         Server("vidmoly") { vidmolyExtractor.videosFromUrl(it) },
-        Server("voe.sx") { voeExtractor.videosFromUrl(it) },
+        Server("voe", "allisonargueworker") { voeExtractor.videosFromUrl(it) },
+        Server("vidara") { vidaraExtractor.videosFromUrl(it, "Vidara - ") },
+        Server("lulu", "lplaygo", "luplaylu") { luluExtractor.videosFromUrl(it, "") },
     )
 
     companion object {

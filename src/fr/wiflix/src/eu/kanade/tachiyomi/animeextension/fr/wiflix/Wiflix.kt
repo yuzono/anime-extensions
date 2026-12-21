@@ -12,10 +12,10 @@ import aniyomi.lib.vidmolyextractor.VidMolyExtractor
 import aniyomi.lib.vidoextractor.VidoExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.vudeoextractor.VudeoExtractor
-import eu.kanade.tachiyomi.animeextension.fr.wiflix.extractors.VidaraExtractor
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.datalifeengine.DataLifeEngine
+import eu.kanade.tachiyomi.multisrc.datalifeengine.VidaraExtractor
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
@@ -165,7 +165,7 @@ abstract class Wiflix : DataLifeEngine() {
     override val servers = listOf(
         server("vidara") { vidaraExtractor.videosFromUrl(it, "Vidara - ") },
         server("#voe", "voe.sx", "allisonargueworker") { voeExtractor.videosFromUrl(it) },
-        server("#ddstream", "dood", "playmogo") { doodExtractor.videosFromUrl(it) },
+        server("#ddstream", "dood", "playmogo", "vide0") { doodExtractor.videosFromUrl(it) },
         server("uqload") { uqloadExtractor.videosFromUrl(it) },
         server("#vmoly", "vidmoly") { vidMolyExtractor.videosFromUrl(it) },
         server("#filelions", "filelions", "morencius", "streamvid.net") { vidHideExtractor.videosFromUrl(it) },

@@ -233,8 +233,8 @@ abstract class DataLifeEngine :
         val videoServerPref = ListPreference(screen.context).apply {
             key = "preferred_server"
             title = "Preferred server"
-            entries = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "Doodstream", "Sibnet", "Okru", "VidMoly", "Vidara", "MixDrop")
-            entryValues = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "dood", "sibnet", "okru", "vidmoly", "vidara", "mixdrop")
+            entries = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "Doodstream", "Sibnet", "Okru", "VidMoly", "Vidara", "MixDrop", "Voe", "Lulustream")
+            entryValues = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "dood", "sibnet", "okru", "vidmoly", "vidara", "mixdrop", "voe", "lulu")
             setDefaultValue("Upstream")
             summary = "%s"
 
@@ -254,9 +254,11 @@ abstract class DataLifeEngine :
         // Embed url keywords of each "preferred_server" value
         private val SERVER_KEYWORDS = mapOf(
             "StreamHide" to listOf("streamhide", "guccihide"),
-            "dood" to listOf("dood", "d0000d"),
+            "dood" to listOf("dood", "d0000d", "vide0", "playmogo"),
             "okru" to listOf("ok.ru"),
             "mixdrop" to listOf("mixdrop", "miixdrop", "mxdrop"),
+            "voe" to listOf("voe", "allisonargueworker"),
+            "lulu" to listOf("lulu", "lplaygo", "luplaylu"),
         )
     }
 }

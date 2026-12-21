@@ -1,4 +1,4 @@
-package eu.kanade.tachiyomi.animeextension.fr.wiflix.extractors
+package eu.kanade.tachiyomi.multisrc.datalifeengine
 
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Track

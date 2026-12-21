@@ -30,4 +30,5 @@ dependencies {
     implementation(project(":lib:streamhubextractor"))
     implementation(project(":lib:vidmolyextractor"))
     implementation(project(":lib:voeextractor"))
+    implementation(project(":lib:luluextractor"))
 }
