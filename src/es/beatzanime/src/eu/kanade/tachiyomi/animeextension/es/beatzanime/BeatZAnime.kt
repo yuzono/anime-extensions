@@ -7,17 +7,15 @@ import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -29,64 +27,45 @@ abstract class BeatZAnime : AniSource() {
 
     override val supportsLatest = true
 
-    // ============================== Popular ===============================
-    // "Top 7 most viewed" marquee on the home page.
-    // The marquee duplicates every card for CSS infinite-scroll animation,
-    // so popularParse() deduplicates by href.
+    override val hasRelatedAnime = true
 
-    private fun popularRequest(page: Int): Request = GET(baseUrl, headers)
-
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
-
-    private fun popularAnimeSelector(): String = "article.top-views-card"
-
-    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
-        val anchor = element.selectFirst("a.top-views-poster")!!
-        setUrlWithoutDomain(anchor.attr("href"))
-        thumbnail_url = anchor.selectFirst("img")?.attr("abs:src")
-        title = element.selectFirst("h3.top-views-title")!!.text()
-    }
-
-    private fun popularParse(response: Response): AnimesPage {
-        val animes = response.useAsJsoup()
-            .select(popularAnimeSelector())
-            .map { popularAnimeFromElement(it) }
+    // "Top 7 most viewed" on the home page. The marquee repeats every card for
+    // its infinite scroll animation, hence the distinctBy.
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val animes = client.get("$baseUrl/").useAsJsoup()
+            .select("article.top-views-card")
+            .map { element ->
+                SAnime.create().apply {
+                    val anchor = element.selectFirst("a.top-views-poster")!!
+                    setUrlWithoutDomain(anchor.absUrl("href"))
+                    thumbnail_url = anchor.selectFirst("img")?.absUrl("src")
+                    title = element.selectFirst("h3.top-views-title")!!.text()
+                }
+            }
             .distinctBy { it.url }
         return AnimesPage(animes, hasNextPage = false)
     }
 
-    // =============================== Latest ===============================
-
-    private fun latestRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val url = if (page > 1) "$baseUrl/index.php?pagina=$page" else "$baseUrl/"
-        return GET(url, headers)
-    }
-
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
-
-    private fun latestParse(response: Response): AnimesPage {
-        val document = response.useAsJsoup()
-        return AnimesPage(
-            document.select(latestUpdatesSelector()).map { latestUpdatesFromElement(it) },
-            document.selectFirst(latestUpdatesNextPageSelector()) != null,
-        )
-    }
-
-    private fun latestUpdatesSelector(): String = ".row > div:has(a.titulo-largo)"
-
-    private fun latestUpdatesFromElement(element: Element): SAnime = SAnime.create().apply {
-        with(element.selectFirst("a.titulo-largo")!!) {
-            setUrlWithoutDomain(attr("abs:href"))
-            title = text()
-            thumbnail_url = posterUrl(attr("href"))
+        val document = client.get(url).useAsJsoup()
+        val animes = document.select("div.card a.titulo-largo").map { anchor ->
+            SAnime.create().apply {
+                setUrlWithoutDomain(anchor.absUrl("href"))
+                title = anchor.text()
+                thumbnail_url = posterUrl(this.url)
+            }
         }
+        return AnimesPage(animes, document.selectFirst("ul.pagination > li.active + li:not(.disabled)") != null)
     }
-
-    private fun latestUpdatesNextPageSelector(): String = "ul.pagination > li.active + li:not(.disabled)"
-
-    // =============================== Search ===============================
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        query.toHttpUrlOrNull()?.takeIf { it.host.removePrefix("www.") == baseUrl.toHttpUrl().host.removePrefix("www.") }?.let { url ->
+            if (url.pathSegments.size != 2 || url.pathSegments[0] !in ANIME_SECTIONS) throw Exception("Unsupported url")
+            val anime = fetchDetails(SAnime.create().apply { this.url = url.encodedPath })
+            return AnimesPage(listOf(anime), false)
+        }
+
         val url = "$baseUrl/lista-animes/".toHttpUrl().newBuilder().apply {
             query.trim().takeIf(String::isNotEmpty)?.let { addQueryParameter("buscar", it) }
             filters.forEach { filter ->
@@ -110,16 +89,12 @@ abstract class BeatZAnime : AniSource() {
         title = element.selectFirst(".anime-card-title")!!.text()
     }
 
-    // ============================== Filters ===============================
-
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         SourceFilter(),
         StatusFilter(),
         TypeFilter(),
         GenreFilter(),
     )
-
-    // =========================== Anime Details ============================
 
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
@@ -131,7 +106,9 @@ abstract class BeatZAnime : AniSource() {
         episodes = if (fetchEpisodes) fetchEpisodes(anime) else episodes,
     )
 
-    private suspend fun fetchDetails(anime: SAnime): SAnime = client.get(baseUrl + anime.url).useAsJsoup().let(::animeDetailsParse)
+    private suspend fun fetchDetails(anime: SAnime): SAnime = client.get(baseUrl + anime.url).useAsJsoup()
+        .let(::animeDetailsParse)
+        .apply { url = anime.url }
 
     private fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
         title = document.selectFirst("h1")!!.text()
@@ -161,7 +138,19 @@ abstract class BeatZAnime : AniSource() {
         }
     }
 
-    // ============================== Episodes ==============================
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        val related = client.get(baseUrl + anime.url).useAsJsoup()
+            .select("div.related-list a.related-link")
+            .map { element ->
+                SAnime.create().apply {
+                    setUrlWithoutDomain(element.absUrl("href"))
+                    title = element.attr("title").ifEmpty { element.text() }
+                    thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                }
+            }
+            .filter { it.url != anime.url && it.title.isNotEmpty() }
+        return if (related.isEmpty()) emptyList() else listOf(Related("Animes relacionados", related))
+    }
 
     /**
      * The anime page loads its file table from a JSON fragment. Each row has the
@@ -240,8 +229,6 @@ abstract class BeatZAnime : AniSource() {
         return (specialEpisodes + regularEpisodes).reversed()
     }
 
-    // ============================ Video Links =============================
-
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val fileName = episode.url.fileName()
         // Release tag in the file name, e.g. "[BDRip 1080p HEVC-10bits FLAC]".
@@ -259,8 +246,6 @@ abstract class BeatZAnime : AniSource() {
         return listOf(video).toHosterList()
     }
 
-    // ============================= Utilities ==============================
-
     /**
      * Card images are 16:9 episode stills; the poster art follows the site's
      * slug convention at /img/img-anime/<slug>/<slug>-port.jpg.
@@ -272,19 +257,15 @@ abstract class BeatZAnime : AniSource() {
 
     private fun String.fileName(): String = URLDecoder.decode(substringAfterLast("/"), "UTF-8")
 
-    /**
-     * Lowercases and strips combining diacritical marks so that filter values
-     * like "En Emision" match HTML data attributes like "en emisión".
-     * Mirrors the normalize() helper used by the page's own client-side JS.
-     */
+    /** Lowercases and strips accents: the site writes "En Emisión" and "En Emision". */
     private fun String.normalizeAccents(): String {
         val nfd = Normalizer.normalize(this.lowercase().trim(), Normalizer.Form.NFD)
         return nfd.replace(ACCENTS_REGEX, "")
     }
 
-    // ========================= Data classes / companion ===================
-
     companion object {
+        private val ANIME_SECTIONS = setOf("bd", "web", "ova-peliculas")
+
         private val PLAYABLE_FORMATS = setOf("mp4", "mkv")
 
         // Episode number extraction — tried in order of specificity.
@@ -312,7 +293,6 @@ abstract class BeatZAnime : AniSource() {
             RegexOption.IGNORE_CASE,
         )
 
-        /** Pre-compiled for reuse in normalizeAccents(); avoids per-call Regex construction. */
         private val ACCENTS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
     }
 }
