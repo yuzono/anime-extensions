@@ -11,23 +11,27 @@ import eu.kanade.tachiyomi.animeextension.pt.funanimetv.dto.VideoByCatItemDto
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toHex
 import keiyoushi.utils.toJsonString
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
@@ -35,7 +39,7 @@ import java.security.MessageDigest
 
 @Source
 abstract class FunAnimeTV :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     val apiUrl by lazy {
@@ -50,19 +54,20 @@ abstract class FunAnimeTV :
         set("User-Agent", "Dalvik/2.1.0 (Linux; U; Android 16; M2007J20CG Build/BP3A.250905.014)")
     }
 
-    override val client = network.client.newBuilder()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .rateLimit(5)
         .retryOnConnectionFailure(true)
-        .build()
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int): Request {
         val body = createRequestJson("get_home_videos")
 
         return POST(apiUrl, headers, body)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val json = response.getByArrayKey<GetHomeVideosResponse>()
 
         val animes = json.mostViewed.map {
@@ -84,13 +89,15 @@ abstract class FunAnimeTV :
     }
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestRequest(page: Int): Request {
         val body = createRequestJson("get_home_videos")
 
         return POST(apiUrl, headers, body)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    private fun latestParse(response: Response): AnimesPage {
         val json = response.getByArrayKey<GetHomeVideosResponse>()
 
         val animes = json.latestVideo.map { vid ->
@@ -135,7 +142,9 @@ abstract class FunAnimeTV :
     }
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = FunAnimeTVFilters.getSearchParameters(filters)
 
         val data = buildJsonObject {
@@ -154,7 +163,7 @@ abstract class FunAnimeTV :
         return POST(apiUrl, headers, body)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val json = response.getByArrayKey<List<SearchVideoItemDto>>()
 
         val animes = json.map {
@@ -183,9 +192,22 @@ abstract class FunAnimeTV :
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) detailsUpdate(anime) else anime
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(updatedAnime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    private suspend fun detailsUpdate(anime: SAnime): SAnime {
         val url = anime.url.toHttpUrl()
 
         val cid = url.queryParameter("cid")
@@ -217,10 +239,8 @@ abstract class FunAnimeTV :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListRequest(anime: SAnime): Request {
-        val url = runBlocking {
-            getAnimeDetails(anime).url.toHttpUrl()
-        }
+    private suspend fun episodeRequest(anime: SAnime): Request {
+        val url = detailsUpdate(anime).url.toHttpUrl()
 
         val cid = url.queryParameter("cid")
         val tid = url.queryParameter("tid")
@@ -238,7 +258,7 @@ abstract class FunAnimeTV :
         return POST(apiUrl, headers, form)
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val json = response.getByArrayKey<List<VideoByCatItemDto>>()
 
         return json.map {
@@ -254,7 +274,9 @@ abstract class FunAnimeTV :
     }
 
     // ============================ Video Links =============================
-    override fun videoListRequest(episode: SEpisode): Request {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode): Request {
         val url = episode.url.toHttpUrl()
 
         val id = url.queryParameter("id")
@@ -267,7 +289,7 @@ abstract class FunAnimeTV :
         return POST(apiUrl, headers, form)
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videosParse(response: Response): List<Video> {
         val json = response.getByArrayKey<List<SingleVideoItemDto>>().first()
 
         val videos = mutableListOf<Video>()

@@ -8,7 +8,7 @@ yuzono {
     name = "Arab Seed"
     versionCode = 34
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "عرب سيد"
@@ -21,4 +21,5 @@ dependencies {
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:voeextractor"))
     implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:filemoonextractor"))
 }

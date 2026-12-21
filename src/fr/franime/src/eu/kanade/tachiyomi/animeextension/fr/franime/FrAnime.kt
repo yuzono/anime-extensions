@@ -21,10 +21,13 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeSeasonUpdate
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.decodeHex
@@ -39,22 +42,20 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.OkHttpClient
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
 @Source
 abstract class FrAnime :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client = network.client.newBuilder()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .rateLimit(2) { it.host == "kitsu.io" }
-        .build()
 
     private val preferences by getPreferencesLazy()
 
@@ -65,16 +66,8 @@ abstract class FrAnime :
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage = pagesToAnimesPage(database().sortedByDescending { it.note.toFloatOrNull() ?: 0f }, page)
 
-    override fun popularAnimeRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-
     // =============================== Latest ===============================
     override suspend fun getLatestUpdates(page: Int): AnimesPage = pagesToAnimesPage(database().sortedByDescending { it.updatedDate ?: Long.MIN_VALUE }, page)
-
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
 
     // =============================== Search ===============================
     override fun getFilterList() = Filters.FILTER_LIST
@@ -102,12 +95,18 @@ abstract class FrAnime :
         return pagesToAnimesPage(pages, page)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = throw UnsupportedOperationException()
-
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-
     // ============================== Seasons ===============================
-    override suspend fun getSeasonList(anime: SAnime): List<SAnime> {
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate = SAnimeSeasonUpdate(
+        anime = if (fetchDetails) detailsParse(anime) else anime,
+        seasons = if (fetchSeasons) seasonsParse(anime) else seasons,
+    )
+
+    private suspend fun seasonsParse(anime: SAnime): List<SAnime> {
         val animeData = findAnimeByUrl(anime.url) ?: return emptyList()
         val lastPlayable = animeData.seasons.indexOfLast { it.hasPlayers() }
 
@@ -141,13 +140,21 @@ abstract class FrAnime :
         }
     }
 
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
     // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) detailsParse(anime) else anime,
+        episodes = if (fetchEpisodes) episodesParse(anime) else episodes,
+    )
+
+    private suspend fun detailsParse(anime: SAnime): SAnime {
         val animeData = findAnimeByUrl(anime.url) ?: return anime
         val seasonNumber = (baseUrl + anime.url).toHttpUrl().queryParameter("s")?.toIntOrNull()
-            ?: return animeData.toSAnime(baseUrl)
+            ?: return animeData.toSAnime(baseUrl).apply { url = anime.url }
 
         return animeData.toSAnime(baseUrl).apply {
             url = anime.url
@@ -160,10 +167,8 @@ abstract class FrAnime :
         }
     }
 
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
-
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun episodesParse(anime: SAnime): List<SEpisode> {
         val seasonNumber = (baseUrl + anime.url).toHttpUrl().queryParameter("s")?.toIntOrNull() ?: 1
         val animeData = findAnimeByUrl(anime.url) ?: return emptyList()
         val season = animeData.seasons.getOrNull(seasonNumber - 1) ?: return emptyList()
@@ -205,10 +210,8 @@ abstract class FrAnime :
         return episodes.sortedByDescending { it.episode_number }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
     // ============================= Hosters ================================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val url = (baseUrl + episode.url).toHttpUrl()
         val seasonNumber = url.queryParameter("s")?.toIntOrNull() ?: 1
         val episodeNumber = url.queryParameter("ep")?.toIntOrNull() ?: 1
@@ -235,8 +238,6 @@ abstract class FrAnime :
         }
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val voice = preferences.preferredVoice
         val player = preferences.preferredPlayer
@@ -248,9 +249,11 @@ abstract class FrAnime :
     }
 
     // ========================== Related Anime =============================
-    override val disableRelatedAnimesBySearch = true
+    override val hasRelatedAnime = true
 
-    override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = listOf(Related("Related", relatedAnimeEntries(anime)))
+
+    private suspend fun relatedAnimeEntries(anime: SAnime): List<SAnime> {
         val animeData = findAnimeByUrl(anime.url) ?: return emptyList()
         val themes = animeData.genres.toSet()
 
@@ -268,8 +271,6 @@ abstract class FrAnime :
             .toList()
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
     // ============================ Video Links =============================
     private val sendvidExtractor by lazy { SendvidExtractor(client, headers) }
     private val sibnetExtractor by lazy { SibnetExtractor(client) }
@@ -282,7 +283,7 @@ abstract class FrAnime :
     private val dailymotionExtractor by lazy { DailymotionExtractor(client, headers) }
     private val yourUploadExtractor by lazy { YourUploadExtractor(client) }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val parts = hoster.internalData.split("|")
         val animeId = parts.getOrNull(0)?.toLongOrNull() ?: return emptyList()
         val seasonIdx = parts.getOrNull(1)?.toIntOrNull() ?: return emptyList()

@@ -11,9 +11,11 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.bodyString
@@ -41,12 +43,12 @@ import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class Rezka :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val disableRelatedAnimesBySearch = true
+    override val relatedAnimeBySearch = false
 
     private val preferences by getPreferencesLazy()
 
@@ -80,13 +82,15 @@ abstract class Rezka :
 
     // ─── Popular ─────────────────────────────────────────────────────────────
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/page/$page/?filter=popular", headers)
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/page/$page/?filter=popular", headers)
 
-    override fun popularAnimeParse(response: Response): AnimesPage = parseAnimeList(response, page = response.pageNum())
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage = parseAnimeList(response, page = response.pageNum())
 
     // ─── Latest ──────────────────────────────────────────────────────────────
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    private fun latestRequest(page: Int): Request {
         // "Latest" tab uses the /new/ page; the mode (last / popular / watching) is configurable.
         val filter = preferences.getString(PREF_LATEST_KEY, PREF_LATEST_DEFAULT)!!
         val path = if (page <= 1) "$baseUrl/new/" else "$baseUrl/new/page/$page/"
@@ -94,11 +98,13 @@ abstract class Rezka :
         return GET(url, headers)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseAnimeList(response, page = response.pageNum())
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestParse(response: Response): AnimesPage = parseAnimeList(response, page = response.pageNum())
 
     // ─── Search ──────────────────────────────────────────────────────────────
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotBlank()) {
             val url = "$baseUrl/search/".toHttpUrl().newBuilder()
                 .addQueryParameter("do", "search")
@@ -127,7 +133,9 @@ abstract class Rezka :
         return GET("$baseUrl$path/page/$page/", headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = parseAnimeList(response, page = response.pageNum())
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchParse(response: Response): AnimesPage = parseAnimeList(response, page = response.pageNum())
 
     private fun Response.pageNum(): Int = request.url.pathSegments.let { seg ->
         val idx = seg.indexOf("page")
@@ -163,7 +171,9 @@ abstract class Rezka :
 
     // ─── Details ──────────────────────────────────────────────────────────────
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
+
+    private fun detailsParse(response: Response): SAnime {
         val document = response.useAsJsoup()
         return SAnime.create().apply {
             title = (document.selectFirst(".b-post__title") ?: document.selectFirst("h1"))!!.text()
@@ -180,7 +190,28 @@ abstract class Rezka :
 
     // ─── Episodes ───────────────────────────────────────────────────────────
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodeRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun episodesParse(response: Response): List<SEpisode> {
         val document = response.useAsJsoup()
         val path = response.request.url.encodedPath
 
@@ -226,7 +257,7 @@ abstract class Rezka :
     // One hoster per voiceover (translator): switching the audio track in the player
     // actually switches the stream — the app switches hosters, while the videos inside
     // a hoster are just the qualities of that one voiceover.
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val parts = episode.url.split("|")
         val titlePath = parts.getOrElse(0) { "" }
         val type = parts.getOrElse(1) { "movie" }
@@ -303,12 +334,7 @@ abstract class Rezka :
 
     // ─── Videos ───────────────────────────────────────────────────────────────
 
-    // Unused hooks of the deprecated request/parse flow — the suspend overrides above
-    // cover everything. Throwing (instead of returning empty) matches the base contract.
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         // internalData segments: path|type|season|episode|post_id|translator_id
         val parts = hoster.internalData.split("|")
         val type = parts.getOrElse(1) { "movie" }

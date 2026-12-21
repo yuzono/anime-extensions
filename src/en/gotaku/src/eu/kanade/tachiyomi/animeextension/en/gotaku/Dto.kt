@@ -153,6 +153,7 @@ class AudioFlagsDto(
     @SerialName("hard_sub") val hardSub: Boolean = false,
     @SerialName("soft_sub") val softSub: Boolean = false,
     val dub: Boolean = false,
+    val servers: List<Int> = emptyList(),
 )
 
 @Serializable
@@ -185,9 +186,12 @@ class EpisodeDto(
 @Serializable
 class ManifestDto(
     val source: String? = null, // m3u8 URL on the CDN
-    @SerialName("keySeed") val keySeed: String? = null,
+    val keySeed: String? = null,
     val token: String? = null,
-    @SerialName("expiresAt") val expiresAt: Long? = null,
+    val viewerKey: String? = null,
+    val expiresAt: Long? = null,
+    val hosts: List<String> = emptyList(),
+    val fallbacks: List<String> = emptyList(),
     val obf: ObfDto? = null,
     @SerialName("captions") val subtitles: List<ManifestSubtitleDto>? = null,
     val thumbnails: String? = null, // WebVTT seek-preview track on the CDN
@@ -201,6 +205,7 @@ class ObfDto(
 
 @Serializable
 class ManifestSubtitleDto(
+    val src: String? = null,
     val url: String? = null,
     val file: String? = null,
     val language: String? = null,
