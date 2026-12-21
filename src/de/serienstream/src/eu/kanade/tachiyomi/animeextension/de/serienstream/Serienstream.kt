@@ -261,6 +261,8 @@ abstract class Serienstream :
                 else -> ""
             }
         }
+        val selection = hosterSelection
+        if (hosterName.isNotEmpty() && selection.isNotEmpty() && hosterName !in selection) return emptyList()
 
         return when (hosterName) {
             NAME_VOE -> voeExtractor.videosFromUrl(url, "($language) ")
@@ -273,12 +275,15 @@ abstract class Serienstream :
     /**
      * The play url redirects to the hoster once the site's player check (Turnstile and Altcha) has been passed in
      * this session. Otherwise it stays on the site, and only the WebView can pass the check. A removed link answers
-     * 404 or 410 and gives null.
+     * 404 or 410 and gives null. A link that already points off the site is the hoster itself, so the episode page
+     * is not sent to it as Referer.
      */
     private suspend fun resolvePlayUrl(playUrl: String, episodeUrl: String): String? {
         val siteHost = baseUrl.toHttpUrl().host
+        val playHttpUrl = playUrl.toHttpUrlOrNull() ?: return null
+        if (playHttpUrl.host != siteHost) return playUrl
         val pageHeaders = headers.newBuilder().set("Referer", episodeUrl).build()
-        val refreshUrl = client.get(playUrl, pageHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { response ->
+        val refreshUrl = client.get(playHttpUrl, pageHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { response ->
             if (response.code == 404 || response.code == 410) return null
             val finalUrl = response.request.url
             if (finalUrl.host != siteHost) return finalUrl.toString()
