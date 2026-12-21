@@ -245,7 +245,7 @@ abstract class MoflixStream :
         val url = hoster.hosterUrl
         return when (hoster.internalData) {
             Server.VIDARA.key -> vidaraExtractor.videosFromUrl(url)
-            Server.BYSE.key -> withContext(Dispatchers.IO) { filemoonExtractor.videosFromUrl(url, "Byse - ", headers) }
+            Server.BYSE.key -> withContext(Dispatchers.IO) { filemoonExtractor.videosFromUrl(url.toEmbedUrl(), "Byse - ", headers) }
             Server.STREAMTAPE.key -> withContext(Dispatchers.IO) { streamtapeExtractor.videosFromUrl(url) }
             Server.UQLOAD.key -> uqloadExtractor.videosFromUrl(url)
             else -> emptyList()
@@ -261,6 +261,13 @@ abstract class MoflixStream :
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val streamtapeExtractor by lazy { StreamTapeExtractor(client) }
     private val uqloadExtractor by lazy { UqloadExtractor(client) }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
+    }
 
     private enum class Server(val key: String, val label: String) {
         VIDARA("vidara", "Vidara"),
