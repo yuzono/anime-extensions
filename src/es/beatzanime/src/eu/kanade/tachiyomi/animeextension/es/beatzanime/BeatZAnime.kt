@@ -14,6 +14,7 @@ import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
+import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
@@ -161,11 +162,11 @@ abstract class BeatZAnime : AniSource() {
      * no extra request.
      */
     private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
-        val url = "$baseUrl/pages-anime.php".toHttpUrl().newBuilder()
+        val fragmentUrl = "$baseUrl/pages-anime.php".toHttpUrl().newBuilder()
             .addQueryParameter("id", anime.url)
             .addQueryParameter("fragmento", "episodios")
             .build()
-        val fragment = client.get(url).parseAs<FragmentDto>().html
+        val fragment = client.get(fragmentUrl).parseAs<FragmentDto>().html
         val rows = Jsoup.parseBodyFragment(fragment, baseUrl).select("table tbody tr")
 
         val episodes = rows.mapIndexedNotNull { index, row ->
@@ -296,3 +297,6 @@ abstract class BeatZAnime : AniSource() {
         private val ACCENTS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
     }
 }
+
+@Serializable
+private class FragmentDto(val html: String)
