@@ -129,7 +129,7 @@ abstract class SoloLatino : DooPlay() {
         val links = if (player.tagName() == "iframe") {
             embeddedPlayerLinks(player.attr("src"), pageUrl)
         } else {
-            playerOptionLinks(player, pageUrl).ifEmpty {
+            playerOptionLinks(player, pageUrl).filter { it.first.isNotBlank() }.ifEmpty {
                 val iframeUrl = player.attr(EMBEDDED_PLAYER_ATTR)
                 if (iframeUrl.isEmpty()) emptyList() else embeddedPlayerLinks(iframeUrl, pageUrl)
             }
