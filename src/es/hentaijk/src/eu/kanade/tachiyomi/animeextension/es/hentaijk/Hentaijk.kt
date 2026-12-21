@@ -21,6 +21,7 @@ import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -45,7 +46,7 @@ abstract class Hentaijk :
 
     private val preferences by getPreferencesLazy()
 
-    override val streamInterceptors = listOf(TenguStream)
+    override val streamInterceptors: List<StreamInterceptor> = listOf(TenguStream)
 
     // ============================== Popular ===============================
 
