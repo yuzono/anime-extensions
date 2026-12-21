@@ -246,7 +246,8 @@ abstract class EnNovelas :
 
     private suspend fun vidspeedVideos(url: String): List<Video> {
         val script = client.get(url).useAsJsoup()
-            .selectFirst("script:containsData(eval(function(p,a,c,k,e,d))")
+            .select("script")
+            .firstOrNull { it.data().contains("eval(function(p,a,c,k,e,d)") }
             ?.data()
             ?.let(::autoUnpacker)
             ?: return emptyList()

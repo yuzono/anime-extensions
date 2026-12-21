@@ -12,9 +12,9 @@ fun getFilters() = AnimeFilterList(
 open class TaxonomyFilter(
     displayName: String,
     private val taxonomy: String,
-    private val values: Array<Pair<String, String>>,
-) : AnimeFilter.Select<String>(displayName, arrayOf("Todos", *values.map { it.first }.toTypedArray())) {
-    fun toQueryParameter(): Pair<String, String>? = values.getOrNull(state - 1)?.let { taxonomy to it.second }
+    private val options: Array<Pair<String, String>>,
+) : AnimeFilter.Select<String>(displayName, arrayOf("Todos", *options.map { it.first }.toTypedArray())) {
+    fun toQueryParameter(): Pair<String, String>? = options.getOrNull(state - 1)?.let { taxonomy to it.second }
 }
 
 class GenreFilter :
