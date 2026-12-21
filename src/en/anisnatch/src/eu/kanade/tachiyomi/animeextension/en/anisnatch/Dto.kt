@@ -3,6 +3,9 @@ package eu.kanade.tachiyomi.animeextension.en.anisnatch
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 
 /** Every api call takes some of these; unset ones are left out of the body. */
 @Serializable
@@ -102,10 +105,17 @@ class EpisodeDto(
     val description: String? = null,
     val image: String? = null,
     val airDate: String? = null,
-    val sub: Boolean? = null,
-    val dub: Boolean? = null,
-    val filler: Boolean? = null,
-)
+    private val sub: JsonPrimitive? = null,
+    private val dub: JsonPrimitive? = null,
+    private val filler: JsonPrimitive? = null,
+) {
+    // The api sends these as booleans or as 0/1
+    private val JsonPrimitive?.isSet get() = this != null && (booleanOrNull ?: (intOrNull?.let { it != 0 }) ?: false)
+
+    val hasSub get() = sub.isSet
+    val hasDub get() = dub.isSet
+    val isFiller get() = filler.isSet
+}
 
 @Serializable
 class ServersResponse(
@@ -116,4 +126,29 @@ class ServersResponse(
 class ServerDto(
     val title: String,
     val source: String,
+)
+
+// =============================== Player ===============================
+
+/** A stream of the site's own player (`const source = {src: …, srcs: […]}`). */
+@Serializable
+class PlayerSourceDto(
+    val url: String? = null,
+    val type: String? = null,
+    val label: String? = null,
+)
+
+@Serializable
+class PlayerSubtitleDto(
+    val file: String? = null,
+    val src: String? = null,
+    val label: String? = null,
+    val lang: String? = null,
+)
+
+@Serializable
+class PlayerSkipDto(
+    val label: String? = null,
+    val start: Double,
+    val end: Double,
 )
