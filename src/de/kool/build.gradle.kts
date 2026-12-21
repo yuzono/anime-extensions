@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Kool"
-    versionCode = 30
+    versionCode = 31
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -17,7 +17,11 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:doodextractor"))
     implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:luluextractor"))
+    implementation(project(":lib:mixdropextractor"))
     implementation(project(":lib:streamtapeextractor"))
+    implementation(project(":lib:universalextractor"))
     implementation(project(":lib:voeextractor"))
 }
