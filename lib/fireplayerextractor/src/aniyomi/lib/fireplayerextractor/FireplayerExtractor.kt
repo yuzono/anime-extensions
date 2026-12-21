@@ -67,7 +67,7 @@ class FireplayerExtractor(
         var error: Exception? = null
         for (playlistUrl in playlistUrls) {
             try {
-                return withContext(Dispatchers.IO) {
+                val videos = withContext(Dispatchers.IO) {
                     playlistUtils.extractFromHls(
                         playlistUrl = playlistUrl,
                         referer = "$origin/",
@@ -76,6 +76,8 @@ class FireplayerExtractor(
                         videoNameGen = { quality -> "$prefix$quality" },
                     )
                 }
+                // A master whose variants are all audio-only yields nothing: try the next link
+                if (videos.isNotEmpty()) return videos
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
