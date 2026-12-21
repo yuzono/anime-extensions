@@ -173,7 +173,10 @@ abstract class DataLifeEngine :
 
     private fun serverFor(url: String): Server? = servers.firstOrNull { it.matches(url) }
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = episode.url.split(",")
+    /** The episode's embed urls. By default, [SEpisode.url] is the comma-separated list of them. */
+    protected open suspend fun embedUrls(episode: SEpisode): List<String> = episode.url.split(",")
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = embedUrls(episode)
         .filter { it.isNotBlank() && serverFor(it) != null }
         .distinct()
         .map { Hoster(hosterUrl = it, hosterName = it.toHttpUrlOrNull()?.host ?: it) }
@@ -230,8 +233,8 @@ abstract class DataLifeEngine :
         val videoServerPref = ListPreference(screen.context).apply {
             key = "preferred_server"
             title = "Preferred server"
-            entries = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "Doodstream", "Sibnet", "Okru")
-            entryValues = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "dood", "sibnet", "okru")
+            entries = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "Doodstream", "Sibnet", "Okru", "VidMoly", "Vidara", "MixDrop")
+            entryValues = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "dood", "sibnet", "okru", "vidmoly", "vidara", "mixdrop")
             setDefaultValue("Upstream")
             summary = "%s"
 
@@ -253,6 +256,7 @@ abstract class DataLifeEngine :
             "StreamHide" to listOf("streamhide", "guccihide"),
             "dood" to listOf("dood", "d0000d"),
             "okru" to listOf("ok.ru"),
+            "mixdrop" to listOf("mixdrop", "miixdrop", "mxdrop"),
         )
     }
 }

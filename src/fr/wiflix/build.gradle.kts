@@ -26,4 +26,8 @@ dependencies {
     implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:upstreamextractor"))
     implementation(project(":lib:voeextractor"))
+    implementation(project(":lib:mixdropextractor"))
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:vidmolyextractor"))
+    implementation(project(":lib:streamwishextractor"))
 }
