@@ -54,7 +54,7 @@ abstract class Javgg :
         private val QUALITY_LIST = arrayOf("1080", "720", "480", "360")
 
         private const val PREF_SERVER_KEY = "preferred_server"
-        private const val PREF_SERVER_DEFAULT = "VidHide"
+        private const val PREF_SERVER_DEFAULT = "Vidara"
         private const val LEGACY_SERVER_STREAMHIDEVID = "StreamHideVid"
 
         private val SERVER_LIST = arrayOf(
