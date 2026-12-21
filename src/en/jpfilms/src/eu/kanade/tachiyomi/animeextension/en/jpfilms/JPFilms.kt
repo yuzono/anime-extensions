@@ -1,396 +1,281 @@
 package eu.kanade.tachiyomi.animeextension.en.jpfilms
 
-import android.content.SharedPreferences
-import android.util.Log
-import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
-import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.ParsedAnimeHttpSource
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import okhttp3.Headers
-import okhttp3.Request
-import okhttp3.Response
-import org.jsoup.nodes.Document
-import org.jsoup.nodes.Element
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonString
+import okhttp3.CacheControl
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import java.io.IOException
 
-class JPFilms :
-    ParsedAnimeHttpSource(),
+@Source
+abstract class JPFilms :
+    AniSource(),
     ConfigurableAnimeSource {
-    override val name = "JPFilms"
-    override val baseUrl = "https://jp-films.com"
-    override val lang = "en"
+
     override val supportsLatest = true
 
     private val preferences by getPreferencesLazy()
 
-    // ============================== Popular Anime ==============================
-    override fun popularAnimeSelector(): String = "div.item"
+    private val apiUrl get() = "$baseUrl/api/v2"
 
-    override fun popularAnimeRequest(page: Int): Request = GET("https://jp-films.com/wp-content/themes/halimmovies/halim-ajax.php?action=halim_get_popular_post&showpost=50&type=all")
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(4) { it.host == baseUrl.toHttpUrl().host }
 
-    override fun popularAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.select("a").attr("href"))
-        anime.title = element.select("h3.title").text()
-        anime.thumbnail_url = element.selectFirst("img")?.attr("abs:data-src")
-        Log.d("JPFilmsDebug", "Thumbnail URL: ${anime.thumbnail_url}")
-        return anime
+    private val siteHeaders get() = headers.newBuilder()
+        .set("Referer", "$baseUrl/")
+        .build()
+
+    private val videoHeaders get() = siteHeaders.newBuilder()
+        .set("Origin", baseUrl)
+        .build()
+
+    private val originalTitle get() = preferences.getString(PREF_TITLE_STYLE_KEY, PREF_TITLE_STYLE_DEFAULT) == "original"
+
+    // ============================== Listings ==============================
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage(moviesUrl(page).addQueryParameter("sort", "views").build())
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = fetchAnimesPage(moviesUrl(page).addQueryParameter("sort", "latest").build())
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        query.toHttpUrlOrNull()?.takeIf { it.host == baseUrl.toHttpUrl().host }?.let { url ->
+            val slug = url.slugOrNull() ?: throw Exception("Unsupported url")
+            val anime = fetchMovie(slug).toDetailedSAnime(originalTitle).apply { initialized = true }
+            return AnimesPage(listOf(anime), false)
+        }
+
+        val url = moviesUrl(page).apply {
+            if (query.isNotBlank()) addQueryParameter("q", query.trim())
+            filters.filterIsInstance<Filters.UriPartFilter>().forEach { filter ->
+                val value = filter.toUriPart()
+                if (value.isNotEmpty()) addQueryParameter(filter.parameter, value)
+            }
+            filters.firstInstanceOrNull<Filters.YearFilter>()?.state?.trim()
+                ?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                ?.let { addQueryParameter("year", it) }
+        }.build()
+        return fetchAnimesPage(url)
     }
 
-    override fun popularAnimeNextPageSelector(): String? = null
+    override fun getFilterList() = Filters.getFilterList()
 
-    // ============================== Latest Anime ==============================
-    override fun latestUpdatesSelector(): String = "#ajax-vertical-widget-movie > div.item, " +
-        "#ajax-vertical-widget-tv_series > div.item"
+    private fun moviesUrl(page: Int) = "$apiUrl/movies".toHttpUrl().newBuilder()
+        .addQueryParameter("limit", PAGE_SIZE.toString())
+        .addQueryParameter("page", page.toString())
 
-    override fun latestUpdatesRequest(page: Int): Request = GET(baseUrl)
-
-    override fun latestUpdatesFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.select("a").attr("href"))
-        anime.title = element.select("h3.title").text()
-        anime.thumbnail_url = element.select("img").attr("data-src")
-        Log.d("JPFilmsDebug", "Poster: ${anime.thumbnail_url}")
-        return anime
+    private suspend fun fetchAnimesPage(url: HttpUrl): AnimesPage {
+        val dto = client.get(url, siteHeaders).parseAs<MoviesPageDto>()
+        val animes = dto.items.orEmpty().map { it.toSAnime(originalTitle) }
+        return AnimesPage(animes, animes.isNotEmpty() && dto.page < dto.totalPages)
     }
 
-    override fun latestUpdatesNextPageSelector(): String? = null
-
-    // ============================== Search Anime ==============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val searchQuery = query.replace(" ", "+")
-        return GET("$baseUrl/?s=$searchQuery", headers)
+    /** `/watch/<slug>` or `/<slug>`, the site's watch and detail pages. Some slugs contain percent signs. */
+    private fun HttpUrl.slugOrNull(): String? {
+        val segments = encodedPathSegments.filter(String::isNotEmpty)
+        return when {
+            segments.size == 2 && segments[0] == "watch" -> segments[1]
+            segments.size == 1 && segments[0] !in RESERVED_PATHS -> segments[0]
+            else -> null
+        }
     }
 
-    override fun searchAnimeSelector(): String = "#main-contents > section > div.halim_box > article"
+    // ============================== Details ==============================
 
-    override fun searchAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.select("a.halim-thumb").attr("href"))
-        anime.title = element.select("a.halim-thumb").attr("title")
-        anime.thumbnail_url = element.select("img").attr("data-src")
-        Log.d("JPFilmsDebug", "Poster: ${anime.thumbnail_url}")
-        return anime
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val movie = if (fetchDetails || fetchEpisodes) fetchMovie(anime.slug) else null
+        return SAnimeUpdate(
+            anime = movie?.takeIf { fetchDetails }?.toDetailedSAnime(originalTitle) ?: anime,
+            episodes = movie?.takeIf { fetchEpisodes }?.let(::episodeList) ?: episodes,
+        )
     }
 
-    override fun searchAnimeNextPageSelector(): String? = null
-
-    // ============================== Anime Details ==============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val document = client.newCall(GET(baseUrl + anime.url, headers)).execute().asJsoup()
-        anime.title = document.select("h1.entry-title").text()
-        anime.genre = document.select("p.category a").joinToString(", ") { it.text() }
-        anime.description = document.select("#content > div > div.entry-content.htmlwrap.clearfix > div.video-item.halim-entry-box article p").text()
-        anime.thumbnail_url = document.select("#content > div > div.halim-movie-wrapper.tpl-2 > div > div.movie-poster.col-md-4 > img").attr("data-src")
-        anime.author = "forsyth47"
-        return anime
+    private suspend fun fetchMovie(slug: String): MovieDto {
+        val url = "$apiUrl/movies".toHttpUrl().newBuilder().addPathSegment(slug).build()
+        return client.get(url, siteHeaders, ensureSuccess = false).use { response ->
+            when {
+                response.isSuccessful -> response.parseAs<MovieDto>()
+                response.code == 404 -> throw IOException("Title not found, it may have been removed or renamed")
+                else -> throw IOException("HTTP error ${response.code}")
+            }
+        }
     }
 
-    override fun animeDetailsParse(document: Document): SAnime = throw UnsupportedOperationException()
+    // Library entries from jp-films.com kept the WordPress permalink, whose last segment is the slug
+    private val SAnime.slug get() = url.trimEnd('/').substringAfterLast('/')
 
-    // ============================== Episode List ==============================
+    override val hasRelatedAnime = true
 
-    @Serializable
-    data class JsonLdData(
-        @SerialName("@type") val type: String? = null,
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        val related = fetchMovie(anime.slug).relatedList.map { it.toSAnime(originalTitle) }
+        return if (related.isEmpty()) emptyList() else listOf(Related("Related films", related))
+    }
+
+    // ============================== Episodes ==============================
+
+    /**
+     * The site lists episodes per "server". A series uses one server per season, whatever the
+     * server is called and even when its episodes all say season 1. A film's servers are mirrors
+     * of the same parts, which become hosters of one episode.
+     */
+    private fun episodeGroups(movie: MovieDto): List<EpisodeGroup> {
+        val servers = movie.serverList.filter { it.episodeList.isNotEmpty() }
+        if (!movie.isMovie || servers.size == 1) {
+            return servers.flatMap { server ->
+                val seasonName = server.name.takeIf { servers.size > 1 }
+                server.episodeList.map { EpisodeGroup(it, listOf(MAIN_SERVER to it), seasonName) }
+            }
+        }
+        // Keyed by season, number and occurrence, so two parts sharing a number on one server stay apart
+        val groups = linkedMapOf<Triple<Int, Int, Int>, MutableList<Pair<String, EpisodeDto>>>()
+        servers.forEach { server ->
+            val occurrences = mutableMapOf<Pair<Int, Int>, Int>()
+            server.episodeList.forEach { episode ->
+                val position = episode.seasonNumber to episode.episodeNumber
+                val occurrence = (occurrences[position] ?: 0) + 1
+                occurrences[position] = occurrence
+                groups.getOrPut(Triple(episode.seasonNumber, episode.episodeNumber, occurrence)) { mutableListOf() }
+                    .add(server.name to episode)
+            }
+        }
+        return groups.values.map { EpisodeGroup(it.first().second, it, seasonName = null) }
+    }
+
+    private class EpisodeGroup(
+        val episode: EpisodeDto,
+        val mirrors: List<Pair<String, EpisodeDto>>,
+        val seasonName: String?,
     )
 
-    override fun episodeListSelector(): String = throw UnsupportedOperationException("Not used because we override episodeListParse.")
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-
-        // Extract JSON-LD data to determine if it's a Movie or TVSeries
-        val jsonLdScript = document.selectFirst("script[type=application/ld+json]:not(.rank-math-schema)")?.data()
-        Log.d("JPFilmsDebug", "JSON-LD Script: $jsonLdScript")
-
-        val jsonLdData = json.decodeFromString<JsonLdData>(jsonLdScript ?: "{}")
-        Log.d("JPFilmsDebug", "JSON-LD Data: $jsonLdData")
-
-        val isMovie = jsonLdData.type == "Movie"
-        Log.d("JPFilmsDebug", "Type: ${if (isMovie) "Movie" else "TVSeries"}")
-
-        val serverAvailable = document.select("#halim-list-server > ul > li")
-        Log.d("JPFilmsDebug", "Server Available: $serverAvailable")
-
-        var freeServerFound: Boolean = false
-        val episodeContainerSelector = run {
-            freeServerFound = false
-            var selectedContainer: String? = null
-
-            // Iterate through each server div
-            for (serverDiv in serverAvailable) {
-                Log.d("JPFilmsDebug", "Server Div: $serverDiv")
-
-                // Log the title of the current server div
-                val title = serverDiv.select("li > a").text()
-                Log.d("JPFilmsDebug", "Server Div Title: $title")
-
-                // Check if the current server contains a <li> with a title containing "FREE"
-                val hasFreeServer = title.contains("FREE")
-                Log.d("JPFilmsDebug", "Has Free Server: $hasFreeServer")
-
-                if (hasFreeServer) {
-                    // Mark that a FREE server was found
-                    freeServerFound = true
-                    Log.d("JPFilmsDebug", "FREE Server Found")
-
-                    // Select this server's container
-                    selectedContainer = "${serverDiv.select("a").attr("href")} > div > ul"
-                    break // Exit the loop once a FREE server is found
-                } else if (!freeServerFound) {
-                    // If no FREE server is found yet, select the first available server
-                    selectedContainer = "${serverDiv.select("a").attr("href")} > div > ul"
-                }
-            }
-
-            // Return the selected container or an empty string if none is found
-            selectedContainer ?: ""
-        }
-        Log.d("JPFilmsDebug", "Episode Container Selector: $episodeContainerSelector")
-
-        // Extract all <li> elements from the selected container
-        val episodeElements = document.select("$episodeContainerSelector > li")
-        Log.d("JPFilmsDebug", "Episode Elements: $episodeElements")
-
-        return episodeElements.map { element ->
+    private fun episodeList(movie: MovieDto): List<SEpisode> {
+        val groups = episodeGroups(movie)
+        // Seasons restart their numbering, so number a multi-season series across the whole list
+        val running = groups.any { it.seasonName != null }
+        return groups.mapIndexed { index, group ->
             SEpisode.create().apply {
-                // Get the href attribute from either the anchor tag or the span tag
-                var href = if (element.select("a").hasAttr("href")) {
-                    element.select("a").attr("href")
-                } else {
-                    element.select("span").attr("data-href")
+                url = "/watch/${movie.slug}?ep=${group.episode.id}"
+                name = when {
+                    movie.isMovie && groups.size == 1 -> "Movie"
+                    group.seasonName != null -> "${group.seasonName} - ${group.episode.name}"
+                    else -> group.episode.name
                 }
-                if (!freeServerFound) {
-                    href = "$href?svid=2"
-                }
-                setUrlWithoutDomain(href)
-                Log.d("JPFilmsDebug", "Episode URL: $href")
-
-                // Determine if the episode belongs to a FREE or VIP server
-                val isFreeServer = element.select("a").attr("title").contains("FREE") ||
-                    element.select("span").text().contains("FREE")
-                val serverPrefix = if (isFreeServer) "[FREE] " else "[VIP] "
-
-                // Use the title attribute of the anchor tag as the episode name
-                name = serverPrefix + (
-                    element.select("a").attr("title").ifEmpty {
-                        element.select("span").text()
-                    }
-                    )
-                Log.d("JPFilmsDebug", "Episode Name: $name")
-
-                // Generate an episode number based on the text content
-                episode_number = element.text()
-                    .filter { it.isDigit() }
-                    .toFloatOrNull() ?: 1F
-                Log.d("JPFilmsDebug", "Episode Number: $episode_number")
+                episode_number = if (running) index + 1f else group.episode.episodeNumber.toFloat()
             }
         }.reversed()
     }
 
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException("Not used because we override episodeListParse.")
+    override fun getEpisodeUrl(episode: SEpisode): String = baseUrl + episode.url.substringBefore('?')
 
-    // ============================== Video List ==============================
+    // ============================== Hosters ==============================
 
-    // Define the JSON serializer
-    private val json = Json { ignoreUnknownKeys = true }
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val url = (baseUrl + episode.url).toHttpUrl()
+        val slug = url.slugOrNull()
+        val id = url.queryParameter("ep")?.toIntOrNull()
+        if (slug == null || id == null) throw Exception(REFRESH_MESSAGE)
 
-    override fun videoListParse(response: Response): List<Video> {
-        Log.d("JPFilmsDebug", "Episode Chosen Response URL: ${response.request.url}")
-        val document = response.asJsoup()
-        val postId = extractPostId(document)
-        val episodeSlug = response.request.url.pathSegments.last().split("-").dropLast(1).joinToString("-")
+        val movie = fetchMovie(slug)
+        val group = episodeGroups(movie).firstOrNull { group -> group.mirrors.any { it.second.id == id } }
+            ?: throw Exception(REFRESH_MESSAGE)
+        return group.mirrors.mapNotNull { (server, mirror) ->
+            val sourcesUrl = mirror.sourcesUrl ?: return@mapNotNull null
+            Hoster(
+                hosterUrl = getEpisodeUrl(episode),
+                hosterName = server,
+                internalData = HosterData(sourcesUrl, slug, movie.quality).toJsonString(),
+            )
+        }
+    }
 
-        // Debugging: Log episode slug and post ID
-        Log.d("JPFilmsDebug", "Episode Slug: $episodeSlug")
-        Log.d("JPFilmsDebug", "Post ID: $postId")
-
-        // Helper function to construct the player URL
-        fun getPlayerUrl(serverId: Int, subsvId: String? = null): String = "$baseUrl/wp-content/themes/halimmovies/player.php?" +
-            "episode_slug=$episodeSlug&" +
-            "server_id=$serverId&" +
-            (if (subsvId != null) "subsv_id=$subsvId&" else "") +
-            "post_id=$postId&" +
-            "nonce=8c934fd387&custom_var="
-
-        // Create custom headers to match Postman
-        val customHeaders = Headers.Builder()
-            .add("sec-ch-ua-platform", "\"macOS\"")
-            .add("X-Requested-With", "XMLHttpRequest")
-            .add("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
-            .add("Accept", "text/html, */*; q=0.01")
-            .add("sec-ch-ua", "\"Brave\";v=\"135\", \"Not-A.Brand\";v=\"8\", \"Chromium\";v=\"135\"")
-            .add("DNT", "1")
-            .add("sec-ch-ua-mobile", "?0")
-            .add("Sec-GPC", "1")
-            .add("Sec-Fetch-Site", "same-origin")
-            .add("Sec-Fetch-Mode", "cors")
-            .add("Sec-Fetch-Dest", "empty")
-            .add("Host", "jp-films.com")
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val data = hoster.internalData.parseAs<HosterData>()
+        val url = data.sourcesUrl.toHttpUrl().newBuilder()
+            .setQueryParameter("slug", data.slug)
             .build()
-
-        // Helper function to fetch and parse the player response
-        fun fetchAndParsePlayerResponse(playerUrl: String): Pair<String, String> {
-            // Debugging: Log the constructed player URL
-            Log.d("JPFilmsDebug", "Player URL: $playerUrl")
-
-            // Make the request with custom headers
-            val playerResponse = client.newCall(GET(playerUrl, customHeaders)).execute().body.string()
-
-            // Debugging: Log the player response
-            Log.d("JPFilmsDebug", "Player Response: $playerResponse")
-
-            // Parse the JSON response into a strongly-typed structure
-            val jsonResponse = json.decodeFromString<PlayerResponse>(playerResponse)
-
-            // Extract the 'sources' field from the parsed JSON
-            val sources = jsonResponse.data?.sources ?: ""
-
-            // Debugging: Log the extracted sources
-            Log.d("JPFilmsDebug", "Extracted Sources: $sources")
-
-            // Extract the HLS URL using string manipulation
-            val hlsUrl = sources.split("source src=\"").getOrNull(1)?.split("\" type=")?.getOrNull(0) ?: ""
-
-            // Debugging: Log the extracted HLS URL
-            Log.d("JPFilmsDebug", "Extracted HLS URL: $hlsUrl")
-
-            return Pair(sources, hlsUrl)
-        }
-
-        val serverAvailable = document.select("#halim-list-server > ul > li")
-        Log.d("JPFilmsDebug", "Server Available: $serverAvailable")
-
-        val episodeContainerSelector = run {
-            var freeServerFound: Boolean = false
-            var selectedContainer: String? = null
-
-            // Iterate through each server div
-            for (serverDiv in serverAvailable) {
-                Log.d("JPFilmsDebug", "Server Div: $serverDiv")
-
-                // Log the title of the current server div
-                val title = serverDiv.select("li > a").text()
-                Log.d("JPFilmsDebug", "Server Div Title: $title")
-
-                // Check if the current server contains a <li> with a title containing "FREE"
-                val hasFreeServer = title.contains("FREE")
-                Log.d("JPFilmsDebug", "Has Free Server: $hasFreeServer")
-
-                if (hasFreeServer) {
-                    // Mark that a FREE server was found
-                    freeServerFound = true
-                    Log.d("JPFilmsDebug", "FREE Server Found")
-
-                    // Select this server's container
-                    selectedContainer = "${serverDiv.select("a").attr("href")} > div > ul"
-                    break // Exit the loop once a FREE server is found
-                } else if (!freeServerFound) {
-                    // If no FREE server is found yet, select the first available server
-                    selectedContainer = "${serverDiv.select("a").attr("href")} > div > ul"
-                }
+        val sources = client.get(url, siteHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { response ->
+            when {
+                response.isSuccessful -> response.parseAs<SourcesDto>()
+                response.code == 404 -> throw IOException(response.parseAs<SourcesDto>().reason ?: "Episode not available")
+                else -> throw IOException("HTTP error ${response.code}")
             }
-
-            // Return the selected container or an empty string if none is found
-            selectedContainer ?: ""
         }
-
-        val episodeElements = document.select("$episodeContainerSelector > li")
-        Log.d("JPFilmsDebug", "Episode Elements: $episodeElements")
-
-        val targetEpisodeElement = episodeElements.firstOrNull { element ->
-            element.select("span").attr("data-episode-slug") == episodeSlug
-        } ?: run {
-            Log.e("JPFilmsDebug", "No matching episode element found for slug: $episodeSlug")
-            return emptyList() // Exit early if no matching element is found
+        val subtitles = sources.subs.orEmpty().mapNotNull { sub ->
+            sub.url?.takeIf(String::isNotBlank)?.let { Track(it, sub.label ?: sub.lang ?: "Subtitle") }
         }
-
-        // Extract the server ID from the target <li> element
-        val serverId = targetEpisodeElement.select("span").attr("data-server").toIntOrNull() ?: 0
-
-        // Debugging: Log the extracted server ID
-        Log.d("JPFilmsDebug", "Extracted Server ID: $serverId")
-
-        // First attempt with server_id=serverId and no subsvId
-        var subsvId: String? = null
-        val playerUrl1 = getPlayerUrl(serverId = serverId, subsvId = subsvId)
-        val (_, hlsUrl1) = fetchAndParsePlayerResponse(playerUrl1)
-
-        // Retry with subsvId=2 if the first attempt fails
-        val hlsUrl = if (hlsUrl1.isEmpty()) {
-            subsvId = "2"
-            val playerUrl2 = getPlayerUrl(serverId = serverId, subsvId = subsvId)
-            val (_, hlsUrl2) = fetchAndParsePlayerResponse(playerUrl2)
-            hlsUrl2
-        } else {
-            hlsUrl1
-        }
-
-        // Return the video list if the HLS URL is found, otherwise return an empty list
-        return if (hlsUrl.isNotEmpty()) {
-            PlaylistUtils(client).extractFromHls(hlsUrl, referer = baseUrl)
-        } else {
-            emptyList()
+        val quality = data.quality?.takeIf(String::isNotBlank) ?: "Auto"
+        return sources.sources.orEmpty().mapNotNull { source ->
+            val file = source.file?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val isMp4 = source.type == "mp4" || MP4_REGEX.containsMatchIn(file)
+            Video(
+                videoUrl = playlistUrl(file),
+                videoTitle = "${hoster.hosterName} - $quality",
+                headers = videoHeaders,
+                subtitleTracks = subtitles,
+                // Segments are MPEG-TS files named .jpg
+                mpvArgs = if (isMp4) emptyList() else listOf("demuxer-lavf-o" to "force_mpegts=1"),
+                ffmpegStreamArgs = if (isMp4) emptyList() else listOf("force_mpegts" to "1"),
+            )
         }
     }
 
-    // Data classes for JSON parsing
-    @Serializable
-    data class PlayerResponse(
-        val data: PlayerData? = null,
-    )
-
-    @Serializable
-    data class PlayerData(
-        val status: Boolean? = null,
-        val sources: String? = null,
-    )
-
-    private fun extractPostId(document: Document): String {
-        val bodyClass = document.select("body").attr("class")
-        return Regex("postid-(\\d+)").find(bodyClass)?.groupValues?.get(1) ?: ""
+    /** A stream folder serves its playlist as `index.m3u8`, or as `index.json` to non-Apple browsers. */
+    private fun playlistUrl(file: String): String = when {
+        file.substringBefore('?').endsWith("/index.json") -> file.replaceFirst("/index.json", "/index.m3u8")
+        STREAM_EXTENSION_REGEX.containsMatchIn(file) -> file
+        else -> file.trimEnd('/') + "/index.m3u8"
     }
 
-    override fun videoListSelector(): String = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException()
-
-    override fun videoUrlParse(document: Document): String = throw UnsupportedOperationException()
-
-    // ============================== ToDo ==============================
-    // Plan to add option to change between original title and translated title
-    // Plan to add backup server too.
     // ============================== Preferences ==============================
+
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        ListPreference(screen.context).apply {
-            key = Companion.PREF_TITLE_STYLE_KEY
-            title = "Preferred Title Style"
-            entries = arrayOf("Original", "Translated")
-            entryValues = arrayOf("original", "translated")
-            setDefaultValue("translated")
-            summary = "%s"
-
-            setOnPreferenceChangeListener { _, newValue ->
-                preferences.edit().putString(key, newValue as String).commit()
-            }
-        }.also(screen::addPreference)
+        screen.addListPreference(
+            key = PREF_TITLE_STYLE_KEY,
+            default = PREF_TITLE_STYLE_DEFAULT,
+            title = "Preferred title style",
+            summary = "%s",
+            entries = listOf("English", "Original"),
+            entryValues = listOf("translated", "original"),
+        )
     }
-
-    private val SharedPreferences.titleStyle
-        get() = getString(Companion.PREF_TITLE_STYLE_KEY, "translated")!!
 
     companion object {
+        private const val PAGE_SIZE = 24
+
+        private const val MAIN_SERVER = "Main server"
+
+        private const val REFRESH_MESSAGE = "Episode not found, refresh the episode list"
+
+        private val MP4_REGEX = Regex("""\.mp4(\?|$)""", RegexOption.IGNORE_CASE)
+        private val STREAM_EXTENSION_REGEX = Regex("""\.(m3u8|mp4)(\?|$)""", RegexOption.IGNORE_CASE)
+
+        private val RESERVED_PATHS = setOf(
+            "watch", "movies", "tv-series", "search", "top", "genre", "country", "year", "tag", "actor", "director", "contact", "favorites",
+        )
+
         private const val PREF_TITLE_STYLE_KEY = "preferred_title_style"
+        private const val PREF_TITLE_STYLE_DEFAULT = "translated"
     }
 }
