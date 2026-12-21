@@ -23,7 +23,10 @@ import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
@@ -253,20 +256,28 @@ abstract class BLZone :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url)).await().use(::hostersParse)
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = try {
-        serverVideoResolver(hoster.hosterUrl)
+        withContext(Dispatchers.IO) { serverVideoResolver(hoster.hosterUrl) }
     } catch (e: Exception) {
         emptyList()
     }
 
     private fun serverVideoResolver(url: String): List<Video> = when {
         url.contains("filemoon") -> filemoonExtractor.videosFromUrl(url, "FileMoon - ")
-        url.contains("byseqekaho") -> filemoonExtractor.videosFromUrl(url, "Byse - ")
+        // Byse is Filemoon's platform and rotates its hosts
+        url.toHttpUrlOrNull()?.host?.startsWith("byse") == true -> filemoonExtractor.videosFromUrl(url.toEmbedUrl(), "Byse - ")
         url.contains("streamtape") -> streamtapeExtractor.videosFromUrl(url, "StreamTape")
         url.contains("mixdrop") -> mixDropExtractor.videosFromUrl(url, "en")
         url.contains("vgembed") -> vidGuardExtractor.videosFromUrl(url, "VidGuard")
         url.contains("mp4upload") -> mp4UploadExtractor.videosFromUrl(url, headers)
         url.contains("voe") -> voeExtractor.videosFromUrl(url, "Voe")
         else -> emptyList()
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
