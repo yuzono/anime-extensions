@@ -1,87 +1,96 @@
 package eu.kanade.tachiyomi.animeextension.en.myasiantv
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import keiyoushi.utils.firstInstanceOrNull
 
-object Filters {
-    open class UriPartFilter(
-        displayName: String,
-        private val vals: Array<Pair<String, String>>,
-    ) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
-        fun toUriPart() = vals[state].second
-        fun isDefault() = state == 0
-    }
+open class UriPartFilter(
+    displayName: String,
+    private val vals: Array<Pair<String, String>>,
+) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
+    fun toUriPart() = vals[state].second
+}
 
-    class CountryFilter :
-        UriPartFilter(
-            "Country / Region",
-            arrayOf(
-                Pair("All Countries", ""),
-                Pair("Korean Drama", "country/south-korea"),
-                Pair("Japanese Drama", "country/japan"),
-                Pair("Chinese Drama", "country/china"),
-                Pair("Thailand Drama", "country/thailand"),
-                Pair("Philippines Drama", "country/philippines"),
-                Pair("Taiwanese Drama", "country/taiwan"),
-                Pair("Hong Kong Drama", "country/hong-kong"),
-            ),
-        )
+class CategoryFilter :
+    UriPartFilter(
+        "Category",
+        arrayOf(
+            Pair("Popular", POPULAR_PATH),
+            Pair("Popular Ongoing", "popular-ongoing-series"),
+            Pair("Recently Added", LATEST_PATH),
+        ),
+    )
 
-    class GenreFilter :
-        UriPartFilter(
-            "Genre",
-            arrayOf(
-                Pair("All Genres", ""),
-                Pair("Action", "genres/action"),
-                Pair("Business", "genres/business"),
-                Pair("Comedy", "genres/comedy"),
-                Pair("Drama", "genres/drama"),
-                Pair("Fantasy", "genres/fantasy"),
-                Pair("Historical", "genres/historical"),
-                Pair("Law", "genres/law"),
-                Pair("Life", "genres/life"),
-                Pair("Melodrama", "genres/melodrama"),
-                Pair("Music", "genres/music"),
-                Pair("Mystery", "genres/mystery"),
-                Pair("Political", "genres/political"),
-                Pair("Romance", "genres/romance"),
-                Pair("Youth", "genres/youth"),
-            ),
-        )
+class CountryFilter :
+    UriPartFilter(
+        "Country",
+        arrayOf(
+            Pair("All", ""),
+            Pair("South Korea", "south-korea"),
+            Pair("China", "china"),
+            Pair("Japan", "japan"),
+            Pair("Thailand", "thailand"),
+            Pair("Taiwan", "taiwan"),
+            Pair("Hong Kong", "hong-kong"),
+            Pair("Philippines", "philippines"),
+        ),
+    )
 
-    class BrowseFilter :
-        UriPartFilter(
-            "Browse Category",
-            arrayOf(
-                Pair("Popular Dramas", "popular-series"),
-                Pair("Recently Added", "recently-added"),
-                Pair("Drama List (All)", "drama-list"),
-                Pair("Drama List (0-9 / Other)", "drama-list/drama-start-with-other"),
-                Pair("Drama List (A)", "drama-list/drama-start-with-a"),
-                Pair("Drama List (B)", "drama-list/drama-start-with-b"),
-                Pair("Drama List (C)", "drama-list/drama-start-with-c"),
-                Pair("Drama List (D)", "drama-list/drama-start-with-d"),
-                Pair("Drama List (E)", "drama-list/drama-start-with-e"),
-                Pair("Drama List (F)", "drama-list/drama-start-with-f"),
-                Pair("Drama List (G)", "drama-list/drama-start-with-g"),
-                Pair("Drama List (H)", "drama-list/drama-start-with-h"),
-                Pair("Drama List (I)", "drama-list/drama-start-with-i"),
-                Pair("Drama List (J)", "drama-list/drama-start-with-j"),
-                Pair("Drama List (K)", "drama-list/drama-start-with-k"),
-                Pair("Drama List (L)", "drama-list/drama-start-with-l"),
-                Pair("Drama List (M)", "drama-list/drama-start-with-m"),
-                Pair("Drama List (N)", "drama-list/drama-start-with-n"),
-                Pair("Drama List (O)", "drama-list/drama-start-with-o"),
-                Pair("Drama List (P)", "drama-list/drama-start-with-p"),
-                Pair("Drama List (Q)", "drama-list/drama-start-with-q"),
-                Pair("Drama List (R)", "drama-list/drama-start-with-r"),
-                Pair("Drama List (S)", "drama-list/drama-start-with-s"),
-                Pair("Drama List (T)", "drama-list/drama-start-with-t"),
-                Pair("Drama List (U)", "drama-list/drama-start-with-u"),
-                Pair("Drama List (V)", "drama-list/drama-start-with-v"),
-                Pair("Drama List (W)", "drama-list/drama-start-with-w"),
-                Pair("Drama List (X)", "drama-list/drama-start-with-x"),
-                Pair("Drama List (Y)", "drama-list/drama-start-with-y"),
-                Pair("Drama List (Z)", "drama-list/drama-start-with-z"),
-            ),
-        )
+class GenreFilter :
+    UriPartFilter(
+        "Genre",
+        arrayOf(
+            Pair("All", ""),
+            Pair("Action", "action"),
+            Pair("Adventure", "adventure"),
+            Pair("Business", "business"),
+            Pair("Comedy", "comedy"),
+            Pair("Crime", "crime"),
+            Pair("Documentary", "documentary"),
+            Pair("Drama", "drama"),
+            Pair("Family", "family"),
+            Pair("Fantasy", "fantasy"),
+            Pair("Food", "food"),
+            Pair("Historical", "historical"),
+            Pair("Horror", "horror"),
+            Pair("Law", "law"),
+            Pair("Life", "life"),
+            Pair("Mature", "mature"),
+            Pair("Medical", "medical"),
+            Pair("Melodrama", "melodrama"),
+            Pair("Military", "military"),
+            Pair("Music", "music"),
+            Pair("Mystery", "mystery"),
+            Pair("Political", "political"),
+            Pair("Psychological", "psychological"),
+            Pair("Romance", "romance"),
+            Pair("Sci-Fi", "sci-fi"),
+            Pair("Sitcom", "sitcom"),
+            Pair("Sports", "sports"),
+            Pair("Supernatural", "supernatural"),
+            Pair("Thriller", "thriller"),
+            Pair("War", "war"),
+            Pair("Wuxia", "wuxia"),
+            Pair("Youth", "youth"),
+        ),
+    )
+
+internal const val POPULAR_PATH = "most-popular-drama"
+internal const val LATEST_PATH = "recently-added-drama"
+
+internal fun getFilterList() = AnimeFilterList(
+    AnimeFilter.Header("Text search ignores filters"),
+    AnimeFilter.Header("Only one filter applies: genre, then country, then category"),
+    GenreFilter(),
+    CountryFilter(),
+    CategoryFilter(),
+)
+
+/** The listing path the filters select: a genre, else a country, else the category. */
+internal fun AnimeFilterList.toListingPath(): String {
+    val genre = firstInstanceOrNull<GenreFilter>()?.toUriPart().orEmpty()
+    if (genre.isNotEmpty()) return "genres/$genre"
+    val country = firstInstanceOrNull<CountryFilter>()?.toUriPart().orEmpty()
+    if (country.isNotEmpty()) return "country/$country"
+    return firstInstanceOrNull<CategoryFilter>()?.toUriPart() ?: POPULAR_PATH
 }
