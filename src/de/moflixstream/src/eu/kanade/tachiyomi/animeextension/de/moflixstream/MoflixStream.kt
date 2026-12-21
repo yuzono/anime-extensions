@@ -322,7 +322,7 @@ abstract class MoflixStream :
         private val SLUG_REGEX = Regex("[^\\p{L}\\p{N}]+")
 
         private const val PREF_SERVER_KEY = "preferred_server"
-        private const val PREF_SERVER_DEFAULT = "vidara"
+        private const val PREF_SERVER_DEFAULT = "byse"
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
