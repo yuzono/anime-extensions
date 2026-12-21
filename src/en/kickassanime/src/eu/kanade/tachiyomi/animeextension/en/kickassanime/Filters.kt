@@ -2,9 +2,10 @@ package eu.kanade.tachiyomi.animeextension.en.kickassanime
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import keiyoushi.utils.firstInstance
 import java.util.Calendar
 
-object KickAssAnimeFilters {
+object Filters {
     open class QueryPartFilter(
         displayName: String,
         val vals: Array<Pair<String, String>>,
@@ -59,8 +60,7 @@ object KickAssAnimeFilters {
     }
 
     internal fun getSearchParameters(filters: AnimeFilterList): FilterSearchParams {
-        val genre = filters.filterIsInstance<GenreFilter>()
-            .first()
+        val genre = filters.firstInstance<GenreFilter>()
             .state.mapNotNull { format ->
                 if (format.state) {
                     KickAssAnimeFiltersData.GENRE.find { it.first == format.name }!!.second
