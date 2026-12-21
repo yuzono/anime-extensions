@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Cycity"
-    versionCode = 4
+    versionCode = 5
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "次元城动漫"

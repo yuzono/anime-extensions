@@ -62,8 +62,8 @@ abstract class LuciferDonghua : AnimeStream() {
 
     override fun getEpisodeNumber(epNum: String) = epNum.replace("[4K]", "").trim().substringBefore(" ").toFloatOrNull() ?: 0F
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        var episodeList = super.episodeListParse(response)
+    override fun episodesParse(response: Response): List<SEpisode> {
+        var episodeList = super.episodesParse(response)
         if (preferences.ignorePreview && episodeList.size > 2) {
             episodeList = episodeList.sortedByDescending { it.episode_number }
             if (episodeList[0].date_upload < episodeList[1].date_upload) {

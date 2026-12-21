@@ -2,11 +2,13 @@ package eu.kanade.tachiyomi.animeextension.en.animesogo
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoTheme
-import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoThemeFilters
-import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoThemeFilters.addListQueryParameter
-import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoThemeFilters.addQueryParameterIfNotEmpty
+import eu.kanade.tachiyomi.multisrc.anikototheme.Filters
+import eu.kanade.tachiyomi.multisrc.anikototheme.Filters.addListQueryParameter
+import eu.kanade.tachiyomi.multisrc.anikototheme.Filters.addQueryParameterIfNotEmpty
+import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -36,12 +38,9 @@ abstract class AnimeSogo :
 
     // =================== Server Name Mapping =============================
 
-    override fun extractBaseServerName(rawName: String): String {
-        val base = super.extractBaseServerName(rawName)
-        return when (base) {
-            "Server" -> "Kiwi-Stream"
-            else -> base
-        }
+    override fun extractBaseServerName(rawName: String): String = when (val base = super.extractBaseServerName(rawName)) {
+        "Server" -> "Kiwi-Stream"
+        else -> base
     }
 
     override fun getServerDisplayName(serverName: String): String = when {
@@ -87,11 +86,11 @@ abstract class AnimeSogo :
 
     // =================== Search Override =================================
 
-    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
-        val params = AnikotoThemeFilters.getSearchParameters(filters)
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+        val params = Filters.getSearchParameters(filters)
         val vrf = if (query.isNotBlank()) vrfEncrypt(query) else ""
 
-        return baseUrl.toHttpUrl().newBuilder().apply {
+        val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("filter")
             addQueryParameter("keyword", query)
             addQueryParameter("page", page.toString())
@@ -106,6 +105,8 @@ abstract class AnimeSogo :
             addListQueryParameter("rating", params.ratings.map { it.lowercase().replace("-", "_") })
             addQueryParameterIfNotEmpty("sort", params.sort)
         }.build().toString()
+
+        return GET(url, docHeaders, cacheControl)
     }
 
     // =================== Thumbnail Override ==============================

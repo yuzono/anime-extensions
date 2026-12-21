@@ -99,7 +99,7 @@ abstract class Okanime :
     ): SAnimeUpdate {
         val document = client.get(baseUrl + anime.url).useAsJsoup()
         return SAnimeUpdate(
-            anime = if (fetchDetails) animeDetailsParse(document) else anime,
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
             episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
         )
     }

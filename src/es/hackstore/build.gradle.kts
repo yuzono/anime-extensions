@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Hackstore"
-    versionCode = 46
+    versionCode = 48
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "es"

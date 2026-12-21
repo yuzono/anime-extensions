@@ -178,11 +178,14 @@ abstract class AnimeSuge :
     // mapper API for extra servers when the url also carries mal/slug/ts, so they are left out on purpose.
     private fun episodeFromElement(element: Element, animeUrl: String): SEpisode {
         val epNum = element.text().ifEmpty { element.attr("data-slug") }
+        // Untitled episodes carry "Episode <num>" as their title
         val epTitle = element.attr("title").ifBlank { element.attr("data-num") }.trim()
+            .takeUnless { it == epNum || it.equals("Episode $epNum", ignoreCase = true) }
+            .orEmpty()
 
         return SEpisode.create().apply {
             url = "${element.attr("data-ids")}&epurl=$animeUrl/ep-$epNum"
-            name = "Episode $epNum" + if (useEpisodeTitles && epTitle.isNotEmpty() && epTitle != epNum) ": $epTitle" else ""
+            name = "Episode $epNum" + if (useEpisodeTitles && epTitle.isNotEmpty()) ": $epTitle" else ""
             episode_number = epNum.toFloatOrNull() ?: 0f
             date_upload = (element.attr("data-timestamp").toLongOrNull() ?: 0L) * 1000L
             fillermark = isFiller(element)

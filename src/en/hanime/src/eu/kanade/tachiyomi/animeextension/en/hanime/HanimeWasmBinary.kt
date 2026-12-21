@@ -62,10 +62,11 @@ object HanimeWasmBinary {
      * delay between attempts to allow transient network issues to resolve.
      *
      * @param client OkHttp client to use for HTTP requests.
+     * @param userAgent The source's User-Agent, sent with every request.
      * @return The raw WASM binary bytes.
      * @throws WasmExtractionException if the binary cannot be extracted after all retries.
      */
-    suspend fun fetchWasmBinary(client: OkHttpClient): ByteArray {
+    suspend fun fetchWasmBinary(client: OkHttpClient, userAgent: String): ByteArray {
         var lastException: Exception? = null
         repeat(MAX_FETCH_RETRIES) { attempt ->
             val attemptNum = attempt + 1
@@ -73,11 +74,11 @@ object HanimeWasmBinary {
             try {
                 return withContext(Dispatchers.IO) {
                     Log.d(TAG, "fetchWasmBinary: fetching homepage $HANIME_HOME")
-                    val html = fetchPage(client, HANIME_HOME)
+                    val html = fetchPage(client, HANIME_HOME, userAgent)
                     val vendorJsUrl = extractVendorJsUrl(html)
                         ?: throw WasmExtractionException("Could not find vendor.js URL in hanime.tv HTML")
                     Log.d(TAG, "fetchWasmBinary: resolved vendor.js URL: $vendorJsUrl")
-                    val vendorJs = fetchPage(client, vendorJsUrl)
+                    val vendorJs = fetchPage(client, vendorJsUrl, userAgent)
                     extractWasmFromVendorJs(vendorJs)
                 }
             } catch (e: Exception) {
@@ -203,14 +204,15 @@ object HanimeWasmBinary {
      *
      * @param client OkHttp client to use.
      * @param url The URL to fetch.
+     * @param userAgent The User-Agent to send.
      * @return The response body as a string.
      * @throws WasmExtractionException on HTTP failure or empty body.
      */
-    private fun fetchPage(client: OkHttpClient, url: String): String {
+    private fun fetchPage(client: OkHttpClient, url: String, userAgent: String): String {
         Log.d(TAG, "fetchPage: requesting URL: $url")
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36")
+            .header("User-Agent", userAgent)
             .header("Accept", "text/html,application/javascript,*/*")
             .build()
 

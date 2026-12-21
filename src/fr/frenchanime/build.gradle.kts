@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "French Anime"
-    versionCode = 35
+    versionCode = 36
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "datalifeengine"
 
     source {
