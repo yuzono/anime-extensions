@@ -203,7 +203,7 @@ abstract class Hentaijk :
             Hoster(
                 hosterUrl = hoster.hosterUrl,
                 hosterName = hoster.hosterName,
-                internalData = if (index == 0 && hoster.internalData == PLAYER) FIRST_PLAYER else hoster.internalData,
+                internalData = hoster.internalData,
                 lazy = index >= EAGER_HOSTERS,
             )
         }
@@ -224,12 +224,7 @@ abstract class Hentaijk :
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val url = hoster.hosterUrl
-        if (hoster.internalData == PLAYER || hoster.internalData == FIRST_PLAYER) {
-            // Its stream url expires, so it is read from the player page when played. Anikku only
-            // auto-plays such a video when it is preferred, so the first hoster's is.
-            val video = Video(videoTitle = hoster.hosterName, internalData = url, preferred = hoster.internalData == FIRST_PLAYER)
-            return listOf(video)
-        }
+        if (hoster.internalData == PLAYER) return playerVideoList(url, hoster.hosterName)
         val host = Host.entries.firstOrNull { it.name == hoster.internalData } ?: return emptyList()
         val lang = if (hoster.hosterName.endsWith(LATINO_SUFFIX)) LATINO_SUFFIX.trim() else ""
         val prefix = lang.takeIf(String::isNotEmpty)?.let { "$it " }.orEmpty()
@@ -250,11 +245,11 @@ abstract class Hentaijk :
         Host.OKRU, Host.STREAMWISH, Host.MEGA -> emptyList()
     }
 
-    override suspend fun fetchResolvedVideo(video: Video): Video? {
-        val playerUrl = video.internalData.takeIf(String::isNotEmpty) ?: return video
+    // The player page signs its stream url for a few hours, so it is read when the hoster loads
+    private suspend fun playerVideoList(playerUrl: String, name: String): List<Video> {
         val page = client.get(playerUrl, CacheControl.FORCE_NETWORK).use { it.body.string() }
-        val streamUrl = STREAM_REGEX.find(page)?.groupValues?.get(1) ?: return null
-        return video.copy(videoUrl = streamUrl, headers = headers, initialized = true)
+        val streamUrl = STREAM_REGEX.find(page)?.groupValues?.get(1) ?: return emptyList()
+        return listOf(Video(videoUrl = streamUrl, videoTitle = name, headers = headers, initialized = true))
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
@@ -312,7 +307,6 @@ abstract class Hentaijk :
 
     companion object {
         private const val PLAYER = "player"
-        private const val FIRST_PLAYER = "first_player"
         private const val LANG_LATINO = 3
         private const val LATINO_SUFFIX = " [LAT]"
         private const val EAGER_HOSTERS = 3
