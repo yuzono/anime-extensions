@@ -100,8 +100,9 @@ abstract class EnNovelas :
     private fun animeFromElement(element: Element) = SAnime.create().apply {
         setUrlWithoutDomain(element.absUrl("href"))
         title = element.attr("title").ifEmpty { element.selectFirst(".title")!!.text() }
+        // Listings use "background-image:url(...)", search results a plain URL.
         thumbnail_url = element.selectFirst("[data-img]")?.attr("data-img")
-            ?.substringAfter("url(", "")
+            ?.substringAfter("url(")
             ?.substringBefore(")")
             ?.takeIf(String::isNotEmpty)
     }
