@@ -12,15 +12,16 @@ yuzono {
 
     source {
         lang = "en"
-        baseUrl {
-            mirrors(
-                "https://anisnatch.cz",
-                "https://anisnatch.top",
-            )
-        }
+        baseUrl = "https://anisnatch.cz"
+    }
+
+    deeplink {
+        path("/anime/..*")
+        path("/watch/..*")
     }
 }
 
 dependencies {
-    implementation(project(":lib:universalextractor"))
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:megaplayextractor"))
 }
