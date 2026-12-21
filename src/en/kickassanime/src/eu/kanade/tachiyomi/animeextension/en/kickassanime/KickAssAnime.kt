@@ -289,7 +289,7 @@ abstract class KickAssAnime :
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (query.startsWith("https://")) {
             val url = query.toHttpUrl()
-            if (url.host != SEARCH_BASE_URL.toHttpUrl().host) {
+            if (url.host != SEARCH_BASE_URL.toHttpUrl().host && url.host !in OLD_HOSTS) {
                 throw Exception("Unsupported url")
             }
             val slug = url.pathSegments.getOrNull(0)?.takeIf(String::isNotBlank)
@@ -356,14 +356,17 @@ abstract class KickAssAnime :
     }
 
     companion object {
-        // KAA has .lt domain as primary, and others are redirects.
+        // KAA has .al domain as primary, and others are redirects.
         // This change is necessary as it forces all search traffic to go through primary domain to ensure all domains have searching abilities.
 
         /**
          * Only the primary URL does the search, other domains are redirects to it.
          * Keep in sync with the default base URL and the deeplink host in build.gradle.kts.
          */
-        private const val SEARCH_BASE_URL = "https://kaa.lt"
+        private const val SEARCH_BASE_URL = "https://kaa.al"
+
+        /** Old domains that redirect to the current one, still accepted in deeplinks. */
+        private val OLD_HOSTS = setOf("kaa.lt", "kaa.to")
 
         private val SERVERS = arrayOf("VidStreaming", "CatStream", "BirdStream", "DuckStream")
         private val LOCALE = listOf(
