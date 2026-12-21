@@ -18,8 +18,10 @@ import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.useAsJsoup
+import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import org.jsoup.nodes.Element
 
 @Source
@@ -30,6 +32,9 @@ abstract class Xvideos :
     override val supportsLatest = false
 
     private val preferences by getPreferencesLazy()
+
+    // With the site's session cookie, search results link to /search-video/<token>/<hash> instead of the video page
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = cookieJar(CookieJar.NO_COOKIES)
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage(newVideosUrl(page))
 
@@ -63,10 +68,11 @@ abstract class Xvideos :
     private fun animeFromElement(element: Element): SAnime? {
         val titleLink = element.selectFirst("div.thumb-under p.title a") ?: return null
         return SAnime.create().apply {
-            // Listings may add segments (a listing id, the THUMBNUM placeholder) between the video id and its slug
+            // Listings may add segments (a listing id, the THUMBNUM placeholder) between the video id and its slug.
+            // Other links, such as /search-video/<token>/<hash>, are kept whole: the site redirects them to the video.
             val segments = element.selectFirst("div.thumb-inside div.thumb a")!!.absUrl("href")
                 .toHttpUrl().encodedPathSegments.filter(String::isNotEmpty)
-            url = (if (segments.size > 2) listOf(segments.first(), segments.last()) else segments)
+            url = (if (segments.size > 2 && segments.first().startsWith("video.")) listOf(segments.first(), segments.last()) else segments)
                 .joinToString("/", prefix = "/")
             title = titleLink.ownText()
             thumbnail_url = element.select("div.thumb-inside div.thumb a img").attr("data-src")
