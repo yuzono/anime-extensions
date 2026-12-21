@@ -68,7 +68,21 @@ abstract class Tuktukcinema :
     override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get("$baseUrl/recent/page/$page/").useAsJsoup().toAnimesPage()
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.get(searchAnimeUrl(page, query, filters)).useAsJsoup().toAnimesPage()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val document = client.get(searchAnimeUrl(page, query, filters)).useAsJsoup()
+        if (query.isBlank()) return document.toAnimesPage()
+        // Text search results use their own grid, unlike the filter and listing pages
+        return AnimesPage(
+            document.select("section.tt-catalog div.tt-work-grid > a").map(::searchResultFromElement),
+            document.selectFirst("nav.tt-pages a[rel=next]") != null,
+        )
+    }
+
+    private fun searchResultFromElement(element: Element): SAnime = SAnime.create().apply {
+        title = editTitle(element.selectFirst("bdi")!!.text(), details = true)
+        thumbnail_url = element.selectFirst("img")?.getImageUrl()
+        setUrlWithoutDomain(element.absUrl("href"))
+    }
 
     private fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String = if (query.isNotBlank()) {
         baseUrl.toHttpUrl().newBuilder()
