@@ -141,7 +141,13 @@ abstract class MoflixStream :
         )
     }
 
-    private suspend fun fetchTitle(id: String) = client.get("$apiUrl/titles/$id?load=genres,seasons,primaryVideo").parseAs<TitlePageDto>()
+    private suspend fun fetchTitle(id: String): TitlePageDto {
+        val url = "$apiUrl/titles".toHttpUrl().newBuilder()
+            .addPathSegment(id)
+            .addQueryParameter("load", "genres,seasons,primaryVideo")
+            .build()
+        return client.get(url).parseAs<TitlePageDto>()
+    }
 
     // ============================== Episodes ==============================
     override fun getEpisodeUrl(episode: SEpisode): String {
@@ -276,13 +282,17 @@ abstract class MoflixStream :
         UQLOAD("uqload", "Uqload"),
     }
 
-    // The API names every embed "Mirror <n>", so the server is told apart by its host.
-    private fun serverOf(host: String): Server? = when {
-        "vidara" in host -> Server.VIDARA
-        host == "moflix-stream.link" || "byse" in host || "filemoon" in host -> Server.BYSE
-        "streamtape" in host -> Server.STREAMTAPE
-        "uqload" in host -> Server.UQLOAD
-        else -> null
+    // The API names every embed "Mirror <n>", so the server is told apart by its host. Match the
+    // domain name (the label before the TLD), so mirror TLDs count but lookalike subdomains don't.
+    private fun serverOf(host: String): Server? {
+        if (host == "moflix-stream.link") return Server.BYSE
+        return when (host.substringBeforeLast('.').substringAfterLast('.')) {
+            "vidara" -> Server.VIDARA
+            "byse", "filemoon" -> Server.BYSE
+            "streamtape" -> Server.STREAMTAPE
+            "uqload" -> Server.UQLOAD
+            else -> null
+        }
     }
 
     // ============================== Settings ==============================
