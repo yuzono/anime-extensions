@@ -324,28 +324,28 @@ abstract class Kool :
             .parseAs<SourcesDto>()
             .sources
 
+        val language = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
+        val preferred = preferences.getString(PREF_HOSTER_KEY, PREF_HOSTER_DEFAULT)!!
+        // The player only autoplays from loaded hosters: load the best few now, the rest when picked.
         return sources
             .distinctBy { it.url }
             .mapNotNull { source ->
                 val host = source.url.toHttpUrlOrNull()?.host ?: return@mapNotNull null
-                val label = hostLabel(host) ?: return@mapNotNull null
+                hostLabel(host)?.let { source to it }
+            }
+            .sortedWith(
+                compareByDescending<Pair<SourceDto, String>> { (source, _) -> language in source.languages }
+                    .thenByDescending { (_, label) -> label == preferred },
+            )
+            .mapIndexed { index, (source, label) ->
                 val name = listOfNotNull(
                     source.name,
                     label,
                     source.languages.joinToString("/") { it.uppercase() }.ifEmpty { null },
                     source.quality,
                 ).joinToString(" · ")
-                Hoster(hosterUrl = source.url, hosterName = name, internalData = source.url, lazy = true)
+                Hoster(hosterUrl = source.url, hosterName = name, internalData = source.url, lazy = index >= EAGER_HOSTERS)
             }
-    }
-
-    override fun List<Hoster>.sortHosters(): List<Hoster> {
-        val language = " · ${preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!.uppercase()}"
-        val hoster = " · ${preferences.getString(PREF_HOSTER_KEY, PREF_HOSTER_DEFAULT)!!}"
-        return sortedWith(
-            compareByDescending<Hoster> { it.hosterName.contains(language) }
-                .thenByDescending { it.hosterName.contains(hoster) },
-        )
     }
 
     // ============================ Videos ==================================
@@ -452,6 +452,7 @@ abstract class Kool :
 
         private const val LEGACY_MESSAGE = "Dieser Eintrag stammt aus einer alten Version. Bitte suche ihn erneut und migriere ihn."
 
+        private const val EAGER_HOSTERS = 3
         private const val MAX_CURSORS = 200
         private const val MAX_SEASON_PAGES = 20
         private const val SEASON_CONCURRENCY = 4
