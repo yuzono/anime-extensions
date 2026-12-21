@@ -49,7 +49,9 @@ abstract class Xnxx :
     }
 
     private fun animeFromElement(element: Element): SAnime? {
-        val link = element.selectFirst("div.thumb > a")?.absUrl("href")?.ifEmpty { null } ?: return null
+        val link = element.selectFirst("div.thumb > a")
+            ?.takeIf { it.attr("href").isNotBlank() }
+            ?.absUrl("href")?.ifEmpty { null } ?: return null
         val title = element.selectFirst("div.thumb-under > p > a, div.thumb-under > a.title")?.text()?.ifEmpty { null } ?: return null
         return SAnime.create().apply {
             setUrlWithoutDomain(link)
