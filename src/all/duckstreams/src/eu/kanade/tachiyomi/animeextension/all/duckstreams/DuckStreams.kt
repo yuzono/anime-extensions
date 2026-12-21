@@ -459,7 +459,7 @@ abstract class DuckStreams :
             background_url = background ?: poster
             genre = genres?.takeIf { it.isNotEmpty() }?.joinToString()
             description = metadataDescription(description, releaseInfo, imdbRating)
-            fetch_type = FetchType.Episodes
+            fetch_type = defaultFetchTypeForMediaType(normalizedType)
         }
     }
 
@@ -489,29 +489,87 @@ abstract class DuckStreams :
         fetchDetails: Boolean,
         fetchSeasons: Boolean,
     ): SAnimeSeasonUpdate {
-        val updatedAnime = (if (fetchDetails) fetchAnimeDetails(anime) else anime).apply {
-            fetch_type = FetchType.Episodes
+        val resolved = if (fetchDetails || fetchSeasons) resolveMediaUrl(anime) else null
+        val updatedAnime = if (fetchDetails && resolved != null) {
+            applyMetaToAnime(anime, resolved.media, resolved.meta)
+        } else {
+            anime
         }
-        return SAnimeSeasonUpdate(updatedAnime, emptyList())
+        val seasonList = if (fetchSeasons) {
+            if (resolved != null && resolved.media.type == "series" && resolved.media.season == null) {
+                buildSeasonList(resolved.meta, resolved.media, includeSpecials = preferences.showSpecials)
+            } else {
+                emptyList()
+            }
+        } else {
+            seasons
+        }
+        if (resolved?.media?.type != "series" || resolved.media.season != null) {
+            updatedAnime.fetch_type = FetchType.Episodes
+        }
+        return SAnimeSeasonUpdate(updatedAnime, seasonList)
     }
 
     private suspend fun fetchAnimeDetails(anime: SAnime): SAnime = try {
         val resolved = resolveMediaUrl(anime) ?: return anime
-        val media = resolved.media
-        val meta = resolved.meta
-        anime.apply {
-            if (title.isBlank()) title = meta.name
-            description = metadataDescription(meta.description ?: description, meta.releaseInfo, meta.imdbRating)
-            meta.genres?.takeIf { it.isNotEmpty() }?.let { genre = it.joinToString() }
-            meta.poster?.let { thumbnail_url = it }
-            (meta.background ?: meta.poster)?.let { background_url = it }
-            season_number = media.season?.toDouble() ?: season_number
-            fetch_type = FetchType.Episodes
-        }
+        applyMetaToAnime(anime, resolved.media, resolved.meta)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         anime
+    }
+
+    private fun applyMetaToAnime(anime: SAnime, media: MediaUrl, meta: MetaDto): SAnime = anime.apply {
+        val isSeasonEntry = media.type == "series" && media.season != null
+        if (title.isBlank()) {
+            title = if (isSeasonEntry) {
+                if (media.season == 0) "Specials" else "Season ${media.season}"
+            } else {
+                meta.name
+            }
+        }
+        description = metadataDescription(meta.description ?: description, meta.releaseInfo, meta.imdbRating)
+        meta.genres?.takeIf { it.isNotEmpty() }?.let { genre = it.joinToString() }
+        meta.resolvedAuthor()?.let { author = it }
+        meta.cast?.takeIf { it.isNotEmpty() }?.take(5)?.joinToString()?.let { artist = it }
+        meta.resolvedStatus().takeIf { it != SAnime.UNKNOWN }?.let { status = it }
+        val seasonPoster = media.season?.let { meta.appExtras?.seasonPosters?.get(it.toString()) }
+        (seasonPoster ?: meta.poster)?.let { thumbnail_url = it }
+        (meta.background ?: meta.poster)?.let { background_url = it }
+        season_number = media.season?.toDouble() ?: season_number
+        fetch_type = defaultFetchTypeForMediaType(media.type, hasSeason = media.season != null)
+    }
+
+    private fun buildSeasonList(
+        meta: MetaDto,
+        media: MediaUrl,
+        includeSpecials: Boolean,
+    ): List<SAnime> {
+        val seasonNumbers = buildSeasonNumbers(meta, includeSpecials = includeSpecials)
+            .ifEmpty { listOf(1) }
+        val isStandaloneAnimeEntry = seasonNumbers.size == 1 &&
+            ANIME_ID_PREFIX.containsMatchIn(media.baseId) &&
+            meta.singleSeasonNumber() == null &&
+            meta.name.isNotBlank()
+        return seasonNumbers.map { season ->
+            SAnime.create().apply {
+                title = when {
+                    season == 0 -> "Specials"
+                    isStandaloneAnimeEntry -> meta.name
+                    else -> "Season $season"
+                }
+                url = mediaUrl(media.copy(season = season, episode = null, videoId = null, absoluteEpisode = null))
+                thumbnail_url = meta.appExtras?.seasonPosters?.get(season.toString()) ?: meta.poster
+                background_url = meta.background ?: meta.poster
+                genre = meta.genres?.takeIf { it.isNotEmpty() }?.joinToString()
+                author = meta.resolvedAuthor()
+                artist = meta.cast?.take(5)?.joinToString()?.takeIf(String::isNotBlank)
+                status = meta.resolvedStatus()
+                description = metadataDescription(meta.description, meta.releaseInfo, meta.imdbRating)
+                season_number = season.toDouble()
+                fetch_type = FetchType.Episodes
+            }
+        }
     }
 
     private suspend fun resolveMediaUrl(anime: SAnime): ResolvedMediaIdentity? {
@@ -669,6 +727,8 @@ abstract class DuckStreams :
             media = episodeMedia,
             includeSpecials = preferences.showSpecials,
             episodeOffset = episodeOffset,
+            selectedSeason = media.season,
+            groupBySeason = media.season == null,
         )
         if (preferences.showStreamDiagnostics) {
             val absoluteCount = episodes.count { parseMediaUrl(it.url)?.absoluteEpisode != null }
@@ -684,7 +744,7 @@ abstract class DuckStreams :
                 "No episodes found for ${episodeMedia.describeIdentity()}. " +
                     "Refusing to guess an episode mapping.",
             )
-        }
+        }.reversed()
     }
 
     private suspend fun seriesMeta(type: String, baseId: String): MetaDto? = getMeta(metadataManifestUrl(), type, baseId)

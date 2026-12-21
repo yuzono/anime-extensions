@@ -73,6 +73,16 @@ object AliasListSerializer : JsonTransformingSerializer<List<String>>(ListSerial
     private val ALIAS_LABEL_FIELDS = listOf("name", "title", "label")
 }
 
+internal fun defaultFetchTypeForMediaType(type: String, hasSeason: Boolean = false): FetchType {
+    val normalized = normalizeCatalogMediaType(type) ?: type
+    return if (normalized == "series" && !hasSeason) FetchType.Seasons else FetchType.Episodes
+}
+
+@Serializable
+data class AppExtrasDto(
+    val seasonPosters: Map<String, String>? = null,
+)
+
 @Serializable
 data class MetaDto(
     val id: String = "",
@@ -91,32 +101,55 @@ data class MetaDto(
     val genres: List<String>? = null,
     @Serializable(with = ObjectToListSerializer::class)
     val director: List<String>? = null,
+    @Serializable(with = ObjectToListSerializer::class)
+    val writer: List<String>? = null,
+    @Serializable(with = ObjectToListSerializer::class)
+    val networks: List<String>? = null,
     val cast: List<String>? = null,
     val releaseInfo: String? = null,
+    val status: String? = null,
     val imdbRating: JsonElement? = null,
 
-    // Episodes
+    // Episodes & Seasons
     val videos: List<VideoDto>? = null,
+    @SerialName("app_extras")
+    val appExtras: AppExtrasDto? = null,
 ) {
+    fun resolvedAuthor(): String? = (
+        director?.takeIf { it.isNotEmpty() }
+            ?: writer?.takeIf { it.isNotEmpty() }
+            ?: networks?.takeIf { it.isNotEmpty() }
+        )?.take(5)?.joinToString()?.takeIf(String::isNotBlank)
+
+    fun resolvedStatus(): Int {
+        val rawStatus = this@MetaDto.status?.trim()?.lowercase(Locale.ROOT)
+        when (rawStatus) {
+            "ended", "completed", "canceled", "cancelled", "released" -> return SAnime.COMPLETED
+            "continuing", "returning series", "ongoing", "airing", "in production" -> return SAnime.ONGOING
+        }
+        val release = releaseInfo?.trim().orEmpty()
+        return when {
+            release.isEmpty() -> SAnime.UNKNOWN
+            release.last().isDigit() -> SAnime.COMPLETED
+            release.endsWith("-") || release.endsWith("–") -> SAnime.ONGOING
+            else -> SAnime.UNKNOWN
+        }
+    }
+
     fun toSAnime(): SAnime = SAnime.create().apply {
+        val normalizedType = normalizeCatalogMediaType(type) ?: type
         title = name
-        url = mediaUrl(MediaUrl(normalizeCatalogMediaType(type) ?: type, type, id))
+        url = mediaUrl(MediaUrl(normalizedType, type, id))
         thumbnail_url = poster
         background_url = background ?: poster
 
         genre = genres?.joinToString()
-        author = director?.take(5)?.joinToString()
-        artist = cast?.take(5)?.joinToString()
+        author = resolvedAuthor()
+        artist = cast?.take(5)?.joinToString()?.takeIf(String::isNotBlank)
         description = metadataDescription(this@MetaDto.description, releaseInfo, imdbRating)
-        releaseInfo?.let {
-            status = if (it.lastOrNull()?.isDigit() == true) {
-                SAnime.COMPLETED
-            } else {
-                SAnime.ONGOING
-            }
-        }
+        status = resolvedStatus()
 
-        fetch_type = FetchType.Episodes
+        fetch_type = defaultFetchTypeForMediaType(type)
     }
 }
 
