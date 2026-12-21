@@ -14,7 +14,7 @@ yuzono {
         name = "توك توك سينما"
         lang = "ar"
         baseUrl {
-            custom("https://www.tuktukcinemas.com")
+            custom("https://tuktukcinema.top")
         }
     }
 }
