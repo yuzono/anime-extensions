@@ -136,8 +136,8 @@ abstract class Jable : AniSource() {
             thumbnail_url = anime.thumbnail_url
             val info = doc.select(".info-header")
             title = info.select(".header-left h4").text()
-            author = info.select(".header-left .model")
-                .joinToString { it.select("span[title]").attr("title") }
+            author = info.select(".header-left .model [title]")
+                .joinToString { it.attr("title") }
             genre = doc.select(".tags a").joinToString { it.text() }
             update_strategy = AnimeUpdateStrategy.ONLY_FETCH_ONCE
             status = SAnime.COMPLETED
