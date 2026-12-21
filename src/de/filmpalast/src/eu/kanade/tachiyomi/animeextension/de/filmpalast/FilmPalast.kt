@@ -98,12 +98,29 @@ abstract class FilmPalast :
     private fun animeDetailsParse(document: Document) = SAnime.create().apply {
         title = document.selectFirst("h2.bgDark")!!.text()
         thumbnail_url = document.selectFirst("img.cover2")?.absUrl("src")
-        genre = document.select("#detail-content-list > li:nth-child(2) > span > a").joinToString { it.text() }
-        description = document.selectFirst("#detail-content-list > li:nth-child(3) > span")?.text()
-        author = document.select("#detail-content-list > li:nth-child(4) > span > a").joinToString { it.text() }
+        genre = document.detailLinks("Genre")
+        author = document.detailLinks("Regie")
+        artist = document.detailLinks("Schauspieler")
+        description = buildString {
+            document.selectFirst("#detail-content-list span[itemprop=description]")?.text()?.let(::append)
+            val info = document.selectFirst("#detail-content-list > li")?.text().orEmpty()
+            listOfNotNull(
+                RELEASE_REGEX.find(info)?.let { "Veröffentlicht: ${it.groupValues[1]}" },
+                RUNTIME_REGEX.find(info)?.let { "Spielzeit: ${it.groupValues[1]}" },
+            ).takeIf { it.isNotEmpty() }?.let {
+                if (isNotEmpty()) append("\n\n")
+                append(it.joinToString("\n"))
+            }
+        }.takeIf(String::isNotEmpty)
         status = if (document.isSeries()) SAnime.UNKNOWN else SAnime.COMPLETED
         initialized = true
     }
+
+    private fun Document.detailLinks(label: String): String? = select("#detail-content-list > li:has(> p:contains($label)) > span > a")
+        .map { it.text() }
+        .filter(String::isNotEmpty)
+        .joinToString()
+        .takeIf(String::isNotEmpty)
 
     // ============================== Episodes ==============================
 
@@ -243,6 +260,8 @@ abstract class FilmPalast :
 
     companion object {
         private const val SERIES_EPISODE_SELECTOR = "ul.staffelEpisodenList a.getStaffelStream[href]"
+        private val RELEASE_REGEX = Regex("""Veröffentlicht:\s*(\d{4})""")
+        private val RUNTIME_REGEX = Regex("""Spielzeit:\s*(\d+\s*min)""")
         private val EPISODE_REGEX = Regex("""\bS(\d+)E(\d+)$""", RegexOption.IGNORE_CASE)
 
         private const val PREF_HOSTER_KEY = "pref_hoster"
