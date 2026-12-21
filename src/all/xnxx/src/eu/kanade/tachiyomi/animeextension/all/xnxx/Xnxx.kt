@@ -76,12 +76,13 @@ abstract class Xnxx :
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ) = SAnimeUpdate(
-        anime = if (fetchDetails) animeDetailsParse(client.get(baseUrl + anime.url).asJsoup()) else anime,
+        anime = if (fetchDetails) animeDetailsParse(client.get(baseUrl + anime.url).asJsoup(), anime.url) else anime,
         episodes = if (fetchEpisodes) listOf(episodeFromAnime(anime)) else episodes,
     )
 
-    private fun animeDetailsParse(document: Document): SAnime {
+    private fun animeDetailsParse(document: Document, url: String): SAnime {
         val anime = SAnime.create()
+        anime.url = url
         anime.title = document.select("#video-content-metadata > div.clear-infobar strong").text()
         anime.author = document.select("#video-content-metadata > div.clear-infobar span a").text()
         anime.description = document.select("#video-content-metadata > p").text().replace("\n", "")
