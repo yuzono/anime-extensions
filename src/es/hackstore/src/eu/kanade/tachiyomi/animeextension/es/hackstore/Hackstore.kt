@@ -21,6 +21,7 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -100,8 +101,9 @@ abstract class Hackstore :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        val document = client.get(getAnimeUrl(anime)).useAsJsoup()
-        val isMovie = anime.url.startsWith("/peliculas/")
+        val document = client.get(getAnimeUrl(anime), CacheControl.FORCE_NETWORK).useAsJsoup()
+        // Older urls redirect, so the page itself tells a movie from a series
+        val isMovie = document.selectFirst(".serieee") == null
         return SAnimeUpdate(
             anime = if (fetchDetails) {
                 (if (isMovie) movieDetailsParse(document) else seriesDetailsParse(document)).apply { url = anime.url }
@@ -186,7 +188,7 @@ abstract class Hackstore :
     // ============================ Video Links =============================
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.get(getEpisodeUrl(episode)).useAsJsoup()
+        val document = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
         val audioLabels = document.select("a[data-language-target]")
             .associate { it.attr("data-language-target") to it.text() }
 
