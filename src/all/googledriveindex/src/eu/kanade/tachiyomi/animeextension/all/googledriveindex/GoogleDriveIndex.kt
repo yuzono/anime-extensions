@@ -27,14 +27,14 @@ import keiyoushi.utils.firstInstance
 import keiyoushi.utils.formatBytes
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.toJsonString
 import keiyoushi.utils.useAsJsoup
 import okhttp3.Credentials
+import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
@@ -49,6 +49,9 @@ abstract class GoogleDriveIndex :
 
     // Next-page token of each list, so popular and search don't continue each other
     private val pageTokens = ConcurrentHashMap<String, String>()
+
+    // Hosts running an older worker, which only reads form bodies
+    private val formHosts: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     override val supportsLatest = false
 
@@ -90,16 +93,15 @@ abstract class GoogleDriveIndex :
         val pageToken = if (page == 1) "" else pageTokens[tokenKey].orEmpty()
         val popHeaders = headers.newBuilder()
             .add("Accept", "*/*")
-            .add("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             .add("Host", driveUrl.toHttpUrl().host)
             .add("Origin", "https://${driveUrl.toHttpUrl().host}")
             .add("Referer", driveUrl.asReferer())
             .add("X-Requested-With", "XMLHttpRequest")
             .build()
 
-        val popBody = "password=&page_token=$pageToken&page_index=${page - 1}".toRequestBody(FORM_MEDIA_TYPE)
+        val listRequest = IndexRequest(password = "", pageToken = pageToken, pageIndex = page - 1)
 
-        return parsePage(client.post(driveUrl, popHeaders, popBody), driveUrl, tokenKey)
+        return parsePage(postIndex(driveUrl.toHttpUrl(), popHeaders, listRequest), driveUrl, tokenKey)
     }
 
     // =============================== Search ===============================
@@ -125,22 +127,21 @@ abstract class GoogleDriveIndex :
         val pageToken = if (page == 1) "" else pageTokens[tokenKey].orEmpty()
         val searchHeaders = headers.newBuilder()
             .add("Accept", "*/*")
-            .add("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             .add("Host", serverUrl.toHttpUrl().host)
             .add("Origin", "https://${serverUrl.toHttpUrl().host}")
             .add("X-Requested-With", "XMLHttpRequest")
 
         val (url, body) = if (query.isBlank()) {
             searchHeaders.add("Referer", serverUrl.asReferer())
-            serverUrl.toHttpUrl() to "password=&page_token=$pageToken&page_index=${page - 1}".toRequestBody(FORM_MEDIA_TYPE)
+            serverUrl.toHttpUrl() to IndexRequest(password = "", pageToken = pageToken, pageIndex = page - 1)
         } else {
             val cleanQuery = URLEncoder.encode(query, "UTF-8")
             val searchUrl = "https://${serverUrl.toHttpUrl().hostAndCred()}/${serverUrl.toHttpUrl().pathSegments[0]}search"
             searchHeaders.add("Referer", "$searchUrl?q=$cleanQuery")
-            searchUrl.toHttpUrl() to "q=$cleanQuery&page_token=$pageToken&page_index=${page - 1}".toRequestBody(FORM_MEDIA_TYPE)
+            searchUrl.toHttpUrl() to IndexRequest(q = query, pageToken = pageToken, pageIndex = page - 1)
         }
 
-        return parsePage(client.post(url, searchHeaders.build(), body), url.toString(), tokenKey)
+        return parsePage(postIndex(url, searchHeaders.build(), body), url.toString(), tokenKey)
     }
 
     private fun addSinglePage(inputUrl: String): AnimesPage {
@@ -218,21 +219,24 @@ abstract class GoogleDriveIndex :
         val idParsed = parsed.url.parseAs<IdUrl>()
         val id2pathHeaders = headers.newBuilder()
             .add("Accept", "*/*")
-            .add("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             .add("Host", idParsed.url.toHttpUrl().host)
             .add("Origin", "https://${idParsed.url.toHttpUrl().host}")
             .add("Referer", URLEncoder.encode(idParsed.referer, "UTF-8"))
             .add("X-Requested-With", "XMLHttpRequest")
             .build()
 
-        val postBody = "id=${idParsed.id}".toRequestBody(FORM_MEDIA_TYPE)
-        val slug = client.post(idParsed.url + "id2path", id2pathHeaders, postBody).use { it.body.string() }
+        val path = postIndex((idParsed.url + "id2path").toHttpUrl(), id2pathHeaders, IndexRequest(id = idParsed.id))
+            .use { it.body.string() }
 
-        return LinkData(
-            idParsed.type,
-            idParsed.url + slug,
-            parsed.info,
-        )
+        // Current workers answer {"path": "/<n>:/<path>"}, older ones the bare path within the drive
+        val url = if (path.isJson()) {
+            val fullPath = path.parseAs<IdPath>().path ?: throw Exception("File not found")
+            idParsed.url.substringBeforeLast("/") + fullPath
+        } else {
+            idParsed.url + path
+        }
+
+        return LinkData(idParsed.type, url, parsed.info)
     }
 
     private suspend fun fetchDetails(anime: SAnime, linkData: LinkData): SAnime {
@@ -245,17 +249,16 @@ abstract class GoogleDriveIndex :
         while (newToken != null) {
             val popHeaders = headers.newBuilder()
                 .add("Accept", "*/*")
-                .add("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 .add("Host", linkData.url.toHttpUrl().host)
                 .add("Origin", "https://${linkData.url.toHttpUrl().host}")
                 .add("Referer", URLEncoder.encode(linkData.url, "UTF-8"))
                 .add("X-Requested-With", "XMLHttpRequest")
                 .build()
 
-            val popBody = "password=&page_token=$newToken&page_index=$newPageIndex".toRequestBody(FORM_MEDIA_TYPE)
+            val listRequest = IndexRequest(password = "", pageToken = newToken, pageIndex = newPageIndex)
 
-            val parsed = client.post(linkData.url, popHeaders, popBody)
-                .parseAs<ResponseData> { it.decrypt() }
+            val parsed = postIndex(linkData.url.toHttpUrl(), popHeaders, listRequest)
+                .parseAs<ResponseData> { it.decodeIndex() }
 
             parsed.data.files.forEach { item ->
                 if (item.mimeType.startsWith("image/") && item.name.startsWith("cover", true)) {
@@ -316,17 +319,16 @@ abstract class GoogleDriveIndex :
                 while (newToken != null) {
                     val popHeaders = headers.newBuilder()
                         .add("Accept", "*/*")
-                        .add("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                         .add("Host", url.toHttpUrl().host)
                         .add("Origin", "https://${url.toHttpUrl().host}")
                         .add("Referer", URLEncoder.encode(url, "UTF-8"))
                         .add("X-Requested-With", "XMLHttpRequest")
                         .build()
 
-                    val popBody = "password=&page_token=$newToken&page_index=$newPageIndex".toRequestBody(FORM_MEDIA_TYPE)
+                    val listRequest = IndexRequest(password = "", pageToken = newToken, pageIndex = newPageIndex)
 
-                    val parsed = client.post(url, popHeaders, popBody)
-                        .parseAs<ResponseData> { it.decrypt() }
+                    val parsed = postIndex(url.toHttpUrl(), popHeaders, listRequest)
+                        .parseAs<ResponseData> { it.decodeIndex() }
 
                     parsed.data.files.forEach { item ->
                         if (item.mimeType.endsWith("folder")) {
@@ -433,6 +435,27 @@ abstract class GoogleDriveIndex :
 
     private fun joinUrl(path1: String, path2: String): String = path1.removeSuffix("/") + "/" + path2.removePrefix("/")
 
+    /** Current workers take a JSON body; older ones only read form bodies and fail on JSON with a 5xx. */
+    private suspend fun postIndex(url: HttpUrl, headers: Headers, request: IndexRequest): Response {
+        if (url.host !in formHosts) {
+            val response = client.post(url, headers, request.toJsonRequestBody(), ensureSuccess = false)
+            if (response.code < 500) {
+                if (!response.isSuccessful) {
+                    response.close()
+                    throw Exception("HTTP error ${response.code}")
+                }
+                return response
+            }
+            response.close()
+        }
+        return client.post(url, headers, request.toFormBody()).also { formHosts.add(url.host) }
+    }
+
+    private fun String.isJson(): Boolean = trimStart().startsWith("{")
+
+    // Older workers obfuscate their responses, current ones answer plain JSON
+    private fun String.decodeIndex(): String = if (isJson()) this else decrypt()
+
     private fun String.decrypt(): String = Base64.decode(this.reversed().substring(24, this.length - 20), Base64.DEFAULT).toString(Charsets.UTF_8)
 
     private fun String.addSuffix(suffix: String): String = if (this.endsWith(suffix)) {
@@ -465,11 +488,13 @@ abstract class GoogleDriveIndex :
 
     private fun parsePage(response: Response, url: String, tokenKey: String): AnimesPage {
         val referer = response.request.header("Referer")
-        val parsed = response.parseAs<ResponseData> { it.decrypt() }
+        val parsed = response.parseAs<ResponseData> { it.decodeIndex() }
         val animeList = mutableListOf<SAnime>()
         val isSearch = url.endsWith(":search")
 
         parsed.data.files.forEach { item ->
+            // The worker can't find the path of a search hit outside its drives
+            if (isSearch && item.rootIdx == OUTSIDE_ROOTS) return@forEach
             if (item.mimeType.endsWith("folder")) {
                 animeList.add(
                     SAnime.create().apply {
@@ -583,7 +608,7 @@ abstract class GoogleDriveIndex :
         private const val TRIM_ANIME_NAME_KEY = "trim_anime_name"
         private const val TRIM_ANIME_NAME_DEFAULT = true
 
-        private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded".toMediaType()
+        private const val OUTSIDE_ROOTS = -2
 
         private val SEASON_INFO_REGEX = Regex("""(\([\s\w-]+\))(?: ?\[[\s\w-]+\])?${'$'}""")
 
