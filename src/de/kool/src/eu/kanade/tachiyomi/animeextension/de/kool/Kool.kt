@@ -98,7 +98,8 @@ abstract class Kool :
             val filterParams = if (catalog == Catalog.LIVE) {
                 listOf("group" to filterList.firstInstance<CountryFilter>().value)
             } else {
-                genres.map { "genre" to it } + listOf(
+                listOf(
+                    "genre" to genres.joinToString(","),
                     "year" to filterList.firstInstance<YearFilter>().value,
                     "with_original_language" to filterList.firstInstance<OriginalLanguageFilter>().value,
                 )
@@ -388,9 +389,10 @@ abstract class Kool :
         host.contains("lulu") -> "Lulu"
         host.contains("mixdrop") || host.contains("m1xdrop") || host.contains("miixdrop") -> "MixDrop"
         host.contains("streamtape") -> "Streamtape"
-        // Every Vidoza file now answers 404.
-        host.contains("vidoza") -> null
-        else -> host.removePrefix("www.").substringBefore('.').replaceFirstChar { it.uppercase() }
+        host.contains("supervideo") -> "Supervideo"
+        host.contains("vidsonic") -> "Vidsonic"
+        // Vidoza (every file 404s) and unknown hosts, which would go to the WebView extractor.
+        else -> null
     }
 
     // ============================ Utilities ===============================
@@ -406,12 +408,20 @@ abstract class Kool :
 
         companion object {
             fun parse(url: String): Ref {
-                if ("_id=" in url) {
-                    val legacy = (url.toHttpUrlOrNull() ?: "https://www.kool.to/${url.removePrefix("/")}".toHttpUrl())
-                    val id = legacy.queryParameter("_id")?.takeIf { it.isNotEmpty() } ?: throw Exception(LEGACY_MESSAGE)
-                    return when (legacy.queryParameter("type")) {
+                // Old entries: titles were `/data/watch/?_id=…&type=…`, episodes `…?id=…&type=…` (+ `&season=…&ep=…`).
+                val legacy = url.toHttpUrlOrNull() ?: "https://www.kool.to/${url.removePrefix("/")}".toHttpUrlOrNull()
+                val type = legacy?.queryParameter("type")
+                if (type != null) {
+                    val id = (legacy.queryParameter("_id") ?: legacy.queryParameter("id"))
+                        ?.takeIf { it.isNotEmpty() } ?: throw Exception(LEGACY_MESSAGE)
+                    return when (type) {
                         "movie" -> Ref(MOVIE, id)
-                        "series" -> Ref(SERIES, id)
+                        "series" -> Ref(
+                            SERIES,
+                            id,
+                            legacy.queryParameter("season")?.toIntOrNull(),
+                            legacy.queryParameter("ep")?.toIntOrNull(),
+                        )
                         else -> throw Exception(LEGACY_MESSAGE)
                     }
                 }
