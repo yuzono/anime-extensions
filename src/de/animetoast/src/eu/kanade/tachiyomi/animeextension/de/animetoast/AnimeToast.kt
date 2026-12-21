@@ -224,8 +224,12 @@ abstract class AnimeToast :
             ?: document.selectFirst("#player-embed a[href]")?.absUrl("href")
             ?: return emptyList()
         val host = embedUrl.toHttpUrlOrNull()?.host ?: return emptyList()
+        // The embed's host decides the extractor, and it can differ from the tab's name.
+        val server = hostKey(host) ?: serverKey(hoster.hosterName)
+        val selection = preferences.getStringSet(PREF_HOSTER_SELECTION_KEY, PREF_HOSTER_SELECTION_DEFAULT)!!
+        if (server !in selection) return emptyList()
         return withContext(Dispatchers.IO) {
-            when (hostKey(host) ?: serverKey(hoster.hosterName)) {
+            when (server) {
                 "voe" -> voeExtractor.videosFromUrl(embedUrl)
                 "fmoon" -> filemoonExtractor.videosFromUrl(embedUrl, headers = headers)
                 "vidm" -> vidMolyExtractor.videosFromUrl(embedUrl)
