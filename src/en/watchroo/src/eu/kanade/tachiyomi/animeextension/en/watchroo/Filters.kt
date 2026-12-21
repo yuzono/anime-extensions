@@ -2,94 +2,103 @@ package eu.kanade.tachiyomi.animeextension.en.watchroo
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import keiyoushi.utils.firstInstanceOrNull
+import okhttp3.HttpUrl
 
-object Filters {
-    open class SelectFilter(
-        name: String,
-        private val vals: Array<Pair<String, String>>,
-        defaultValue: String? = null,
-    ) : AnimeFilter.Select<String>(
-        name,
-        vals.map { it.first }.toTypedArray(),
-        vals.indexOfFirst { it.second == defaultValue }.takeIf { it != -1 } ?: 0,
-    ) {
-        val selected: String
-            get() = vals[state].second
+class TypeFilter : AnimeFilter.Select<String>("Type", arrayOf("Movies", "TV Shows")) {
+    val type get() = if (state == 1) TV else MOVIE
+}
+
+private class Sort(val name: String, val movieKey: String, val tvKey: String, val minVotes: Int?)
+
+private val SORTS = listOf(
+    Sort("Popularity", "popularity.desc", "popularity.desc", null),
+    Sort("Release date", "primary_release_date.desc", "first_air_date.desc", 10),
+    Sort("Rating", "vote_average.desc", "vote_average.desc", 300),
+    Sort("Title", "title.asc", "name.asc", 50),
+)
+
+class SortFilter : AnimeFilter.Select<String>("Sort by", SORTS.map { it.name }.toTypedArray())
+
+class YearFilter : AnimeFilter.Text("Year")
+
+class Genre(name: String, val id: String) : AnimeFilter.CheckBox(name)
+
+open class GenreGroup(name: String, genres: List<Pair<String, String>>) : AnimeFilter.Group<Genre>(name, genres.map { Genre(it.first, it.second) }) {
+    val selectedIds get() = state.filter { it.state }.map { it.id }
+}
+
+class MovieGenreFilter : GenreGroup("Movie genres", MOVIE_GENRES)
+
+class TvGenreFilter : GenreGroup("TV genres", TV_GENRES)
+
+fun getFilters() = AnimeFilterList(
+    AnimeFilter.Header("Filters are ignored when searching by text"),
+    TypeFilter(),
+    SortFilter(),
+    YearFilter(),
+    AnimeFilter.Header("Only the genres of the selected type apply"),
+    MovieGenreFilter(),
+    TvGenreFilter(),
+)
+
+/** Adds the filters' parameters to a TMDB `discover/<type>` url. */
+fun HttpUrl.Builder.applyFilters(type: String, filters: AnimeFilterList, today: String): HttpUrl.Builder = apply {
+    val sort = SORTS[filters.firstInstanceOrNull<SortFilter>()?.state ?: 0]
+    addQueryParameter("sort_by", if (type == MOVIE) sort.movieKey else sort.tvKey)
+    sort.minVotes?.let { addQueryParameter("vote_count.gte", it.toString()) }
+    // Unreleased titles have no stream yet.
+    addQueryParameter(if (type == MOVIE) "primary_release_date.lte" else "first_air_date.lte", today)
+
+    filters.firstInstanceOrNull<YearFilter>()?.state?.trim()?.toIntOrNull()?.let {
+        addQueryParameter(if (type == MOVIE) "primary_release_year" else "first_air_date_year", it.toString())
     }
 
-    open class CheckBoxFilter(
-        name: String,
-        val value: String,
-    ) : AnimeFilter.CheckBox(name)
-
-    open class GenreGroup(
-        name: String,
-        genres: List<GenreVal>,
-    ) : AnimeFilter.Group<CheckBoxFilter>(
-        name,
-        genres.map { CheckBoxFilter(it.name, it.id) },
-    )
-
-    data class GenreVal(val name: String, val id: String)
-
-    class MediaTypeFilter :
-        SelectFilter(
-            "Media Type",
-            arrayOf(
-                Pair("All / Trending", "trending"),
-                Pair("Movies", "movie"),
-                Pair("TV Shows", "tv"),
-            ),
-            "trending",
-        )
-
-    class SortFilter :
-        SelectFilter(
-            "Sort By",
-            arrayOf(
-                Pair("Popularity", "popularity.desc"),
-                Pair("Release Date", "primary_release_date.desc"),
-                Pair("Rating", "vote_average.desc"),
-                Pair("Title", "original_title.asc"),
-            ),
-            "popularity.desc",
-        )
-
-    val GENRES = listOf(
-        GenreVal("Action", "28"),
-        GenreVal("Adventure", "12"),
-        GenreVal("Animation", "16"),
-        GenreVal("Comedy", "35"),
-        GenreVal("Crime", "80"),
-        GenreVal("Documentary", "99"),
-        GenreVal("Drama", "18"),
-        GenreVal("Family", "10751"),
-        GenreVal("Fantasy", "14"),
-        GenreVal("History", "36"),
-        GenreVal("Horror", "27"),
-        GenreVal("Music", "10402"),
-        GenreVal("Mystery", "9648"),
-        GenreVal("Romance", "10749"),
-        GenreVal("Science Fiction", "878"),
-        GenreVal("TV Movie", "10770"),
-        GenreVal("Thriller", "53"),
-        GenreVal("War", "10752"),
-        GenreVal("Western", "37"),
-        GenreVal("Action & Adventure", "10759"),
-        GenreVal("Kids", "10762"),
-        GenreVal("News", "10763"),
-        GenreVal("Reality", "10764"),
-        GenreVal("Sci-Fi & Fantasy", "10765"),
-        GenreVal("Soap", "10766"),
-        GenreVal("Talk", "10767"),
-        GenreVal("War & Politics", "10768"),
-    )
-
-    class GenreFilter : GenreGroup("Genres", GENRES)
-
-    fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        MediaTypeFilter(),
-        SortFilter(),
-        GenreFilter(),
-    )
+    val genres = if (type == MOVIE) {
+        filters.firstInstanceOrNull<MovieGenreFilter>()
+    } else {
+        filters.firstInstanceOrNull<TvGenreFilter>()
+    }?.selectedIds.orEmpty()
+    if (genres.isNotEmpty()) addQueryParameter("with_genres", genres.joinToString(","))
 }
+
+private val MOVIE_GENRES = listOf(
+    "Action" to "28",
+    "Adventure" to "12",
+    "Animation" to "16",
+    "Comedy" to "35",
+    "Crime" to "80",
+    "Documentary" to "99",
+    "Drama" to "18",
+    "Family" to "10751",
+    "Fantasy" to "14",
+    "History" to "36",
+    "Horror" to "27",
+    "Music" to "10402",
+    "Mystery" to "9648",
+    "Romance" to "10749",
+    "Science Fiction" to "878",
+    "TV Movie" to "10770",
+    "Thriller" to "53",
+    "War" to "10752",
+    "Western" to "37",
+)
+
+private val TV_GENRES = listOf(
+    "Action & Adventure" to "10759",
+    "Animation" to "16",
+    "Comedy" to "35",
+    "Crime" to "80",
+    "Documentary" to "99",
+    "Drama" to "18",
+    "Family" to "10751",
+    "Kids" to "10762",
+    "Mystery" to "9648",
+    "News" to "10763",
+    "Reality" to "10764",
+    "Sci-Fi & Fantasy" to "10765",
+    "Soap" to "10766",
+    "Talk" to "10767",
+    "War & Politics" to "10768",
+    "Western" to "37",
+)
