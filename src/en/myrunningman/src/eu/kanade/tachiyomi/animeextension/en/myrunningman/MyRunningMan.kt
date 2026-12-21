@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.parseAs
@@ -23,15 +24,22 @@ import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class MyRunningMan : AniSource() {
 
     override val supportsLatest = true
+
+    // Cloudflare answers with error 1015 when pages are requested too quickly
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 1, period = 2.seconds) { url ->
+        url.host == baseUrl.toHttpUrl().host && !url.encodedPath.startsWith("/assets/")
+    }
 
     private val ajaxHeaders get() = headersBuilder()
         .set("X-Requested-With", "XMLHttpRequest")
@@ -79,7 +87,8 @@ abstract class MyRunningMan : AniSource() {
         val url = "$baseUrl/_search.php".toHttpUrl().newBuilder()
             .addQueryParameter("q", query.trim())
             .build()
-        val animes = client.get(url, ajaxHeaders).parseAs<List<SearchResultDto>>().map {
+        // Results also include guests, whose value is a guest slug
+        val animes = client.get(url, ajaxHeaders).parseAs<List<SearchResultDto>>().filter { it.rmtype == null || it.rmtype == "episode" }.map {
             SAnime.create().apply {
                 this.url = "/ep/${it.value}"
                 title = it.label
@@ -130,12 +139,14 @@ abstract class MyRunningMan : AniSource() {
         artist = row?.select("li > a[href*=guest/]")?.eachText()?.joinToString()?.takeIf(String::isNotEmpty)
         genre = row?.select("li > a[href*=tag/]")?.eachText()?.joinToString()?.takeIf(String::isNotEmpty)
 
-        description = row?.select("p:has(i.fa)")?.eachText()?.joinToString("\n") {
-            when {
-                it.startsWith("Watches") || it.startsWith("Faves") -> it.substringBefore(" (")
-                else -> it
-            }
-        }?.takeIf(String::isNotEmpty)
+        description = row?.select("p:has(i[class*=fa-])")?.eachText()
+            ?.filterNot { it.startsWith("Appearances") || it.startsWith("Tags") }
+            ?.joinToString("\n") {
+                when {
+                    it.startsWith("Watches") || it.startsWith("Faves") -> it.substringBefore(" (")
+                    else -> it
+                }
+            }?.takeIf(String::isNotEmpty)
 
         val comingSoon = document.selectFirst("div.alert:contains(Coming soon)") != null
         status = if (comingSoon) SAnime.ONGOING else SAnime.COMPLETED
@@ -164,7 +175,11 @@ abstract class MyRunningMan : AniSource() {
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(baseUrl + episode.url, CacheControl.FORCE_NETWORK).asJsoup()
-        return document.select("a.changePlayer")
+        val players = document.select("a.changePlayer")
+        if (players.isEmpty() && document.selectFirst("div.alert:contains(log in to watch)") != null) {
+            throw Exception("Log in to myrunningman.com in WebView to watch episodes")
+        }
+        return players
             .mapNotNull { element -> playerOf(element.attr("data-url")) }
             .distinctBy { it.url }
             .map { player ->
@@ -207,7 +222,7 @@ abstract class MyRunningMan : AniSource() {
     private class Player(val name: String, val url: String)
 
     @Serializable
-    class SearchResultDto(val value: String, val label: String)
+    class SearchResultDto(val value: String, val label: String, val rmtype: String? = null)
 
     companion object {
         const val PREFIX_SEARCH = "id:"
