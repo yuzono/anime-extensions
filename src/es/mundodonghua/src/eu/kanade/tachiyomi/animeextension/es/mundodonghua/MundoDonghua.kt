@@ -28,6 +28,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
@@ -137,8 +138,10 @@ abstract class MundoDonghua :
                         }
                     }
                 }
-                if (unpack.contains("fmoon_tab")) {
-                    urls.forEach { url ->
+                // The default player (fmoon_play) is a Byse embed in its own script, without fmoon_tab
+                val fmoonTab = unpack.contains("fmoon_tab")
+                if (fmoonTab || unpack.contains("fmoon_play")) {
+                    urls.filter { fmoonTab || it.isFilemoonUrl() }.forEach { url ->
                         tasks.add {
                             try {
                                 val newHeaders = headers.newBuilder()
@@ -146,7 +149,7 @@ abstract class MundoDonghua :
                                     .add("referer", "$baseUrl/")
                                     .add("Origin", "https://${url.toHttpUrl().host}")
                                     .build()
-                                FilemoonExtractor(client).videosFromUrl(url, prefix = "Filemoon:", headers = newHeaders)
+                                FilemoonExtractor(client).videosFromUrl(url.toEmbedUrl(), prefix = "Filemoon:", headers = newHeaders)
                             } catch (_: Exception) {
                                 emptyList()
                             }
@@ -207,6 +210,19 @@ abstract class MundoDonghua :
         return runBlocking {
             tasks.map { async { it() } }.awaitAll().flatten()
         }
+    }
+
+    // Byse is Filemoon's platform and rotates its hosts
+    private fun String.isFilemoonUrl(): Boolean {
+        val host = toHttpUrlOrNull()?.host ?: return false
+        return host.startsWith("byse") || "filemoon" in host
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
