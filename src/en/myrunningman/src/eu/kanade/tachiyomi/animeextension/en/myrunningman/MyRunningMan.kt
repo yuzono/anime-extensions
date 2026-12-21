@@ -217,7 +217,7 @@ abstract class MyRunningMan : AniSource() {
         private const val STREAMTAPE = "Streamtape"
 
         private const val DOOD_HOST = "dooood.com"
-        private const val MIXDROP_HOST = "mixdroop.bz"
+        private const val MIXDROP_HOST = "mixdrop.ag"
         private const val STREAMTAPE_HOST = "streamtape.com"
 
         private val DATE_FORMAT = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
