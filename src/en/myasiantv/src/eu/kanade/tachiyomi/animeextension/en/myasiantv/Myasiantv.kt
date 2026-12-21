@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.myasiantv
 
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.hlsdash.HlsDashServer
 import aniyomi.lib.playlistutils.PlaylistUtils
 import aniyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -22,6 +23,7 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingMapNotNull
+import keiyoushi.utils.parallelMap
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -318,7 +320,7 @@ abstract class Myasiantv :
                 referer = referer,
                 videoNameGen = { quality -> if (quality == "Video") name else "$name - $quality" },
                 subtitleList = subtitles,
-            )
+            ).parallelMap { video -> if (video.videoUrl == source) video else video.seekable() }
         } else {
             listOf(
                 Video(
@@ -331,7 +333,24 @@ abstract class Myasiantv :
         }
     }
 
-    // Subtitles are optional: a failure drops them, not the videos. Cancellation still propagates.
+    // The multi-quality playlists are fMP4 HLS (EXT-X-MAP, video-only variants with a separate audio playlist),
+    // which the app's FFmpeg can't resume after a seek, so they are played as DASH over loopback.
+    private suspend fun Video.seekable(): Video {
+        val videoHeaders = headers ?: this@Myasiantv.headers
+        val audioUrl = audioTracks.firstOrNull()?.url
+        return nullOnError {
+            val isFmp4 = listOfNotNull(videoUrl, audioUrl).all { url ->
+                client.get(url, videoHeaders, CacheControl.FORCE_NETWORK).use { "#EXT-X-MAP:" in it.body.string() }
+            }
+            if (isFmp4) {
+                copy(videoUrl = HlsDashServer.register(client, videoHeaders, videoUrl, audioUrl), audioTracks = emptyList())
+            } else {
+                null
+            }
+        } ?: this
+    }
+
+    // Subtitles and the DASH wrapping are optional: a failure drops them, not the videos. Cancellation still propagates.
     private inline fun <T> nullOnError(block: () -> T): T? = try {
         block()
     } catch (e: CancellationException) {

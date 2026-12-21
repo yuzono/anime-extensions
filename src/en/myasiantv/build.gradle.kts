@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Myasiantv"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -21,6 +21,7 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:cryptoaes"))
+    implementation(project(":lib:hlsdash"))
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:universalextractor"))
 }
