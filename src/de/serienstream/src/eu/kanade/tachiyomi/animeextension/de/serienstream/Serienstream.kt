@@ -250,7 +250,7 @@ abstract class Serienstream :
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val (knownHoster, language, episodeUrl) = hoster.internalData.split(INTERNAL_DATA_SEPARATOR, limit = 3)
-        val url = resolvePlayUrl(hoster.hosterUrl, episodeUrl)
+        val url = resolvePlayUrl(hoster.hosterUrl, episodeUrl) ?: return emptyList()
         val host = url.toHttpUrlOrNull()?.host.orEmpty()
 
         val hosterName = knownHoster.ifEmpty {
@@ -272,12 +272,14 @@ abstract class Serienstream :
 
     /**
      * The play url redirects to the hoster once the site's player check (Turnstile and Altcha) has been passed in
-     * this session. Otherwise it stays on the site, and only the WebView can pass the check.
+     * this session. Otherwise it stays on the site, and only the WebView can pass the check. A removed link answers
+     * 404 or 410 and gives null.
      */
-    private suspend fun resolvePlayUrl(playUrl: String, episodeUrl: String): String {
+    private suspend fun resolvePlayUrl(playUrl: String, episodeUrl: String): String? {
         val siteHost = baseUrl.toHttpUrl().host
         val pageHeaders = headers.newBuilder().set("Referer", episodeUrl).build()
         val refreshUrl = client.get(playUrl, pageHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { response ->
+            if (response.code == 404 || response.code == 410) return null
             val finalUrl = response.request.url
             if (finalUrl.host != siteHost) return finalUrl.toString()
             META_REFRESH_REGEX.find(response.body.string())?.groupValues?.get(1)
