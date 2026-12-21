@@ -20,13 +20,16 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
@@ -35,12 +38,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Element
-import kotlin.text.ifEmpty
-import kotlin.text.lowercase
 
 @Source
 abstract class PelisForte :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = false
@@ -66,9 +67,13 @@ abstract class PelisForte :
         )
     }
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/todas-las-peliculas/page/$page", headers)
+    // ============================== Popular ===============================
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int) = GET("$baseUrl/todas-las-peliculas/page/$page", headers)
+
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
         val elements = document.select("#movies-a li[id*=post-]")
         val nextPage = document.select(".pagination .nav-links .current ~ a:not(.page-link)").any()
@@ -82,7 +87,7 @@ abstract class PelisForte :
         return AnimesPage(animeList, nextPage)
     }
 
-    protected open fun Element.getImageUrl(): String? = if (hasAttr("srcset")) {
+    private fun Element.getImageUrl(): String? = if (hasAttr("srcset")) {
         try {
             fetchUrls(attr("abs:srcset")).maxOrNull()
         } catch (_: Exception) {
@@ -92,24 +97,44 @@ abstract class PelisForte :
         attr("abs:src")
     }
 
-    override fun latestUpdatesRequest(page: Int) = popularAnimeRequest(page)
+    // =============================== Search ===============================
 
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::popularParse)
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
 
         return when {
             query.isNotBlank() -> GET("$baseUrl/page/$page?s=$query", headers)
             genreFilter.state != 0 -> GET("$baseUrl/${genreFilter.toUriPart()}", headers)
-            else -> popularAnimeRequest(page)
+            else -> popularRequest(page)
         }
     }
 
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
+    // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        },
+    )
+
+    private fun detailsRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
+
+    private fun detailsParse(response: Response): SAnime {
         val document = response.useAsJsoup()
         val animeDetails = SAnime.create().apply {
             title = document.selectFirst(".alg-cr .entry-header .entry-title")?.text() ?: ""
@@ -130,7 +155,9 @@ abstract class PelisForte :
         return animeDetails
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = listOf(
+    private fun episodeRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
+
+    private fun episodesParse(response: Response): List<SEpisode> = listOf(
         SEpisode.create().apply {
             setUrlWithoutDomain(response.request.url.toString())
             name = "Película"
@@ -144,7 +171,13 @@ abstract class PelisForte :
         return linkRegex.findAll(text).map { it.value.trim().removeSurrounding("\"") }.toList()
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    // ============================ Video Links =============================
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode): Request = GET(getEpisodeUrl(episode), headers)
+
+    private fun videosParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         return document.select(".video-player iframe").parallelCatchingFlatMapBlocking { iframe ->
             val id = iframe.parent()?.attr("id")
@@ -236,6 +269,8 @@ abstract class PelisForte :
         ).reversed()
     }
 
+    // ============================== Filters ===============================
+
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("La busqueda por texto ignora el filtro"),
         GenreFilter(),
@@ -271,6 +306,8 @@ abstract class PelisForte :
     private open class UriPartFilter(displayName: String, val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
         fun toUriPart() = vals[state].second
     }
+
+    // ============================= Preferences =============================
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         ListPreference(screen.context).apply {

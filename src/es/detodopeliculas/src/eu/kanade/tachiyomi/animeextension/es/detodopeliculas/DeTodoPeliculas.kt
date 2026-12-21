@@ -28,15 +28,13 @@ import org.jsoup.nodes.Element
 @Source
 abstract class DeTodoPeliculas : DooPlay() {
 // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/novedades/page/$page")
+    override fun popularRequest(page: Int) = GET("$baseUrl/novedades/page/$page")
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
     override fun popularAnimeNextPageSelector() = latestUpdatesNextPageSelector()
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/peliculas-de-estreno/page/$page", headers)
-
-    override fun videoListSelector() = "li.dooplay_player_option" // ul#playeroptionsul
+    override fun latestRequest(page: Int) = GET("$baseUrl/peliculas-de-estreno/page/$page", headers)
 
     override val episodeMovieText = "Película"
 
@@ -50,7 +48,7 @@ abstract class DeTodoPeliculas : DooPlay() {
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
 
 // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val referer = response.request.url.toString()
         val players = document.select("ul#playeroptionsul li")
@@ -224,7 +222,7 @@ abstract class DeTodoPeliculas : DooPlay() {
 
     override fun getFilterList() = DeTodoPeliculasFilters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = DeTodoPeliculasFilters.getSearchParameters(filters)
         val path = when {
             params.genre.isNotBlank() -> {
