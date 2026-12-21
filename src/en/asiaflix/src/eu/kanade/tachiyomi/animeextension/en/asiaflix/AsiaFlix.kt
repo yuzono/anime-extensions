@@ -8,89 +8,98 @@ import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.vidmolyextractor.VidMolyExtractor
-import eu.kanade.tachiyomi.animeextension.en.asiaflix.dto.EntryDto
-import eu.kanade.tachiyomi.animeextension.en.asiaflix.dto.EpisodePayload
-import eu.kanade.tachiyomi.animeextension.en.asiaflix.dto.PagedDto
-import eu.kanade.tachiyomi.animeextension.en.asiaflix.dto.StreamResultDto
-import eu.kanade.tachiyomi.animeextension.en.asiaflix.dto.StreamUrlDto
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.parseAs
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import keiyoushi.utils.tryParse
+import okhttp3.CacheControl
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Response
-import uy.kohesive.injekt.injectLazy
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 
 @Source
 abstract class AsiaFlix : AniSource() {
 
-    private val apiUrl = "https://api.asiaflix.net/v1"
-
     override val supportsLatest = true
 
-    private val json: Json by injectLazy()
+    private val apiUrl = "https://api.asiaflix.net/v1"
 
-    private val apiHeaders by lazy {
-        headersBuilder()
+    private val apiHeaders
+        get() = headers.newBuilder()
             .set("Accept", "application/json, text/plain, */*")
             .set("X-Access-Control", "web")
             .build()
-    }
 
-    // the hls proxy 403s requests without these
-    private val videoHeaders by lazy {
-        headersBuilder()
+    // the site's HLS/MP4 proxy 403s requests without these
+    private val siteHeaders
+        get() = headers.newBuilder()
             .set("Referer", "$baseUrl/")
             .set("Origin", baseUrl)
+            .build()
+
+    // the stream resolver hangs on some servers; the player gives up on it and falls back to the embed
+    private val streamApiClient by lazy {
+        client.newBuilder()
+            .callTimeout(STREAM_API_TIMEOUT, TimeUnit.SECONDS)
             .build()
     }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
-
-    private fun popularRequest(page: Int) = GET("$apiUrl/drama/list?type=popular&page=$page&limit=$LIMIT", apiHeaders)
-
-    private fun popularParse(response: Response): AnimesPage {
-        val result = response.parseAs<PagedDto<EntryDto>>()
-
-        return AnimesPage(result.body.map(EntryDto::toSAnime), result.hasNext)
-    }
+    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage("$apiUrl/drama/list?type=popular&page=$page&limit=$LIMIT".toHttpUrl())
 
     // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::popularParse)
-
-    private fun latestRequest(page: Int) = GET("$apiUrl/drama/dynamic-fetch?type=latest%20updates&page=$page&limit=$LIMIT", apiHeaders)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = fetchAnimesPage("$apiUrl/drama/dynamic-fetch?type=latest%20updates&page=$page&limit=$LIMIT".toHttpUrl())
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val url = "$apiUrl/drama/search".toHttpUrl().newBuilder()
-            .addQueryParameter("q", query.trim())
-            .addQueryParameter("page", page.toString())
-            .build()
-            .toString()
+        val url = if (query.isNotBlank()) {
+            "$apiUrl/drama/search".toHttpUrl().newBuilder()
+                .addQueryParameter("q", query.trim())
+                .addQueryParameter("page", page.toString())
+                .build()
+        } else {
+            "$apiUrl/drama/list".toHttpUrl().newBuilder().apply {
+                addQueryParameter("type", "popular")
+                filters.filterIsInstance<Filters.QueryFilter>().forEach { filter ->
+                    filter.value()?.let { addQueryParameter(filter.parameter, it) }
+                }
+                addQueryParameter("page", page.toString())
+                addQueryParameter("limit", LIMIT.toString())
+            }.build()
+        }
 
-        return client.newCall(GET(url, apiHeaders)).awaitSuccess().use(::popularParse)
+        return fetchAnimesPage(url)
+    }
+
+    override fun getFilterList() = Filters.getFilterList()
+
+    private suspend fun fetchAnimesPage(url: HttpUrl): AnimesPage {
+        val result = client.get(url, apiHeaders).parseAs<PagedDto>()
+        return AnimesPage(result.body.map(EntryDto::toSAnime), result.hasNext)
     }
 
     // =========================== Anime Details ============================
     override fun getAnimeUrl(anime: SAnime) = "$baseUrl/drama/${anime.url}"
 
-    private fun detailsRequest(anime: SAnime) = "$apiUrl/drama/detail".toHttpUrl().newBuilder()
-        .addQueryParameter("slug", anime.url)
-        .build()
-        .let { GET(it.toString(), apiHeaders) }
+    // a refresh must see new episodes; the hoster list may reuse a recent copy
+    private suspend fun fetchEntry(slug: String, cacheControl: CacheControl = CacheControl.FORCE_NETWORK): EntryDto {
+        val url = "$apiUrl/drama/detail".toHttpUrl().newBuilder()
+            .addQueryParameter("slug", slug)
+            .build()
+        return client.get(url, apiHeaders, cacheControl).parseAs<EntryDto>()
+    }
 
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
@@ -100,108 +109,203 @@ abstract class AsiaFlix : AniSource() {
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-        return client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
-            val result = response.parseAs<EntryDto>()
-            SAnimeUpdate(
-                anime = if (fetchDetails) result.toSAnime().apply { url = anime.url } else anime,
-                episodes = if (fetchEpisodes) episodesParse(result) else episodes,
-            )
-        }
+        val entry = fetchEntry(anime.url)
+        return SAnimeUpdate(
+            anime = if (fetchDetails) {
+                entry.toSAnimeDetails().apply {
+                    url = anime.url
+                    initialized = true
+                }
+            } else {
+                anime
+            },
+            episodes = if (fetchEpisodes) episodesParse(entry) else episodes,
+        )
     }
 
     // ============================== Episodes ==============================
-    private fun episodesParse(result: EntryDto): List<SEpisode> {
-        val episodes = result.episodes.orEmpty()
-
-        if (episodes.isEmpty()) throw Exception("No episodes found.")
-
-        return episodes.map {
+    private fun episodesParse(entry: EntryDto): List<SEpisode> = entry.episodes.orEmpty()
+        .map { episode ->
+            val number = episode.number.toString().removeSuffix(".0")
+            val type = episode.type?.uppercase(Locale.ROOT)
             SEpisode.create().apply {
-                val number = it.number
-                name = if (number % 1f == 0f) "Episode ${number.toInt()}" else "Episode $number"
-                episode_number = number
-                scanlator = it.type?.uppercase(Locale.US)
-                url = Base64.encodeToString(
-                    json.encodeToString(EpisodePayload(number, it.streamUrls)).toByteArray(),
-                    Base64.NO_WRAP,
-                )
+                // the site lists some episodes twice, so the url is keyed by number and type, not by its embeds
+                url = "/drama/${entry.slug}/episode-$number" + (episodeTypeKey(type)?.let { "#$it" } ?: "")
+                name = "Episode $number"
+                episode_number = episode.number
+                scanlator = type
+                date_upload = dateFormat.tryParse(episode.epUploadDate)
             }
-        }.sortedByDescending { it.episode_number }
+        }
+        .distinctBy { it.url }
+        .sortedByDescending { it.episode_number }
+
+    /** Sub is the default type and isn't kept in the url; any other type (raw) is kept in the fragment. */
+    private fun episodeTypeKey(type: String?): String? = type?.uppercase(Locale.ROOT)?.takeIf { it.isNotBlank() && it != "SUB" }?.lowercase(Locale.ROOT)
+
+    override fun getEpisodeUrl(episode: SEpisode): String = if (episode.url.startsWith("/drama/")) {
+        baseUrl + episode.url.substringBefore('#')
+    } else {
+        baseUrl
     }
 
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val hostUrls = runCatching {
-            json.decodeFromString<EpisodePayload>(Base64.decode(episode.url, Base64.NO_WRAP).decodeToString()).urls
-        }.getOrElse { return emptyList() }
+        val streams = if (episode.url.startsWith("/drama/")) {
+            val url = (baseUrl + episode.url).toHttpUrl()
+            val slug = url.pathSegments[1]
+            val number = url.pathSegments[2].removePrefix("episode-").toFloat()
+            val type = url.fragment
 
-        return hostUrls.filter { it.url.isNotBlank() }
-            .map { Hoster(hosterUrl = it.url, hosterName = it.source) }
+            fetchEntry(slug, ENTRY_CACHE).episodes.orEmpty()
+                .filter { it.number == number && episodeTypeKey(it.type) == type }
+                .flatMap { it.streamUrls.orEmpty() }
+        } else {
+            legacyStreams(episode.url)
+        }
+
+        val names = mutableMapOf<String, Int>()
+        return streams
+            .filter { it.url.isNotBlank() }
+            .distinctBy { it.url }
+            .map { stream ->
+                val name = serverName(stream.source)
+                val count = (names[name] ?: 0) + 1
+                names[name] = count
+                Hoster(
+                    hosterUrl = stream.url,
+                    hosterName = if (count > 1) "$name $count" else name,
+                    internalData = stream.source,
+                )
+            }
     }
 
-    private val playlistUtils by lazy { PlaylistUtils(client, videoHeaders) }
-    private val streamWishExtractor by lazy { StreamWishExtractor(client, videoHeaders) }
-    private val vidHideExtractor by lazy { VidHideExtractor(client, videoHeaders) }
-    private val doodStreamExtractor by lazy { DoodExtractor(client) }
+    private fun legacyStreams(url: String): List<StreamUrlDto> = runCatching {
+        Base64.decode(url, Base64.NO_WRAP).decodeToString().parseAs<LegacyEpisodePayload>().urls
+    }.getOrDefault(emptyList())
+
+    /** "vidmoly" → "VidMoly", "asiaflix-drama123.tv-streamwish" → "StreamWish (drama123.tv)". */
+    private fun serverName(source: String): String {
+        val server = source.substringAfterLast('-')
+        val label = SERVER_NAMES[server.lowercase(Locale.ROOT)] ?: server.replaceFirstChar { it.titlecase(Locale.ROOT) }
+        val site = source.substringBeforeLast('-', "").removePrefix("asiaflix-").removePrefix("asiaflix")
+        return if (site.isEmpty()) label else "$label ($site)"
+    }
+
+    private val playlistUtils get() = PlaylistUtils(client, siteHeaders)
+    private val streamWishExtractor get() = StreamWishExtractor(client, siteHeaders)
+    private val vidHideExtractor get() = VidHideExtractor(client, siteHeaders)
+    private val vidMolyExtractor get() = VidMolyExtractor(client, headers)
+    private val doodExtractor by lazy { DoodExtractor(client) }
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
     private val mixDropExtractor by lazy { MixDropExtractor(client) }
-    private val vidmolyExtractor by lazy { VidMolyExtractor(client, videoHeaders) }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = runCatching {
-        getVideos(StreamUrlDto(source = hoster.hosterName, url = hoster.hosterUrl))
-    }.getOrDefault(emptyList()).distinctBy { it.videoUrl }
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val videos = runCatching { extractorVideos(hoster.hosterUrl, hoster.internalData) }.getOrNull().orEmpty()
+        return videos.ifEmpty { apiVideos(hoster.hosterUrl, hoster.internalData) }
+            .distinctBy { it.videoUrl }
+    }
 
-    private suspend fun getVideos(host: StreamUrlDto): List<Video> = getApiVideos(host).ifEmpty { getExtractorVideos(host.url) }
+    private suspend fun extractorVideos(url: String, source: String): List<Video> {
+        val host = url.toHttpUrlOrNull()?.host ?: return emptyList()
+        val server = source.substringAfterLast('-').lowercase(Locale.ROOT)
 
-    private suspend fun getApiVideos(host: StreamUrlDto): List<Video> = runCatching {
-        val value = Base64.encodeToString(host.url.toByteArray(), Base64.NO_WRAP)
+        return when {
+            server == "vidmoly" || "vidmoly" in host -> vidMolyExtractor.videosFromUrl(url)
 
-        val result = client.get(
-            "$apiUrl/drama/get-stream-url".toHttpUrl().newBuilder()
-                .addQueryParameter("value", value)
-                .addQueryParameter("server", host.source.lowercase(Locale.US))
-                .build()
-                .toString(),
-            apiHeaders,
-        ).parseAs<StreamResultDto>()
+            server == "streamtape" || host.containsAny("streamtape", "watchadsontape") ->
+                streamTapeExtractor.videosFromUrl(url, "StreamTape")
+
+            server == "mixdrop" || host.containsAny("mixdrop", "mxdrop") -> mixDropExtractor.videosFromUrl(url)
+
+            server == "streamwish" || host.containsAny("hglink", "hgcloud", "dwish", "streamwish", "cybervynx", "vibuxer") ->
+                streamWishExtractor.videosFromUrl(url) { "StreamWish - $it" }
+
+            server == "vidhide" || host.containsAny("minochinos", "callistanise", "dlions", "smoothpre", "vidhide") ->
+                vidHideExtractor.videosFromUrl(url) { "VidHide - $it" }
+
+            server.startsWith("dood") || host.containsAny("dood", "d000d", "do0od", "playmogo") ->
+                doodExtractor.videosFromUrl(url)
+
+            "dramavibe" in host -> dramaVibeVideos(url.toHttpUrl())
+
+            else -> emptyList()
+        }
+    }
+
+    // AsianCTV's player: the embed page asks player_source.php for the same video on a few CDNs
+    private suspend fun dramaVibeVideos(embedUrl: HttpUrl): List<Video> {
+        val episodeId = embedUrl.queryParameter("episode") ?: return emptyList()
+        val origin = "${embedUrl.scheme}://${embedUrl.host}"
+        val sourceHeaders = headers.newBuilder()
+            .set("Accept", "application/json")
+            .set("Referer", embedUrl.toString())
+            .build()
+        val result = client.get("$origin/player_source.php?episode=$episodeId", sourceHeaders)
+            .parseAs<DramaVibeSourceDto>()
+
+        val streamHeaders = headers.newBuilder()
+            .set("Referer", "$origin/")
+            .set("Origin", origin)
+            .build()
+        return (listOfNotNull(result.src) + result.list).distinct().flatMapIndexed { index, playlist ->
+            runCatching {
+                playlistUtils.extractFromHls(
+                    playlist,
+                    referer = "$origin/",
+                    masterHeaders = streamHeaders,
+                    videoHeaders = streamHeaders,
+                    videoNameGen = { quality -> "AsianCTV ${index + 1} - $quality" },
+                )
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    // the site's own resolver, which serves the stream through its proxy
+    private suspend fun apiVideos(url: String, source: String): List<Video> = runCatching {
+        val apiUrl = "$apiUrl/drama/get-stream-url".toHttpUrl().newBuilder()
+            .addQueryParameter("value", Base64.encodeToString(url.toByteArray(), Base64.NO_WRAP))
+            .addQueryParameter("server", source.lowercase(Locale.ROOT))
+            .build()
+        val result = streamApiClient.get(apiUrl, apiHeaders, CacheControl.FORCE_NETWORK).parseAs<StreamResultDto>()
 
         result.sources.filter { it.url.isNotBlank() }.flatMap { file ->
             if (file.isM3U8) {
                 playlistUtils.extractFromHls(
                     file.url,
                     referer = "$baseUrl/",
-                    masterHeaders = videoHeaders,
-                    videoHeaders = videoHeaders,
-                    videoNameGen = { quality -> "${host.source} - $quality" },
+                    masterHeaders = siteHeaders,
+                    videoHeaders = siteHeaders,
                 )
             } else {
-                listOf(Video(videoUrl = file.url, videoTitle = "${host.source} - Video", headers = videoHeaders))
+                listOf(Video(videoUrl = file.url, videoTitle = "Video", headers = siteHeaders))
             }
         }
     }.getOrDefault(emptyList())
 
-    private suspend fun getExtractorVideos(hostUrl: String): List<Video> = when {
-        hostUrl.containsAny("dood", "d000d", "do0od", "playmogo") ->
-            doodStreamExtractor.videosFromUrl(hostUrl)
-
-        hostUrl.contains("streamtape") -> streamTapeExtractor.videoFromUrl(hostUrl).let(::listOfNotNull)
-
-        hostUrl.contains("mixdrop") -> mixDropExtractor.videoFromUrl(hostUrl)
-
-        hostUrl.containsAny("dwish", "streamwish", "cybervynx", "vibuxer") ->
-            streamWishExtractor.videosFromUrl(hostUrl)
-
-        hostUrl.containsAny("dlions", "smoothpre", "vidhide") -> vidHideExtractor.videosFromUrl(hostUrl)
-
-        // the api resolver 500s on vidmoly embeds, so this branch is the only path for them
-        hostUrl.contains("vidmoly") -> vidmolyExtractor.videosFromUrl(hostUrl)
-
-        else -> emptyList()
-    }
-
-    private fun String.containsAny(vararg needles: String) = needles.any { contains(it) }
+    private fun String.containsAny(vararg needles: String) = needles.any { it in this }
 
     companion object {
         private const val LIMIT = 20
+        private const val STREAM_API_TIMEOUT = 20L
+        private val ENTRY_CACHE = CacheControl.Builder().maxAge(5, TimeUnit.MINUTES).build()
+
+        private val SERVER_NAMES = mapOf(
+            "vidmoly" to "VidMoly",
+            "streamtape" to "StreamTape",
+            "mixdrop" to "MixDrop",
+            "streamwish" to "StreamWish",
+            "vidhide" to "VidHide",
+            "doodstream" to "DoodStream",
+            "asianctv" to "AsianCTV",
+            "vidbasic" to "VidBasic",
+            "vidhigh" to "VidHigh",
+        )
+
+        private val dateFormat by lazy {
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+        }
     }
 }
