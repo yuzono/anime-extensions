@@ -242,27 +242,21 @@ abstract class BeatZAnime : AniSource() {
 
     // ============================ Video Links =============================
 
-    /**
-     * episode.url is the full absolute direct-download URL stored during
-     * episodeListParse(). No extra HTTP call is required — wrap it in a Video.
-     *
-     * The Host header is intentionally omitted: OkHttp derives it from the URL
-     * automatically, and setting it manually can cause it to appear twice,
-     * breaking the request on some CDN configurations.
-     */
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = videosForEpisode(episode).toHosterList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val fileName = episode.url.fileName()
+        // Release tag in the file name, e.g. "[BDRip 1080p HEVC-10bits FLAC]".
+        val release = RELEASE_TAG_REGEX.findAll(fileName).lastOrNull()?.groupValues?.get(1)
+        val resolution = release?.let { RESOLUTION_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
 
-    private fun videosForEpisode(episode: SEpisode): List<Video> {
-        val fileUrl = episode.url
-        val qualityLabel = RESOLUTION_REGEX.find(episode.name)?.value
-            ?: fileUrl.substringAfterLast(".").uppercase()
-
-        val videoHeaders = headersBuilder().apply {
-            add("Accept", "video/webm,video/ogg,video/*;q=0.9,application/ogg;q=0.7,audio/*;q=0.6,*/*;q=0.5")
-            add("Referer", "$baseUrl/")
-        }.build()
-
-        return listOf(Video(videoUrl = fileUrl, videoTitle = qualityLabel, headers = videoHeaders))
+        val video = Video(
+            videoUrl = episode.url,
+            videoTitle = release ?: fileName.substringAfterLast(".").uppercase(),
+            resolution = resolution,
+            headers = headers,
+            preferred = true,
+            initialized = true,
+        )
+        return listOf(video).toHosterList()
     }
 
     // ============================= Utilities ==============================
@@ -304,7 +298,9 @@ abstract class BeatZAnime : AniSource() {
         /** Matches a trailing integer in the name, e.g. "Episode 5" → captures "5". */
         private val EPISODE_TRAILING_INT_REGEX = Regex("""(\d+)\s*$""")
 
-        private val RESOLUTION_REGEX = Regex("""\d{3,4}p""", RegexOption.IGNORE_CASE)
+        private val RELEASE_TAG_REGEX = Regex("""\[([^\]]*\d{3,4}p[^\]]*)\]""", RegexOption.IGNORE_CASE)
+
+        private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE)
 
         /**
          * Detects extras by name (vocabulary observed on the site: "OVA",
