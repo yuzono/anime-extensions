@@ -213,7 +213,8 @@ abstract class Serienstream :
     // ============================== Hosters ===============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val episodeUrl = getEpisodeUrl(episode)
-        val document = client.get(episodeUrl, headers).useAsJsoup()
+        // The play links carry tokens tied to the current session, so they must not come from the cache.
+        val document = client.get(episodeUrl, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
         val selection = hosterSelection
 
         return document.select("button[data-play-url]").mapNotNull { button ->
@@ -274,10 +275,14 @@ abstract class Serienstream :
      * this session. Otherwise it stays on the site, and only the WebView can pass the check.
      */
     private suspend fun resolvePlayUrl(playUrl: String, episodeUrl: String): String {
+        val siteHost = baseUrl.toHttpUrl().host
         val pageHeaders = headers.newBuilder().set("Referer", episodeUrl).build()
-        val finalUrl = client.get(playUrl, pageHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false)
-            .use { it.request.url }
-        if (finalUrl.host != baseUrl.toHttpUrl().host) return finalUrl.toString()
+        val refreshUrl = client.get(playUrl, pageHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { response ->
+            val finalUrl = response.request.url
+            if (finalUrl.host != siteHost) return finalUrl.toString()
+            META_REFRESH_REGEX.find(response.body.string())?.groupValues?.get(1)
+        }
+        refreshUrl?.toHttpUrlOrNull()?.takeIf { it.host != siteHost }?.let { return it.toString() }
 
         throw Exception("Sicherheitsabfrage nötig: Episode in WebView öffnen, die Abfrage bestätigen und es erneut versuchen")
     }
@@ -336,6 +341,7 @@ abstract class Serienstream :
         private val SERIES_PATH_REGEX = Regex("""^/serie/(?:stream/)?[^/?#]+""")
         private val SEASON_REGEX = Regex("""/staffel-(\d+)""")
         private val EPISODE_REGEX = Regex("""/episode-(\d+)""")
+        private val META_REFRESH_REGEX = Regex("""url='([^']+)'""", RegexOption.IGNORE_CASE)
         private val ONCLICK_URL_REGEX = Regex("""window\.location='([^']+)'""")
         private val YEAR_RANGE_REGEX = Regex("""((?:19|20)\d{2})\s*[-–]\s*((?:19|20)\d{2}|NA)""")
 
