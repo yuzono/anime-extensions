@@ -27,8 +27,11 @@ import keiyoushi.source.model.SAnimeSeasonUpdate
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parallelMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -277,7 +280,7 @@ abstract class FilmiFen : AniSource() {
         "vdn" -> videosFromVidon(hoster.hosterUrl)
         "okr" -> okruExtractor.videosFromUrl(hoster.hosterUrl)
         "voe" -> voeExtractor.videosFromUrl(hoster.hosterUrl)
-        "fmo" -> videosFromByse(hoster.hosterUrl)
+        "fmo" -> withContext(Dispatchers.IO) { videosFromByse(hoster.hosterUrl.toEmbedUrl()) }
         TRAILER_KEY -> youtubeExtractor.videosFromUrl(hoster.hosterUrl, preferredCodecs = listOf("AV1", "VP9", "H.264"))
         else -> throw UnsupportedOperationException("Неподдържан плеър: ${hoster.hosterName}")
     }.map { video ->
@@ -298,6 +301,13 @@ abstract class FilmiFen : AniSource() {
             it.endsWith(" fps") || it.substringBefore(" + ") in listOf("AV1", "VP9", "H.264", "HEVC", "Dolby Vision")
         }.joinToString(" - ")
         return if (bandwidth.isEmpty()) details else "$details ~$bandwidth"
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     private fun videosFromByse(url: String): List<Video> {
