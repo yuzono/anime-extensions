@@ -549,11 +549,26 @@ abstract class DooPlay :
         else -> attr("abs:src")
     }
 
+    /** Players named after a quality, as some sites label them, go first when it is the preferred one. */
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val quality = preferences.getString(videoSortPrefKey, videoSortPrefDefault)!!.lowercase()
+        return sortedByDescending { it.hosterName.lowercase().contains(quality) }
+    }
+
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(videoSortPrefKey, videoSortPrefDefault)!!
         return sortedWith(
             compareBy { it.videoTitle.lowercase().contains(quality.lowercase()) },
-        ).reversed()
+        ).reversed().preferFirst { it.videoTitle.lowercase().contains(quality.lowercase()) }
+    }
+
+    /**
+     * Marks the first of a player's sorted videos preferred when it [matches] the user's preferences.
+     * The app sorts each player's videos on their own and starts the first preferred video of any
+     * player, so this is how a preference such as the server or quality reaches across players.
+     */
+    protected fun List<Video>.preferFirst(matches: (Video) -> Boolean): List<Video> = mapIndexed { index, video ->
+        if (index == 0 && matches(video)) video.copy(preferred = true) else video
     }
 
     protected open val dateFormatter by lazy {

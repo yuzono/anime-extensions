@@ -109,7 +109,9 @@ abstract class AnimesOnlineCC : DooPlay() {
                 { it.videoTitle.lowercase().contains(quality.lowercase()) },
                 { REGEX_QUALITY.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
             ),
-        ).reversed()
+        ).reversed().preferFirst {
+            it.videoTitle.lowercase().let { title -> language.lowercase() in title && quality.lowercase() in title }
+        }
     }
 
     companion object {

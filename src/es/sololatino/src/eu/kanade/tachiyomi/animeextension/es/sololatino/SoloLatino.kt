@@ -520,7 +520,7 @@ abstract class SoloLatino : DooPlay() {
                 { it.videoTitle.contains(server, true) },
                 { it.videoTitle.contains(quality.substringBefore("p")) },
             ),
-        ).reversed()
+        ).reversed().preferFirst { it.videoTitle.contains(lang) && it.videoTitle.contains(server, true) }
     }
 
     override val prefQualityValues = arrayOf("480p", "720p", "1080p")

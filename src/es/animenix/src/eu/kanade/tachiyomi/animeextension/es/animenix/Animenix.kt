@@ -163,7 +163,7 @@ abstract class Animenix : DooPlay() {
                 { it.videoTitle.contains(lang) },
                 { it.videoTitle.contains(quality) },
             ),
-        ).reversed()
+        ).reversed().preferFirst { it.videoTitle.contains(lang) && it.videoTitle.contains(quality) }
     }
 
     override val prefQualityValues = arrayOf("480p", "720p", "1080p")

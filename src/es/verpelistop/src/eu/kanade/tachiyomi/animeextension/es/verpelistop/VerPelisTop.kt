@@ -225,7 +225,7 @@ abstract class VerPelisTop : DooPlay() {
                 { it.videoTitle.contains(server, true) },
                 { it.videoTitle.contains(quality) },
             ),
-        ).reversed()
+        ).reversed().preferFirst { it.videoTitle.contains(lang, true) && it.videoTitle.contains(server, true) }
     }
 
     override val prefQualityValues = arrayOf("480p", "720p", "1080p")

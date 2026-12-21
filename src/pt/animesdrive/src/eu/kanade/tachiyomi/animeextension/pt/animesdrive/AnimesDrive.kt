@@ -259,7 +259,7 @@ abstract class AnimesDrive : DooPlay() {
                 .thenByDescending {
                     REGEX_QUALITY.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                 },
-        )
+        ).preferFirst { it.videoTitle.contains(quality) }
     }
 
     override fun Element.getImageUrl(): String {

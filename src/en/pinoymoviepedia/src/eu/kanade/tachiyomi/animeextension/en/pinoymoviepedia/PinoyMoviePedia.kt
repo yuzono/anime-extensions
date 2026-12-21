@@ -117,7 +117,7 @@ abstract class PinoyMoviePedia : DooPlay() {
                 { it.videoTitle.contains(server, true) },
                 { it.videoTitle.contains(quality) },
             ),
-        ).reversed()
+        ).reversed().preferFirst { it.videoTitle.contains(server, true) && it.videoTitle.contains(quality) }
     }
 
     override val prefQualityValues = arrayOf("480p", "720p", "1080p")
