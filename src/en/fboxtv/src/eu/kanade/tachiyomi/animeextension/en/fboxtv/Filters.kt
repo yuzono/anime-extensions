@@ -8,7 +8,6 @@ object Filters {
         private val vals: Array<Pair<String, String>>,
     ) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
         fun toUriPart() = vals[state].second
-        fun isDefault() = state == 0
     }
 
     class TypeFilter :
@@ -92,15 +91,12 @@ object Filters {
 
     class GenreCheckBox(name: String, val id: String) : AnimeFilter.CheckBox(name, false)
 
-    /**
-     * fboxtv.bz accepts multiple genre ids joined with "-" (e.g. `genre=14-2`).
-     */
     class GenreFilter :
         AnimeFilter.Group<AnimeFilter.CheckBox>(
             "Genres",
             GENRES.map { GenreCheckBox(it.first, it.second) },
         ) {
-        fun getIncluded(): List<String> = state.filter { it.state }.map { (it as GenreCheckBox).id }
+        fun included(): List<String> = state.filter { it.state }.map { (it as GenreCheckBox).id }
     }
 
     private val GENRES = listOf(

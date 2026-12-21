@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "FboxTV"
-    versionCode = 5
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -19,6 +19,6 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:hlsdash"))
     implementation(project(":lib:universalextractor"))
 }
