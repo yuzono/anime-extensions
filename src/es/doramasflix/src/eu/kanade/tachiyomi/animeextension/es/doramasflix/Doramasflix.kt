@@ -36,6 +36,8 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.graphQLPost
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.parseGraphQLAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -271,7 +273,7 @@ abstract class Doramasflix :
         return when (serverName(url)) {
             SERVER_VOE -> VoeExtractor(client, headers).videosFromUrl(url, "$lang $SERVER_VOE: ")
             SERVER_OKRU -> OkruExtractor(client).videosFromUrl(url, prefix = "$lang $SERVER_OKRU: ")
-            SERVER_FILEMOON -> FilemoonExtractor(client).videosFromUrl(url, prefix = "$lang $SERVER_FILEMOON: ")
+            SERVER_FILEMOON -> withContext(Dispatchers.IO) { FilemoonExtractor(client).videosFromUrl(url.toEmbedUrl(), prefix = "$lang $SERVER_FILEMOON: ") }
             SERVER_UQLOAD -> UqloadExtractor(client).videosFromUrl(url, prefix = "$lang ")
             SERVER_DOOD -> DoodExtractor(client).videosFromUrl(url, quality = lang)
             SERVER_STREAMTAPE -> StreamTapeExtractor(client).videosFromUrl(url, quality = "$lang $SERVER_STREAMTAPE")
@@ -287,6 +289,13 @@ abstract class Doramasflix :
             SERVER_MIXDROP -> MixDropExtractor(client).videosFromUrl(url, prefix = "$lang ")
             else -> throw Exception("Servidor no soportado: $host")
         }
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     /** Returns the display name of a supported server, or null for hosts no extractor can read. */
