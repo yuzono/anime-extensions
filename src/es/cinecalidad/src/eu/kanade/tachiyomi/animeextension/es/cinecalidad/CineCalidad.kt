@@ -21,6 +21,9 @@ import aniyomi.lib.youruploadextractor.YourUploadExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -28,7 +31,8 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.catchingFlatMapBlocking
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.useAsJsoup
@@ -41,7 +45,7 @@ import java.util.Calendar
 
 @Source
 abstract class CineCalidad :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -64,57 +68,177 @@ abstract class CineCalidad :
         private val REGEX_EPISODE_NAME = "^S(\\d+)-E(\\d+)$".toRegex()
     }
 
-    override fun popularAnimeSelector(): String = ".item[data-cf] .custom"
+    // ============================== Popular ===============================
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
+    }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/page/$page")
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/page/$page")
 
-    override fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+    private fun popularAnimeSelector(): String = ".item[data-cf] .custom"
+
+    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
         title = element.select("img").attr("alt")
         thumbnail_url = element.select("img").attr("data-src")
         setUrlWithoutDomain(element.selectFirst("a")?.attr("href") ?: "")
     }
 
-    override fun popularAnimeNextPageSelector(): String = ".nextpostslink"
+    private fun popularAnimeNextPageSelector(): String = ".nextpostslink"
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        return if (document.location().contains("ver-pelicula")) {
-            listOf(
-                SEpisode.create().apply {
-                    name = "PELÍCULA"
-                    episode_number = 1f
-                    setUrlWithoutDomain(document.location())
-                },
-            )
+    // =============================== Latest ===============================
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(latestUpdatesSelector(), latestUpdatesNextPageSelector(), ::latestUpdatesFromElement)
+    }
+
+    private fun latestRequest(page: Int): Request {
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+        return GET("$baseUrl/fecha-de-lanzamiento/$currentYear/page/$page")
+    }
+
+    private fun latestUpdatesSelector(): String = popularAnimeSelector()
+
+    private fun latestUpdatesFromElement(element: Element): SAnime = popularAnimeFromElement(element)
+
+    private fun latestUpdatesNextPageSelector(): String = popularAnimeNextPageSelector()
+
+    // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
+    }
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+        val filterList = if (filters.isEmpty()) getFilterList() else filters
+        val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
+
+        val genreQuery = if (genreFilter.toUriPart().contains("fecha-de-lanzamiento")) {
+            val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+            "$baseUrl/${genreFilter.toUriPart()}/$currentYear/page/$page"
         } else {
-            document.select(".mark-1").mapIndexed { idx, it ->
-                val epLink = it.select(".episodiotitle a").attr("href")
-                val epName = it.select(".episodiotitle a").text()
-                val nameSeasonEpisode = it.select(".numerando").text()
-                val matchResult = REGEX_EPISODE_NAME.matchEntire(nameSeasonEpisode)
+            "$baseUrl/${genreFilter.toUriPart()}/page/$page"
+        }
 
-                val episodeName = if (matchResult != null) {
-                    val season = matchResult.groups[1]?.value
-                    val episode = matchResult.groups[2]?.value
-                    "T$season - E$episode - $epName"
-                } else {
-                    "$nameSeasonEpisode $epName"
-                }
-
-                SEpisode.create().apply {
-                    name = episodeName
-                    episode_number = idx + 1f
-                    setUrlWithoutDomain(epLink)
-                }
-            }.reversed()
+        return when {
+            query.isNotBlank() -> GET("$baseUrl/page/$page/?s=$query")
+            genreFilter.state != 0 -> GET(genreQuery)
+            else -> popularRequest(page)
         }
     }
 
-    override fun episodeListSelector() = "uwu"
+    private fun searchAnimeSelector(): String = popularAnimeSelector()
 
-    override fun episodeFromElement(element: Element) = throw UnsupportedOperationException()
+    private fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
+
+    private fun Document.toAnimesPage(selector: String, next: String?, from: (Element) -> SAnime) = AnimesPage(select(selector).map(from), next?.let { selectFirst(it) } != null)
+
+    override fun getFilterList(): AnimeFilterList = AnimeFilterList(
+        AnimeFilter.Header("La busqueda por texto ignora el filtro"),
+        GenreFilter(),
+    )
+
+    private class GenreFilter :
+        UriPartFilter(
+            "Géneros",
+            arrayOf(
+                Pair("<Selecionar>", ""),
+                Pair("Series", "ver-serie"),
+                Pair("Estrenos", "fecha-de-lanzamiento/"),
+                Pair("Destacadas", "#destacado"),
+                Pair("Acción", "genero-de-la-pelicula/accion"),
+                Pair("Animación", "genero-de-la-pelicula/animacion"),
+                Pair("Anime", "genero-de-la-pelicula/anime"),
+                Pair("Aventura", "genero-de-la-pelicula/aventura"),
+                Pair("Bélico", "genero-de-la-pelicula/belica"),
+                Pair("Ciencia ficción", "genero-de-la-pelicula/ciencia-ficcion"),
+                Pair("Crimen", "genero-de-la-pelicula/crimen"),
+                Pair("Comedia", "genero-de-la-pelicula/comedia"),
+                Pair("Documental", "genero-de-la-pelicula/documental"),
+                Pair("Drama", "genero-de-la-pelicula/drama"),
+                Pair("Familiar", "genero-de-la-pelicula/familia"),
+                Pair("Fantasía", "genero-de-la-pelicula/fantasia"),
+                Pair("Historia", "genero-de-la-pelicula/historia"),
+                Pair("Música", "genero-de-la-pelicula/musica"),
+                Pair("Misterio", "genero-de-la-pelicula/misterio"),
+                Pair("Terror", "genero-de-la-pelicula/terror"),
+                Pair("Suspenso", "genero-de-la-pelicula/suspense"),
+                Pair("Romance", "genero-de-la-pelicula/romance"),
+                Pair("Dc Comics", "genero-de-la-pelicula/peliculas-de-dc-comics-online-cinecalidad"),
+                Pair("Marvel", "genero-de-la-pelicula/universo-marvel"),
+            ),
+        )
+
+    private open class UriPartFilter(displayName: String, val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
+        fun toUriPart() = vals[state].second
+    }
+
+    // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+
+        client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val document = response.asJsoup()
+            return SAnimeUpdate(
+                anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+            )
+        }
+    }
+
+    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
+        thumbnail_url = document.selectFirst(".single_left table img")?.attr("data-src")
+        description = document.select(".single_left table p").text().removeSurrounding("\"").substringBefore("Títulos:")
+        status = SAnime.UNKNOWN
+        document.select(".single_left table p > span").map { it.text() }.forEach { textContent ->
+            when {
+                "Género" in textContent -> genre = textContent.replace("Género:", "").trim().split(", ").joinToString { it }
+                "Creador" in textContent -> author = textContent.replace("Creador:", "").trim().split(", ").firstOrNull()
+                "Elenco" in textContent -> artist = textContent.replace("Elenco:", "").trim().split(", ").firstOrNull()
+            }
+        }
+    }
+
+    // ============================== Episodes ==============================
+    private fun episodesParse(document: Document): List<SEpisode> = if (document.location().contains("ver-pelicula")) {
+        listOf(
+            SEpisode.create().apply {
+                name = "PELÍCULA"
+                episode_number = 1f
+                setUrlWithoutDomain(document.location())
+            },
+        )
+    } else {
+        document.select(".mark-1").mapIndexed { idx, it ->
+            val epLink = it.select(".episodiotitle a").attr("href")
+            val epName = it.select(".episodiotitle a").text()
+            val nameSeasonEpisode = it.select(".numerando").text()
+            val matchResult = REGEX_EPISODE_NAME.matchEntire(nameSeasonEpisode)
+
+            val episodeName = if (matchResult != null) {
+                val season = matchResult.groups[1]?.value
+                val episode = matchResult.groups[2]?.value
+                "T$season - E$episode - $epName"
+            } else {
+                "$nameSeasonEpisode $epName"
+            }
+
+            SEpisode.create().apply {
+                name = episodeName
+                episode_number = idx + 1f
+                setUrlWithoutDomain(epLink)
+            }
+        }.reversed()
+    }
+
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
         return document.select("#playeroptionsul li").catchingFlatMapBlocking {
             val link = it.attr("data-option")
@@ -190,98 +314,6 @@ abstract class CineCalidad :
             else -> UniversalExtractor(client).videosFromUrl(url, headers)
         }
     }
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
-
-        val genreQuery = if (genreFilter.toUriPart().contains("fecha-de-lanzamiento")) {
-            val currentYear = Calendar.getInstance().get(Calendar.YEAR)
-            "$baseUrl/${genreFilter.toUriPart()}/$currentYear/page/$page"
-        } else {
-            "$baseUrl/${genreFilter.toUriPart()}/page/$page"
-        }
-
-        return when {
-            query.isNotBlank() -> GET("$baseUrl/page/$page/?s=$query")
-            genreFilter.state != 0 -> GET(genreQuery)
-            else -> popularAnimeRequest(page)
-        }
-    }
-
-    override fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        AnimeFilter.Header("La busqueda por texto ignora el filtro"),
-        GenreFilter(),
-    )
-
-    private class GenreFilter :
-        UriPartFilter(
-            "Géneros",
-            arrayOf(
-                Pair("<Selecionar>", ""),
-                Pair("Series", "ver-serie"),
-                Pair("Estrenos", "fecha-de-lanzamiento/"),
-                Pair("Destacadas", "#destacado"),
-                Pair("Acción", "genero-de-la-pelicula/accion"),
-                Pair("Animación", "genero-de-la-pelicula/animacion"),
-                Pair("Anime", "genero-de-la-pelicula/anime"),
-                Pair("Aventura", "genero-de-la-pelicula/aventura"),
-                Pair("Bélico", "genero-de-la-pelicula/belica"),
-                Pair("Ciencia ficción", "genero-de-la-pelicula/ciencia-ficcion"),
-                Pair("Crimen", "genero-de-la-pelicula/crimen"),
-                Pair("Comedia", "genero-de-la-pelicula/comedia"),
-                Pair("Documental", "genero-de-la-pelicula/documental"),
-                Pair("Drama", "genero-de-la-pelicula/drama"),
-                Pair("Familiar", "genero-de-la-pelicula/familia"),
-                Pair("Fantasía", "genero-de-la-pelicula/fantasia"),
-                Pair("Historia", "genero-de-la-pelicula/historia"),
-                Pair("Música", "genero-de-la-pelicula/musica"),
-                Pair("Misterio", "genero-de-la-pelicula/misterio"),
-                Pair("Terror", "genero-de-la-pelicula/terror"),
-                Pair("Suspenso", "genero-de-la-pelicula/suspense"),
-                Pair("Romance", "genero-de-la-pelicula/romance"),
-                Pair("Dc Comics", "genero-de-la-pelicula/peliculas-de-dc-comics-online-cinecalidad"),
-                Pair("Marvel", "genero-de-la-pelicula/universo-marvel"),
-            ),
-        )
-
-    private open class UriPartFilter(displayName: String, val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
-        fun toUriPart() = vals[state].second
-    }
-
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
-
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
-
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
-
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
-        thumbnail_url = document.selectFirst(".single_left table img")?.attr("data-src")
-        description = document.select(".single_left table p").text().removeSurrounding("\"").substringBefore("Títulos:")
-        status = SAnime.UNKNOWN
-        document.select(".single_left table p > span").map { it.text() }.forEach { textContent ->
-            when {
-                "Género" in textContent -> genre = textContent.replace("Género:", "").trim().split(", ").joinToString { it }
-                "Creador" in textContent -> author = textContent.replace("Creador:", "").trim().split(", ").firstOrNull()
-                "Elenco" in textContent -> artist = textContent.replace("Elenco:", "").trim().split(", ").firstOrNull()
-            }
-        }
-    }
-
-    override fun latestUpdatesNextPageSelector() = popularAnimeNextPageSelector()
-
-    override fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
-
-    override fun latestUpdatesRequest(page: Int): Request {
-        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
-        return GET("$baseUrl/fecha-de-lanzamiento/$currentYear/page/$page")
-    }
-
-    override fun latestUpdatesSelector() = popularAnimeSelector()
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!

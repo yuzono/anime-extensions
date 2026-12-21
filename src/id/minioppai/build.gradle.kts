@@ -8,7 +8,7 @@ yuzono {
     name = "MiniOppai"
     versionCode = 12
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
     theme = "animestream"
 
     source {
