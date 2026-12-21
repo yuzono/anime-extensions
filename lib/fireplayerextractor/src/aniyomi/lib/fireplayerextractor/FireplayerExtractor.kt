@@ -2,63 +2,67 @@ package aniyomi.lib.fireplayerextractor
 
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.util.asJsoup
-import keiyoushi.lib.jsunpacker.JsUnpacker
+import keiyoushi.network.post
+import keiyoushi.utils.parseAs
+import kotlinx.serialization.Serializable
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
+/**
+ * FirePlayer embeds (`/video/<hash>`), such as play.zephyrix.org and ravok.buzz. Their `getVideo`
+ * endpoint answers 404 unless `r` is the page that embeds the player, so pass that page as `siteUrl`.
+ * The returned master playlist carries every dubbed audio track.
+ */
 class FireplayerExtractor(
     private val client: OkHttpClient,
-    private val defaultHost: String? = null,
+    private val headers: Headers,
 ) {
-    fun videosFromUrl(
-        url: String,
-        videoNameGen: (String) -> String = { quality -> quality },
-        videoHost: String? = null,
-    ): List<Video> {
-        val host = videoHost ?: defaultHost ?: "https://${url.toHttpUrl().host}"
+    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-        val headers = Headers.Builder()
+    suspend fun videosFromUrl(url: String, siteUrl: String, prefix: String): List<Video> {
+        val httpUrl = url.toHttpUrl()
+        val origin = "${httpUrl.scheme}://${httpUrl.host}"
+        val hash = httpUrl.pathSegments.last { it.isNotEmpty() }
+
+        val requestHeaders = headers.newBuilder()
             .set("X-Requested-With", "XMLHttpRequest")
-            .set("Referer", host)
-            .set("Origin", "https://${host.toHttpUrl().host}")
-            .set("X-Requested-With", "XMLHttpRequest")
+            .set("Origin", origin)
+            .set("Referer", url)
             .build()
-
-        var id = url.substringAfterLast("/")
-
-        if (id.length < 32) {
-            val doc = client.newCall(GET(url, headers)).execute().asJsoup()
-
-            val script =
-                doc.selectFirst("script:containsData(eval):containsData(p,a,c,k,e,d)")?.data()
-                    ?.replace(Regex("[\\u00E0-\\u00FC]"), "-") // Fix a bug in JsUnpacker with accents
-                    ?.let(JsUnpacker::unpackAndCombine)
-                    ?: doc.selectFirst("script:containsData(FirePlayer)")?.data()
-
-            if (script?.contains("FirePlayer(") == true) {
-                id = script.substringAfter("FirePlayer(\"").substringBefore('"')
-            }
-        }
-
-        val postUrl = "$host/player/index.php?data=$id&do=getVideo"
         val body = FormBody.Builder()
-            .add("hash", id)
-            .add("r", "")
+            .add("hash", hash)
+            .add("r", siteUrl)
             .build()
+        val data = client.post("$origin/player/index.php?data=$hash&do=getVideo", requestHeaders, body)
+            .parseAs<VideoDto>()
 
-        val masterUrl = client.newCall(POST(postUrl, headers, body = body)).execute()
-            .body.string()
-            .substringAfter("securedLink\":\"")
-            .substringBefore('"')
-            .replace("\\", "")
+        // videoSource (master.txt) lists the audio renditions, securedLink may not
+        val playlistUrl = (data.videoSource ?: data.securedLink)
+            ?.let { httpUrl.resolve(it)?.toString() }
+            ?: return emptyList()
 
-        val playlistUtils = PlaylistUtils(client, headers)
+        val streamHeaders = headers.newBuilder().set("Referer", "$origin/").build()
+        return playlistUtils.extractFromHls(
+            playlistUrl = playlistUrl,
+            referer = "$origin/",
+            masterHeaders = streamHeaders,
+            videoHeaders = streamHeaders,
+            videoNameGen = { quality -> "$prefix$quality" },
+        )
+    }
 
-        return playlistUtils.extractFromHls(masterUrl, videoNameGen = videoNameGen)
+    @Serializable
+    private class VideoDto(
+        val videoSource: String? = null,
+        val securedLink: String? = null,
+    )
+
+    companion object {
+        private val HASH_REGEX = Regex("""^/video/[a-f0-9]{32}/?$""")
+
+        fun isFireplayerUrl(url: String): Boolean = url.toHttpUrlOrNull()?.encodedPath?.let(HASH_REGEX::matches) == true
     }
 }
