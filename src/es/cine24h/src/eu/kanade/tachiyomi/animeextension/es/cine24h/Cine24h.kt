@@ -130,6 +130,8 @@ abstract class Cine24h :
         val single = document.selectFirst("article.TPost.Single")
         title = single?.selectFirst("h1.Title")?.text()?.ifEmpty { null } ?: anime.title
         thumbnail_url = single?.selectFirst(".Image img")?.imageUrl() ?: anime.thumbnail_url
+        // The details page lists no genres: keep the ones from the listing card
+        genre = anime.genre
         val subTitle = single?.selectFirst("h2.SubTitle")
         status = if (document.isSeries()) {
             when (subTitle?.selectFirst(".Qlty")?.text()?.lowercase()) {
@@ -202,6 +204,7 @@ abstract class Cine24h :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val episodeUrl = getEpisodeUrl(episode)
         val document = client.get(episodeUrl).useAsJsoup()
+        val siteHost = episodeUrl.toHttpUrl().host
         val embedHeaders = headersBuilder().set("Referer", episodeUrl).build()
 
         val options = document.select(".optns-bx .drpdn").flatMap { group ->
@@ -215,7 +218,8 @@ abstract class Cine24h :
         }
 
         val players = options.parallelCatchingMapNotNull { (language, embedUrl) ->
-            val playerUrl = client.get(embedUrl, embedHeaders).useAsJsoup()
+            // Only the site's own embed pages get the episode url as Referer
+            val playerUrl = client.get(embedUrl, if (embedUrl.host == siteHost) embedHeaders else headers).useAsJsoup()
                 .selectFirst("iframe[src]")?.absUrl("src")
                 ?.takeIf { it.toHttpUrlOrNull() != null && !it.endsWith("/null") }
                 ?: return@parallelCatchingMapNotNull null
@@ -269,7 +273,8 @@ abstract class Cine24h :
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val language = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
-        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        // A server that is no longer listed, such as Fastream, falls back to the default
+        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!.takeIf { it in SERVER_LIST } ?: PREF_SERVER_DEFAULT
         return sortedWith(
             compareByDescending<Hoster> { it.hosterName.startsWith("[$language]") }
                 .thenByDescending { it.hosterName.contains(server, ignoreCase = true) },
