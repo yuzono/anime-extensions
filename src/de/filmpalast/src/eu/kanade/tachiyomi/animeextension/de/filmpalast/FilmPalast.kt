@@ -4,25 +4,21 @@ import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.voeextractor.VoeExtractor
-import eu.kanade.tachiyomi.animeextension.de.filmpalast.extractors.EvoloadExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
-import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
-import okhttp3.Headers
-import okhttp3.Request
-import okhttp3.Response
+import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -37,71 +33,28 @@ abstract class FilmPalast :
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
-        response.asJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
-    }
-
-    private fun popularRequest(page: Int): Request = GET("$baseUrl/movies/top/page/$page")
-
-    private fun popularAnimeSelector(): String = "article.liste > a"
-
-    private fun popularAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.attr("href"))
-        val file = element.select("img").attr("src")
-        anime.thumbnail_url = "$baseUrl$file"
-        anime.title = element.attr("title")
-        return anime
-    }
-
-    private fun popularAnimeNextPageSelector(): String = "a.pageing:contains(vorwärts)"
-
-    private fun Document.toAnimesPage(selector: String, nextPageSelector: String?, from: (Element) -> SAnime): AnimesPage = AnimesPage(select(selector).map(from), nextPageSelector?.let { selectFirst(it) } != null)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = animesPage("$baseUrl/movies/top/page/$page")
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
-        response.asJsoup().toAnimesPage(latestUpdatesSelector(), latestUpdatesNextPageSelector(), ::latestUpdatesFromElement)
-    }
-
-    private fun latestRequest(page: Int): Request = GET("$baseUrl/page/$page")
-
-    private fun latestUpdatesSelector(): String = "article.liste > a"
-
-    private fun latestUpdatesFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.attr("href"))
-        val file = element.select("img").attr("src")
-        anime.thumbnail_url = "$baseUrl$file"
-        anime.title = element.attr("title")
-        return anime
-    }
-
-    private fun latestUpdatesNextPageSelector(): String = "a.pageing:contains(vorwärts)"
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = animesPage("$baseUrl/page/$page")
 
     // =============================== Search ===============================
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
-        response.asJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = animesPage("$baseUrl/search/title/$query/$page")
+
+    private suspend fun animesPage(url: String): AnimesPage {
+        val document = client.get(url).useAsJsoup()
+        val animes = document.select("article.liste > a").map(::animeFromElement)
+        val hasNextPage = document.selectFirst("a.pageing:contains(vorwärts)") != null
+        return AnimesPage(animes, hasNextPage)
     }
 
-    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val url = "$baseUrl/search/title/$query/$page"
-        return GET(url)
+    private fun animeFromElement(element: Element) = SAnime.create().apply {
+        setUrlWithoutDomain(element.absUrl("href"))
+        title = element.attr("title")
+        thumbnail_url = element.selectFirst("img")?.absUrl("src")
     }
-
-    private fun searchAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.attr("href"))
-        val file = element.select("img").attr("src")
-        anime.thumbnail_url = "$baseUrl$file"
-        anime.title = element.attr("title")
-        return anime
-    }
-
-    private fun searchAnimeNextPageSelector(): String = "a.pageing:contains(vorwärts)"
-
-    private fun searchAnimeSelector(): String = "article.liste > a"
 
     // =========================== Anime Details ============================
 
@@ -110,187 +63,134 @@ abstract class FilmPalast :
         episodes: List<SEpisode>,
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
-    ): SAnimeUpdate = SAnimeUpdate(
-        anime = if (fetchDetails) {
-            client.newCall(detailsRequest(anime)).awaitSuccess().use { detailsParse(it.asJsoup()) }.apply { url = anime.url }
-        } else {
-            anime
-        },
-        episodes = if (fetchEpisodes) {
-            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
-        } else {
-            episodes
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val document = client.get(getAnimeUrl(anime)).useAsJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodeListParse(anime) else episodes,
+        )
+    }
+
+    private fun animeDetailsParse(document: Document) = SAnime.create().apply {
+        title = document.selectFirst("h2.bgDark")!!.text()
+        thumbnail_url = document.selectFirst("img.cover2")?.absUrl("src")
+        genre = document.select("#detail-content-list > li:nth-child(2) > span > a").joinToString { it.text() }
+        description = document.selectFirst("#detail-content-list > li:nth-child(3) > span")?.text()
+        author = document.select("#detail-content-list > li:nth-child(4) > span > a").joinToString { it.text() }
+        status = SAnime.COMPLETED
+        initialized = true
+    }
+
+    // ============================== Episodes ==============================
+
+    private fun episodeListParse(anime: SAnime): List<SEpisode> = listOf(
+        SEpisode.create().apply {
+            url = anime.url
+            name = "Film"
+            episode_number = 1F
         },
     )
 
-    private fun detailsRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
-
-    private fun detailsParse(document: Document): SAnime {
-        val anime = SAnime.create()
-        val file = document.select("img.cover2").attr("src")
-        anime.thumbnail_url = "$baseUrl$file"
-        anime.title = document.select("h2.bgDark").text()
-        anime.genre = document.select("#detail-content-list > li:nth-child(2) > span").joinToString(", ") { it.text() }
-        anime.description = document.select("#detail-content-list > li:nth-child(3) > span").text()
-        anime.author = document.select("#detail-content-list > li:nth-child(4) > span").joinToString(", ") { it.text() }
-        anime.status = SAnime.COMPLETED
-        return anime
-    }
-
-    private fun episodeRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
-
-    private fun episodesParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        val episodeList = mutableListOf<SEpisode>()
-        val episode = SEpisode.create()
-        episode.name = "Film"
-        episode.episode_number = 1F
-        episode.setUrlWithoutDomain(document.select("link[rel=canonical]").attr("href"))
-        episodeList.add(episode)
-        return episodeList.reversed()
-    }
-
     // ============================ Video Links =============================
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(getEpisodeUrl(episode)).useAsJsoup()
+        val selection = preferences.getStringSet(PREF_SELECTION_KEY, PREF_SELECTION_DEFAULT)!!
 
-    private fun videoRequest(episode: SEpisode): Request = GET(getEpisodeUrl(episode), headers)
+        val servers = document.select("ul.currentStreamLinks").mapNotNull { block ->
+            val server = Server.fromName(block.selectFirst("p.hostName")?.text())
+                ?.takeIf { it.key in selection }
+                ?: return@mapNotNull null
+            val link = block.selectFirst("li > a") ?: return@mapNotNull null
+            val url = link.absUrl("href").ifEmpty { link.absUrl("data-player-url") }
+                .ifEmpty { return@mapNotNull null }
+            server to url
+        }
+        val counts = servers.groupingBy { it.first }.eachCount()
+        val seen = mutableMapOf<Server, Int>()
 
-    private fun videosParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        return videosFromElement(document)
+        return servers.map { (server, url) ->
+            val index = seen.getOrElse(server) { 0 } + 1
+            seen[server] = index
+            Hoster(
+                hosterUrl = url,
+                hosterName = if (counts.getValue(server) > 1) "${server.label} $index" else server.label,
+                internalData = server.key,
+            )
+        }
     }
 
-    private fun videosFromElement(document: Document): List<Video> {
-        val elements = document.select("ul.currentStreamLinks > li > a")
-        val hosterSelection = preferences.getStringSet(PREF_SELECTION_KEY, PREF_SELECTION_DEFAULT)!!
-        return elements.mapNotNull { element ->
-            val url = element.attr("abs:href").ifEmpty {
-                element.attr("abs:data-player-url")
-            }
-            when {
-                url.contains("voe") && hosterSelection.contains("voe") ->
-                    VoeExtractor(client, headers).videosFromUrl(url)
+    private val voeExtractor by lazy { VoeExtractor(client, headers) }
 
-                url.contains("streamtape") && hosterSelection.contains("stape") -> {
-                    runCatching {
-                        val stapeHeaders = Headers.headersOf(
-                            "Referer",
-                            baseUrl,
-                            "Cookie",
-                            "Fuck Streamtape because they add concatenation to fuck up scrapers",
-                        )
-                        // from lib streamtape-extractor
-                        // TODO: add headers param to lib, so we can use the
-                        // lib in cases like this.
-                        val doc = client.newCall(GET(url, headers = stapeHeaders))
-                            .execute()
-                            .asJsoup()
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = when (Server.fromKey(hoster.internalData)) {
+        Server.VOE -> withContext(Dispatchers.IO) { voeExtractor.videosFromUrl(hoster.hosterUrl) }
+        null -> emptyList()
+    }
 
-                        val targetLine = "document.getElementById('robotlink')"
-                        val script = doc.selectFirst("script:containsData($targetLine)")
-                            ?.data()
-                            ?.substringAfter("$targetLine.innerHTML = '")
-                            ?: return@runCatching null
-                        val videoUrl = "https:" + script.substringBefore("'") +
-                            script.substringAfter("+ ('xcd").substringBefore("'")
-                        listOf(Video(videoUrl = videoUrl, videoTitle = "Streamtape"))
-                    }.getOrNull()
-                }
-
-                url.contains("evoload") && hosterSelection.contains("evo") -> {
-                    val quality = "Evoload"
-                    document.selectFirst("#EvoVid_html5_api")?.attr("src")?.let { videoUrl ->
-                        if (videoUrl.contains("EvoStreams")) {
-                            listOf(Video(videoUrl = videoUrl, videoTitle = quality))
-                        } else {
-                            EvoloadExtractor(client).videoFromUrl(url, quality)
-                        }
-                    }
-                }
-
-                "wolfstream" in url && hosterSelection.contains("wolf") -> {
-                    client.newCall(GET(url, headers)).execute()
-                        .asJsoup()
-                        .selectFirst("script:containsData(sources)")
-                        ?.data()
-                        ?.let { jsData ->
-                            val videoUrl = jsData.substringAfter("{file:\"").substringBefore("\"")
-                            listOf(Video(videoUrl = videoUrl, videoTitle = "WolfStream", headers = headers))
-                        }
-                }
-
-                else -> null
-            }
-        }.flatten()
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val hoster = preferences.getString(PREF_HOSTER_KEY, PREF_HOSTER_DEFAULT)!!
+        return sortedByDescending { it.internalData == hoster }
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
-        val hoster = preferences.getString(PREF_HOSTER_KEY, PREF_HOSTER_DEFAULT)!!
-        return sortedWith(
-            compareBy { it.videoUrl.contains(hoster) },
-        ).reversed()
+        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
+        return sortedByDescending { it.videoTitle.contains(quality) }
+    }
+
+    private enum class Server(val key: String, val label: String) {
+        VOE("voe", "VOE"),
+        ;
+
+        companion object {
+            fun fromName(name: String?): Server? {
+                val lowercase = name?.lowercase() ?: return null
+                return entries.firstOrNull { lowercase.startsWith(it.key) }
+            }
+
+            fun fromKey(key: String): Server? = entries.firstOrNull { it.key == key }
+        }
     }
 
     // ============================= Preferences =============================
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        val hosterPref = ListPreference(screen.context).apply {
+        ListPreference(screen.context).apply {
             key = PREF_HOSTER_KEY
-            title = PREF_HOSTER_TITLE
-            entries = PREF_HOSTER_ENTRIES
-            entryValues = PREF_HOSTER_VALUES
+            title = "Standard-Hoster"
+            entries = Server.entries.map { it.label }.toTypedArray()
+            entryValues = Server.entries.map { it.key }.toTypedArray()
             setDefaultValue(PREF_HOSTER_DEFAULT)
             summary = "%s"
+        }.also(screen::addPreference)
 
-            setOnPreferenceChangeListener { _, newValue ->
-                val selected = newValue as String
-                val index = findIndexOfValue(selected)
-                val entry = entryValues[index] as String
-                preferences.edit().putString(key, entry).commit()
-            }
-        }
-        val subSelection = MultiSelectListPreference(screen.context).apply {
+        ListPreference(screen.context).apply {
+            key = PREF_QUALITY_KEY
+            title = "Bevorzugte Qualität"
+            entries = PREF_QUALITY_ENTRIES
+            entryValues = PREF_QUALITY_ENTRIES
+            setDefaultValue(PREF_QUALITY_DEFAULT)
+            summary = "%s"
+        }.also(screen::addPreference)
+
+        MultiSelectListPreference(screen.context).apply {
             key = PREF_SELECTION_KEY
-            title = PREF_SELECTION_TITLE
-            entries = PREF_SELECTION_ENTRIES
-            entryValues = PREF_SELECTION_VALUES
+            title = "Hoster auswählen"
+            entries = Server.entries.map { it.label }.toTypedArray()
+            entryValues = Server.entries.map { it.key }.toTypedArray()
             setDefaultValue(PREF_SELECTION_DEFAULT)
-
-            setOnPreferenceChangeListener { _, newValue ->
-                preferences.edit().putStringSet(key, newValue as Set<String>).commit()
-            }
-        }
-        screen.addPreference(hosterPref)
-        screen.addPreference(subSelection)
+        }.also(screen::addPreference)
     }
 
     companion object {
-        private const val PREF_HOSTER_KEY = "preferred_hoster"
-        private const val PREF_HOSTER_TITLE = "Standard-Hoster"
-        private const val PREF_HOSTER_DEFAULT = "https://voe.sx"
-        private val PREF_HOSTER_ENTRIES = arrayOf(
-            "Voe",
-            "Streamtape",
-            "Evoload",
-            "WolfStream",
-        )
-        private val PREF_HOSTER_VALUES = arrayOf(
-            "https://voe.sx",
-            "https://streamtape.com",
-            "https://evoload.io",
-            "https://wolfstream",
-        )
+        private const val PREF_HOSTER_KEY = "pref_hoster"
+        private const val PREF_HOSTER_DEFAULT = "voe"
 
-        private const val PREF_SELECTION_KEY = "hoster_selection"
-        private const val PREF_SELECTION_TITLE = "Hoster auswählen"
-        private val PREF_SELECTION_ENTRIES = PREF_HOSTER_ENTRIES
-        private val PREF_SELECTION_VALUES = arrayOf(
-            "voe",
-            "stape",
-            "evo",
-            "wolf",
-        )
-        private val PREF_SELECTION_DEFAULT = PREF_SELECTION_VALUES.toSet()
+        private const val PREF_QUALITY_KEY = "pref_quality"
+        private const val PREF_QUALITY_DEFAULT = "1080p"
+        private val PREF_QUALITY_ENTRIES = arrayOf("1080p", "720p", "480p", "360p")
+
+        private const val PREF_SELECTION_KEY = "pref_hoster_selection"
+        private val PREF_SELECTION_DEFAULT = Server.entries.map { it.key }.toSet()
     }
 }
