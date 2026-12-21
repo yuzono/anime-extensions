@@ -52,8 +52,8 @@ abstract class MoflixStream :
     override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
     private fun popularRequest(page: Int) = GET(
-        "$apiUrl/channel/345?returnContentOnly=true&restriction=&order=rating:desc&paginate=simple&perPage=50&query=&page=$page",
-        headers = Headers.headersOf("referer", "$baseUrl/movies?order=rating%3Adesc"),
+        "$apiUrl/channel/movies?returnContentOnly=true&restriction=&order=rating:desc&paginate=simple&perPage=50&query=&page=$page",
+        headers,
     )
 
     private fun popularParse(response: Response): AnimesPage {
