@@ -19,8 +19,8 @@ yuzono {
 dependencies {
     implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:okruextractor"))
-    implementation(project(":lib:playlistutils"))
     implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:vidaraextractor"))
     implementation(project(":lib:vidguardextractor"))
     implementation(project(":lib:vidmolyextractor"))
     implementation(project(":lib:vkextractor"))
