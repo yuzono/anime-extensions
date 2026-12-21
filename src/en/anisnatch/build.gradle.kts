@@ -6,8 +6,8 @@ plugins {
 
 yuzono {
     name = "AniSnatch"
-    versionCode = 33
-    contentWarning = ContentWarning.SAFE
+    versionCode = 1
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
@@ -22,6 +22,5 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:m3u8server"))
+    implementation(project(":lib:universalextractor"))
 }
