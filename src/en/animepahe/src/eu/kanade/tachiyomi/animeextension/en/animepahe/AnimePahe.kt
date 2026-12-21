@@ -15,11 +15,13 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
@@ -32,6 +34,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Element
@@ -45,7 +48,7 @@ import kotlin.time.Duration.Companion.milliseconds
 /* API: https://gist.github.com/Ellivers/f7716b6b6895802058c367963f3a2c51 */
 @Source
 abstract class AnimePahe :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     private val preferences by getPreferencesLazy()
@@ -56,9 +59,7 @@ abstract class AnimePahe :
         .set("Referer", "$baseUrl/")
 
     private val interceptor = CloudflareInterceptor(network.client) { cfBypassUserAgent }
-    override val client = network.client.newBuilder()
-        .addInterceptor(interceptor)
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(interceptor)
 
     private val extractorClient by lazy {
         client.newBuilder().apply {
@@ -107,14 +108,31 @@ abstract class AnimePahe :
         }
     }
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            updatedAnime = fetchDetailsUpdate(anime).apply { url = anime.url }
+        }
+        if (fetchEpisodes) {
+            updatedEpisodes = fetchEpisodeList(anime)
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime = fetchMutex.withLock {
-        val request = animeDetailsRequest(anime)
+    private fun detailsRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
+
+    private suspend fun fetchDetailsUpdate(anime: SAnime): SAnime = fetchMutex.withLock {
+        val request = detailsRequest(anime)
         val response = safeApiCall(request)
 
         if (response.isSuccessful) {
-            return response.use { animeDetailsParse(it) }
+            return response.use { detailsParse(it) }
         }
         response.close()
 
@@ -128,13 +146,13 @@ abstract class AnimePahe :
         val newRequest = GET("$baseUrl/anime/$newSession", headers)
         val newResponse = safeApiCall(newRequest)
         if (newResponse.isSuccessful) {
-            return newResponse.use { animeDetailsParse(it) }
+            return newResponse.use { detailsParse(it) }
         }
         newResponse.close()
         throw IOException("HTTP ${newResponse.code} fetching details for '${anime.title}' (ID: $newId) at ${newRequest.url}")
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val document = response.useAsJsoup()
         val animeId = document.selectFirst("meta[name=id]")?.attr("content")
 
@@ -179,13 +197,13 @@ abstract class AnimePahe :
     }
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/api?m=airing&page=$page")
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/api?m=airing&page=$page")
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         if (page > 1) {
             delay(3000.milliseconds)
         }
-        val request = popularAnimeRequest(page)
+        val request = popularRequest(page)
         var response = client.newCall(request).await()
 
         if (response.code == 429) {
@@ -199,10 +217,10 @@ abstract class AnimePahe :
             throw IOException("You have been rate limited. Wait a few seconds and refresh")
         }
 
-        return popularAnimeParse(response)
+        return popularParse(response)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val latestData = response.parseAs<ResponseDto<LatestAnimeDto>>()
         val hasNextPage = latestData.currentPage < latestData.lastPage
         val animeList = latestData.items.map { anime ->
@@ -219,7 +237,7 @@ abstract class AnimePahe :
     }
 
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val genresFilter = filters.filterIsInstance<Filters.GenresFilter>().firstOrNull()
         val demographicFilter = filters.filterIsInstance<Filters.DemographicFilter>().firstOrNull()
         val themeFilter = filters.filterIsInstance<Filters.ThemeFilter>().firstOrNull()
@@ -276,7 +294,7 @@ abstract class AnimePahe :
                     GET(urlBuilder.build())
                 }
 
-                else -> popularAnimeRequest(page)
+                else -> popularRequest(page)
             }
         }
     }
@@ -287,7 +305,7 @@ abstract class AnimePahe :
             delay(3000.milliseconds)
         }
 
-        val request = searchAnimeRequest(page, query, filters)
+        val request = searchRequest(page, query, filters)
 
         var response = client.newCall(request).await()
 
@@ -302,10 +320,10 @@ abstract class AnimePahe :
             throw IOException("You are being rate limited. Wait a few seconds and try again.")
         }
 
-        return searchAnimeParse(response)
+        return searchParse(response)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val url = response.request.url
         if (url.pathSegments.contains("api") && url.queryParameter("m") == "search") {
             val searchData = response.parseAs<ResponseDto<SearchResultDto>>()
@@ -336,19 +354,16 @@ abstract class AnimePahe :
         return AnimesPage(emptyList(), false)
     }
 
-    // ============================= Latest =================================
-    // This source doesn't have a popular animes page,
-    // so we use latest animes page instead.
-    override suspend fun getLatestUpdates(page: Int) = throw UnsupportedOperationException()
-    override fun latestUpdatesParse(response: Response) = throw UnsupportedOperationException()
-    override fun latestUpdatesRequest(page: Int) = throw UnsupportedOperationException()
-
     // ======================== Relation/Suggestions ========================
-    override val disableRelatedAnimesBySearch = true
+    override val hasRelatedAnime = true
 
-    override fun relatedAnimeListRequest(anime: SAnime) = animeDetailsRequest(anime)
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        val request = detailsRequest(anime)
+        return client.newCall(request).awaitSuccess().use { relatedParse(it) }
+            .let { listOf(Related("Related", it)) }
+    }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+    private fun relatedParse(response: Response): List<SAnime> {
         val document = response.useAsJsoup()
         val relationAnimes = document.select("div.anime-content div.anime-relation .mx-n1")
         val recommendationAnimes = document.select("div.anime-content div.anime-recommendation .mx-n1")
@@ -370,8 +385,6 @@ abstract class AnimePahe :
 
     // ============================== Episodes ==============================
 
-    override fun seasonListParse(response: Response) = throw UnsupportedOperationException()
-
     private val sessionIdRegex by lazy { Regex("""/anime/([\w-]+)""") }
     private val newAnimeIdRegex by lazy { Regex("""/a/(\d+)""") }
     private val oldQueryIdRegex by lazy { Regex("""\?anime_id=(\d+)""") }
@@ -381,7 +394,7 @@ abstract class AnimePahe :
 
     private fun SAnime.getSession() = sessionIdRegex.find(url)?.groupValues?.get(1)
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
         val animeId = anime.getId()
         var session = animeId?.let { getSessionFromCache(it) } ?: anime.getSession()
 
@@ -436,25 +449,6 @@ abstract class AnimePahe :
 
         return response.use { fetchEpisodes(it, session) }
     }
-
-    override fun episodeListRequest(anime: SAnime): Request {
-        val animeId = anime.getId()
-        val session = animeId?.let { getSessionFromCache(it) } ?: anime.getSession()
-        if (session == null) {
-            throw IllegalStateException("Anime session not found.")
-        }
-        val url = baseUrl.toHttpUrl().newBuilder().apply {
-            addPathSegment("api")
-            addQueryParameter("m", "release")
-            addQueryParameter("id", session)
-            addQueryParameter("sort", "episode_asc")
-            addQueryParameter("page", "1")
-        }.build()
-
-        return GET(url)
-    }
-
-    override fun episodeListParse(response: Response): List<SEpisode> = emptyList()
 
     private suspend fun fetchEpisodes(
         response: Response,
@@ -519,7 +513,7 @@ abstract class AnimePahe :
     }.toMutableList()
 
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         // Strip the `?anime_id=...` query parameter.
         // This parameter is strictly for database mapping and orphaning prevention.
         val urlPath = episode.url.substringBefore("?")
@@ -584,8 +578,6 @@ abstract class AnimePahe :
         }
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
     // ========================== Hoster Sorting ============================
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val preferredLang = getPreferredLang()
@@ -605,7 +597,7 @@ abstract class AnimePahe :
     }
 
     // ==================== Video Extraction & Sorting ======================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         if (hoster.internalData.isBlank()) return emptyList()
 
         val useHLS = preferences.getBoolean(PREF_LINK_TYPE_KEY, PREF_LINK_TYPE_DEFAULT)
@@ -681,7 +673,7 @@ abstract class AnimePahe :
     }
 
     // ======================== Video Resolution ============================
-    override suspend fun resolveVideo(video: Video): Video? {
+    override suspend fun fetchResolvedVideo(video: Video): Video? {
         if (video.internalData.startsWith("mp4_pahe::")) {
             val paheWinLink = video.internalData.removePrefix("mp4_pahe::")
             val cfUA = cfBypassUserAgent
