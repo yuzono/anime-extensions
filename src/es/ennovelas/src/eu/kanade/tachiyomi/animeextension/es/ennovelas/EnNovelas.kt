@@ -195,7 +195,8 @@ abstract class EnNovelas :
             ?.takeIf(String::isNotEmpty)
             ?: return emptyList()
 
-        val urls = decodeServers(watchUrl) ?: fetchServers(watchUrl)
+        // Some Uqload links repeat the "embed-" prefix, and that URL is a 404.
+        val urls = (decodeServers(watchUrl) ?: fetchServers(watchUrl)).map { it.replace("/embed-embed-", "/embed-") }
         val servers = urls.mapNotNull { url ->
             Server.fromUrl(url)?.let { it to url }
         }.distinctBy { it.second }
