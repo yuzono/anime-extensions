@@ -88,6 +88,6 @@ class CatPlayerExtractor(
     /** Unwraps an Astro prop, serialized as `[type, value]`. */
     private fun JsonElement.astroValue(): JsonElement? = (this as? JsonArray)?.getOrNull(1)?.takeUnless { it is JsonNull }
 
-    /** Resolves protocol-relative and malformed (`https:////host/…`) urls; OkHttp skips the extra slashes. */
-    private fun HttpUrl.resolveLink(link: String): HttpUrl? = resolve(link.trim())
+    /** Resolves protocol-relative and malformed (`https:////host/…`) urls; OkHttp skips the extra slashes. Always HTTPS. */
+    private fun HttpUrl.resolveLink(link: String): HttpUrl? = resolve(link.trim())?.newBuilder()?.scheme("https")?.build()
 }
