@@ -24,6 +24,7 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -47,7 +48,7 @@ abstract class AnimeLoads :
 
     private fun popularAnimeSelector(): String = "div.row div.col-sm-6 div.panel-body"
 
-    private fun popularRequest(page: Int) = GET("$baseUrl/anime-series/page/$page")
+    private fun popularRequest(page: Int) = GET("$baseUrl/anime-series/page/$page", headers)
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
         response.asJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
@@ -61,7 +62,7 @@ abstract class AnimeLoads :
         return anime
     }
 
-    private fun popularAnimeNextPageSelector(): String = "i.glyphicon-forward"
+    private fun popularAnimeNextPageSelector(): String = NEXT_PAGE_SELECTOR
 
     // episodes
 
@@ -721,7 +722,7 @@ abstract class AnimeLoads :
 
     // Search
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query)).awaitSuccess().use { response ->
         response.asJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
     }
 
@@ -733,11 +734,16 @@ abstract class AnimeLoads :
         return anime
     }
 
-    private fun searchAnimeNextPageSelector(): String = "i.glyphicon-forward"
+    private fun searchAnimeNextPageSelector(): String = NEXT_PAGE_SELECTOR
 
     private fun searchAnimeSelector(): String = "div.row div.col-sm-6 div.panel-body"
 
-    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request = GET("$baseUrl/search/page/$page?q=$query")
+    private fun searchRequest(page: Int, query: String): Request {
+        val url = "$baseUrl/search/page/$page".toHttpUrl().newBuilder()
+            .addQueryParameter("q", query)
+            .build()
+        return GET(url, headers)
+    }
 
     // Details
 
@@ -817,5 +823,9 @@ abstract class AnimeLoads :
         screen.addPreference(hosterPref)
         screen.addPreference(hostSelection)
         screen.addPreference(subSelection)
+    }
+
+    companion object {
+        private const val NEXT_PAGE_SELECTOR = "ul.pagination li:not(.disabled) i.glyphicon-forward"
     }
 }
