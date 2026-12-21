@@ -20,6 +20,13 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:abyssextractor"))
+    implementation(project(":lib:doodextractor"))
     implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:streamtapeextractor"))
+    implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:unpacker"))
+    implementation(project(":lib:vidaraextractor"))
+    implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:vidmolyextractor"))
 }
