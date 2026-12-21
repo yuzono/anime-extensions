@@ -1,49 +1,43 @@
 package eu.kanade.tachiyomi.animeextension.en.zinkmovies
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 
-object Filters {
-    open class UriPartFilter(
-        displayName: String,
-        private val vals: Array<Pair<String, String>>,
-    ) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
-        fun toUriPart() = vals[state].second
-        fun isDefault() = state == 0
-    }
+fun getFilters() = AnimeFilterList(
+    AnimeFilter.Header("Text search ignores the category"),
+    CategoryFilter(),
+)
 
-    class CategoryFilter :
-        UriPartFilter(
-            "Category / Genre",
-            arrayOf(
-                Pair("All", ""),
-                Pair("Movies", "movies"),
-                Pair("TV / Web Series", "tvshows"),
-                Pair("Trending", "trending"),
-                Pair("Top Rated", "ratings"),
-                Pair("Anime", "genre/anime"),
-                Pair("Animation", "genre/animation"),
-                Pair("Bollywood", "genre/bollywood"),
-                Pair("Hollywood Movies", "genre/hollywood-movies"),
-                Pair("South Movies", "genre/south-movies"),
-                Pair("Korean TV Series", "genre/korean-tv-series"),
-                Pair("Web Series", "genre/web-series"),
-                Pair("Action", "genre/action"),
-                Pair("Action & Adventure", "genre/action-adventure"),
-                Pair("Adventure", "genre/adventure"),
-                Pair("Comedy", "genre/comedy"),
-                Pair("Crime", "genre/crime"),
-                Pair("Documentary", "genre/documentary"),
-                Pair("Drama", "genre/drama"),
-                Pair("Family", "genre/family"),
-                Pair("Fantasy", "genre/fantasy"),
-                Pair("Horror", "genre/horror"),
-                Pair("Mystery", "genre/mystery"),
-                Pair("Romance", "genre/romance"),
-                Pair("Sci-Fi & Fantasy", "genre/sci-fi-fantasy"),
-                Pair("Science Fiction", "genre/science-fiction"),
-                Pair("Thriller", "genre/thriller"),
-                Pair("War", "genre/war"),
-                Pair("18+", "genre/18"),
-            ),
-        )
+class CategoryFilter :
+    AnimeFilter.Select<String>(
+        "Category",
+        CATEGORIES.map { it.first }.toTypedArray(),
+    ) {
+    val slug get() = CATEGORIES[state].second
 }
+
+private val CATEGORIES = listOf(
+    "None" to "",
+    "Hollywood" to "hollywood",
+    "Bollywood" to "bollywood",
+    "South Indian" to "south",
+    "Dual Audio" to "dual-audio",
+    "Hindi Dubbed" to "hindi-dubbed",
+    "Web Series" to "web",
+    "Television" to "television",
+    "Netflix" to "netflix",
+    "Amazon Prime Video" to "amzn-prime-video",
+    "Anime" to "anime",
+    "Animation" to "animation",
+    "K-Drama" to "k-drama",
+    "4K Ultra HD" to "2160p-4k",
+    "Action" to "action",
+    "Comedy" to "comedy",
+    "Crime" to "crime",
+    "Drama" to "drama",
+    "Horror" to "horror",
+    "Mystery" to "mystery",
+    "Romance" to "romance",
+    "Sci-Fi" to "sifi",
+    "Thriller" to "triller",
+)
