@@ -35,6 +35,7 @@ import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.useAsJsoup
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Element
@@ -222,7 +223,7 @@ abstract class PelisForte :
         return when (matched) {
             "voe" -> voeExtractor.videosFromUrl(url, "$prefix ")
             "okru" -> OkruExtractor(client, newHeaders).videosFromUrl(url, prefix)
-            "filemoon" -> filemoonExtractor.videosFromUrl(url, prefix = "$prefix Filemoon:")
+            "filemoon" -> filemoonExtractor.videosFromUrl(url.toEmbedUrl(), prefix = "$prefix Filemoon:")
             "uqload" -> uqloadExtractor.videosFromUrl(url, prefix)
             "mp4upload" -> mp4uploadExtractor.videosFromUrl(url, newHeaders, prefix = "$prefix ")
             "streamwish" -> StreamWishExtractor(client, newHeaders).videosFromUrl(url, videoNameGen = { "$prefix StreamWish:$it" })
@@ -241,7 +242,8 @@ abstract class PelisForte :
     private val conventions = listOf(
         "voe" to listOf("voe", "tubelessceliolymph", "simpulumlamerop", "urochsunloath", "nathanfromsubject", "yip.", "metagnathtuggers", "donaldlineelse"),
         "okru" to listOf("ok.ru", "okru"),
-        "filemoon" to listOf("filemoon", "moonplayer", "moviesm4u", "files.im"),
+        // Byse is Filemoon's platform and rotates its hosts: match any host that starts with "byse"
+        "filemoon" to listOf("filemoon", "moonplayer", "moviesm4u", "files.im", "//byse"),
         "uqload" to listOf("uqload"),
         "mp4upload" to listOf("mp4upload"),
         "streamwish" to listOf("wishembed", "streamwish", "strwish", "wish", "Kswplayer", "Swhoi", "Multimovies", "Uqloads", "neko-stream", "swdyu", "iplayerhls", "streamgg"),
@@ -254,6 +256,13 @@ abstract class PelisForte :
         "streamtape" to listOf("streamtape", "stp", "stape", "shavetape"),
         "vidguard" to listOf("vembed", "guard", "listeamed", "bembed", "vgfplay", "bembed"),
     )
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
+    }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
