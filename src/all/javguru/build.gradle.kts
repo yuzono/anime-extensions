@@ -29,6 +29,7 @@ dependencies {
     implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:streamwishextractor"))
     implementation(project(":lib:unpacker"))
+    implementation(project(":lib:vidaraextractor"))
     implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:voeextractor"))
 }

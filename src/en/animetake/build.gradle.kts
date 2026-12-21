@@ -19,4 +19,5 @@ yuzono {
 dependencies {
     implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:streamtapeextractor"))
+    implementation(project(":lib:vidaraextractor"))
 }

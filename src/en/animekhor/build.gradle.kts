@@ -25,5 +25,6 @@ dependencies {
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:rumbleextractor"))
     implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:vidaraextractor"))
     implementation(project(":lib:vidhideextractor"))
 }
