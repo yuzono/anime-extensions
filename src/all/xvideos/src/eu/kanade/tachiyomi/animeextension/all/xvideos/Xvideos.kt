@@ -18,6 +18,7 @@ import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.useAsJsoup
+import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -34,7 +35,16 @@ abstract class Xvideos :
     private val preferences by getPreferencesLazy()
 
     // With the site's session cookie, search results link to /search-video/<token>/<hash> instead of the video page
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = cookieJar(CookieJar.NO_COOKIES)
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder {
+        val appCookieJar = network.client.cookieJar
+        return cookieJar(
+            object : CookieJar {
+                override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) = appCookieJar.saveFromResponse(url, cookies.filterNot { it.name == SESSION_COOKIE })
+
+                override fun loadForRequest(url: HttpUrl) = appCookieJar.loadForRequest(url).filterNot { it.name == SESSION_COOKIE }
+            },
+        )
+    }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage(newVideosUrl(page))
 
@@ -153,6 +163,7 @@ abstract class Xvideos :
     }
 
     companion object {
+        private const val SESSION_COOKIE = "session_token"
         private const val ANIME_SELECTOR = "div#main div#content div.mozaique.cust-nb-cols > div.thumb-block"
         private const val NEXT_PAGE_SELECTOR = "a.no-page.next-page"
     }
