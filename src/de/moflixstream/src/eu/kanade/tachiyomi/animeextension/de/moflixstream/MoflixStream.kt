@@ -32,7 +32,7 @@ import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
-import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Response
 
 @Source
@@ -68,8 +68,11 @@ abstract class MoflixStream :
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
 
     private fun searchRequest(page: Int, query: String, filters: AnimeFilterList) = GET(
-        "$apiUrl/search/$query?query=$query",
-        headers = Headers.headersOf("referer", "$baseUrl/search/$query"),
+        "$apiUrl/search".toHttpUrl().newBuilder()
+            .addPathSegment(query)
+            .addQueryParameter("query", query)
+            .build(),
+        headers,
     )
 
     private fun searchParse(response: Response): AnimesPage {
