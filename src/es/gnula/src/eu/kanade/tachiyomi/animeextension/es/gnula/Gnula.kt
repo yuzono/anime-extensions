@@ -7,9 +7,9 @@ import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
+import aniyomi.lib.vidaraextractor.VidaraExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
-import eu.kanade.tachiyomi.animeextension.es.gnula.extractors.VidaraExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -186,13 +186,20 @@ abstract class Gnula :
             Server.VOE -> voeExtractor.videosFromUrl(embedUrl, lang)
             Server.STREAMWISH -> streamWishExtractor.videosFromUrl(embedUrl) { "$lang StreamWish - $it" }
             Server.DOOD -> doodExtractor.videosFromUrl(embedUrl, lang)
-            Server.VIDARA -> vidaraExtractor.videosFromUrl(embedUrl, "$lang Vidara - ")
-            Server.FILEMOON -> filemoonExtractor.videosFromUrl(embedUrl, "$lang Filemoon - ")
+            Server.VIDARA -> vidaraExtractor.videosFromUrl(embedUrl) { "$lang Vidara - $it" }
+            Server.FILEMOON -> filemoonExtractor.videosFromUrl(embedUrl.toEmbedUrl(), "$lang Filemoon - ")
             Server.VIDHIDE -> vidHideExtractor.videosFromUrl(embedUrl) { "$lang VidHide - $it" }
             Server.STREAMTAPE -> streamTapeExtractor.videosFromUrl(embedUrl, "$lang StreamTape")
             Server.NETU -> emptyList()
             null -> universalExtractor.videosFromUrl(embedUrl, headers, prefix = "$lang ")
         }
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
