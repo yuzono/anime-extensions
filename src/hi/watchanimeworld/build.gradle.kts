@@ -19,5 +19,6 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:abyssextractor"))
+    implementation(project(":lib:episodemetadatafetcher"))
     implementation(project(":lib:playlistutils"))
 }
