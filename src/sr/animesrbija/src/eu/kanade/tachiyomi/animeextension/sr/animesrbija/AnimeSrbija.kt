@@ -10,6 +10,8 @@ import eu.kanade.tachiyomi.animeextension.sr.animesrbija.dto.SearchAnimeDto
 import eu.kanade.tachiyomi.animeextension.sr.animesrbija.dto.SearchPageDto
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -17,7 +19,8 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
@@ -26,14 +29,16 @@ import org.jsoup.nodes.Document
 import uy.kohesive.injekt.injectLazy
 
 @Source
-abstract class AnimeSrbija : AnimeHttpLegacySource() {
+abstract class AnimeSrbija : AniSource() {
 
     override val supportsLatest = true
 
     private val json: Json by injectLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage {
         val doc = response.asJsoup()
         val animes = doc.parseAs<SearchPageDto>().anime.map(::parseAnime)
 
@@ -41,10 +46,10 @@ abstract class AnimeSrbija : AnimeHttpLegacySource() {
         return AnimesPage(animes, hasNextPage)
     }
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/filter?sort=popular&page=$page")
+    private fun popularRequest(page: Int) = GET("$baseUrl/filter?sort=popular&page=$page")
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val data = response.asJsoup().parseAs<EpisodesDto>()
         return data.episodes.map {
             SEpisode.create().apply {
@@ -57,7 +62,9 @@ abstract class AnimeSrbija : AnimeHttpLegacySource() {
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videosParse(response: Response): List<Video> {
         val links = response.asJsoup().parseAs<EpisodeVideo>().links
         return links.flatMap(::getVideosFromURL)
     }
@@ -78,7 +85,30 @@ abstract class AnimeSrbija : AnimeHttpLegacySource() {
     }
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(response: Response): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                detailsParse(response).apply { url = anime.url }
+            }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(anime = updatedAnime, episodes = updatedEpisodes)
+    }
+
+    private fun detailsParse(response: Response): SAnime {
         val anime = response.asJsoup().parseAs<AnimeDetailsDto>().anime
 
         return SAnime.create().apply {
@@ -103,11 +133,11 @@ abstract class AnimeSrbija : AnimeHttpLegacySource() {
     }
 
     // =============================== Search ===============================
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
+    private fun searchParse(response: Response) = popularParse(response)
 
     override fun getFilterList() = AnimeSrbijaFilters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = AnimeSrbijaFilters.getSearchParameters(filters)
         val url = buildString {
             append("$baseUrl/filter?page=$page&sort=${params.sortby}")
@@ -138,11 +168,11 @@ abstract class AnimeSrbija : AnimeHttpLegacySource() {
                 .use(::searchAnimeByIdParse)
         }
 
-        return super.getSearchAnime(page, query, filters)
+        return client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
     }
 
     private fun searchAnimeByIdParse(response: Response): AnimesPage {
-        val details = animeDetailsParse(response).apply {
+        val details = detailsParse(response).apply {
             setUrlWithoutDomain(response.request.url.toString())
             initialized = true
         }
@@ -151,13 +181,15 @@ abstract class AnimeSrbija : AnimeHttpLegacySource() {
     }
 
     // =============================== Latest ===============================
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestParse(response: Response): AnimesPage {
         val data = response.asJsoup().parseAs<LatestUpdatesDto>()
         val animes = data.animes.map(::parseAnime)
         return AnimesPage(animes, false)
     }
 
-    override fun latestUpdatesRequest(page: Int) = GET(baseUrl)
+    private fun latestRequest(page: Int) = GET(baseUrl)
 
     // ============================= Utilities ==============================
     private inline fun <reified T> Document.parseAs(): T {

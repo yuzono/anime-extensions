@@ -3,13 +3,17 @@ package eu.kanade.tachiyomi.animeextension.es.azanimex
 import android.util.Log
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
@@ -19,18 +23,28 @@ import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
 @Source
-abstract class Azanimex : ParsedAnimeHttpLegacySource() {
+abstract class Azanimex : AniSource() {
 
     override val supportsLatest = false
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int): Request {
         val url = if (page > 1) "$baseUrl/?query-22-page=$page" else baseUrl
         return GET(url)
     }
-    override fun popularAnimeSelector(): String = "li.wp-block-post"
 
-    override fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+    private fun popularParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        val animes = document.select(popularAnimeSelector()).map(::popularAnimeFromElement)
+        val hasNextPage = document.selectFirst(popularAnimeNextPageSelector()) != null
+        return AnimesPage(animes, hasNextPage)
+    }
+
+    private fun popularAnimeSelector(): String = "li.wp-block-post"
+
+    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
         setUrlWithoutDomain(element.selectFirst("h2.wp-block-post-title a")?.attr("href") ?: "")
         title =
             element.selectFirst("h2.wp-block-post-title a")?.text()?.substringBefore("[") ?: ""
@@ -44,21 +58,15 @@ abstract class Azanimex : ParsedAnimeHttpLegacySource() {
         genre = genres.joinToString(", ")
     }
 
-    override fun popularAnimeNextPageSelector(): String = "a.page-numbers:not(.prev):not(.next)"
+    private fun popularAnimeNextPageSelector(): String = "a.page-numbers:not(.prev):not(.next)"
 
     // ============================== Episodes ==============================
-    override fun episodeListSelector() = throw Exception("Not used")
-
-    override fun episodeFromElement(element: Element): SEpisode = throw Exception("Not used")
-
     private fun getPathFromUrl(url: String): String {
         val cleanUrl = url.replace("https://", "").replace("http://", "")
         return cleanUrl.substringAfter("/").replace("//", "/").replaceFirst("es/", "")
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-
+    private fun episodesParse(document: Document): List<SEpisode> {
         val mainUrl = document.select("a.su-button[href*='.az-animex.com']").firstOrNull()
             ?.attr("href") ?: throw Exception("No se encontró la URL de los episodios")
 
@@ -129,7 +137,7 @@ abstract class Azanimex : ParsedAnimeHttpLegacySource() {
     }
 
     // =========================== Anime Details ===========================
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
         title = document.select("span.post-info:contains(Título) + br").first()?.previousSibling()?.toString()?.trim() ?: ""
 
         val infoMap = document.select("span.post-info").associate { span ->
@@ -162,8 +170,57 @@ abstract class Azanimex : ParsedAnimeHttpLegacySource() {
         description += additionalInfo
     }
 
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val document = client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess()
+            .use { it.asJsoup() }
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+        )
+    }
+
     // =============================== Search ===============================
-    override fun searchAnimeFromElement(element: Element): SAnime {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        if (query.startsWith("https://")) {
+            val url = query.toHttpUrl()
+            if (url.host != baseUrl.toHttpUrl().host) {
+                throw Exception("Unsupported url")
+            }
+            val id = url.pathSegments.getOrNull(1)
+                ?: throw Exception("Unsupported url")
+            return getSearchAnime(page, "$PREFIX_SEARCH$id", filters)
+        }
+        return client.newCall(searchRequest(page, query.removePrefix(PREFIX_SEARCH), filters))
+            .awaitSuccess()
+            .use(::searchParse)
+    }
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+        val url = if (page > 1) {
+            "$baseUrl/page/$page/?s=$query"
+        } else {
+            "$baseUrl/?s=$query"
+        }
+
+        return GET(url, headers)
+    }
+
+    private fun searchParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        val animes = document.select(searchAnimeSelector()).map(::searchAnimeFromElement)
+        val hasNextPage = document.selectFirst(searchAnimeNextPageSelector()) != null
+        return AnimesPage(animes, hasNextPage)
+    }
+
+    private fun searchAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
 
         val urlElement = element.selectFirst("h2.wp-block-post-title a")
@@ -180,56 +237,16 @@ abstract class Azanimex : ParsedAnimeHttpLegacySource() {
         return anime
     }
 
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
+    private fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
 
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
-
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        if (query.startsWith("https://")) {
-            val url = query.toHttpUrl()
-            if (url.host != baseUrl.toHttpUrl().host) {
-                throw Exception("Unsupported url")
-            }
-            val id = url.pathSegments.getOrNull(1)
-                ?: throw Exception("Unsupported url")
-            return getSearchAnime(page, "$PREFIX_SEARCH$id", filters)
-        } else if (query.startsWith(PREFIX_SEARCH)) {
-            val id = query.removePrefix(PREFIX_SEARCH)
-            return super.getSearchAnime(page, id, filters)
-        }
-        return super.getSearchAnime(page, query, filters)
-    }
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val url = if (page > 1) {
-            "$baseUrl/page/$page/?s=$query"
-        } else {
-            "$baseUrl/?s=$query"
-        }
-
-        return GET(url, headers)
-    }
+    private fun searchAnimeSelector(): String = popularAnimeSelector()
 
     // ============================ Video URLS =============================
-
-    override fun videoListSelector() = throw Exception("Not used")
-
-    override fun videoFromElement(element: Element) = throw Exception("Not used")
-
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val videoUrl = episode.url
         val video = Video(videoUrl = videoUrl, videoTitle = "az-animex")
-        return listOf(video)
+        return listOf(video).toHosterList()
     }
-
-    // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesSelector(): String = throw UnsupportedOperationException()
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun latestUpdatesNextPageSelector() = throw UnsupportedOperationException()
 
     companion object {
         const val PREFIX_SEARCH = "id:"

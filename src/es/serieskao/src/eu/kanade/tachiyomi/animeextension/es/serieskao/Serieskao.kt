@@ -23,6 +23,9 @@ import aniyomi.lib.youruploadextractor.YourUploadExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -30,7 +33,8 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.lib.cryptoaes.CryptoAES
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
@@ -51,7 +55,7 @@ import java.net.URLDecoder
 
 @Source
 abstract class Serieskao :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = false
@@ -82,11 +86,22 @@ abstract class Serieskao :
         private val SOURCE_URL_REGEX = """['"]([^'"]+)['"]""".toRegex()
     }
 
-    override fun popularAnimeSelector(): String = "a.poster-card"
+    // ============================== Popular ===============================
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/series?page=$page")
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/series?page=$page")
 
-    override fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+    private fun popularParse(response: Response): AnimesPage {
+        val document = response.useAsJsoup()
+        return AnimesPage(
+            document.select(popularAnimeSelector()).map(::popularAnimeFromElement),
+            document.select(popularAnimeNextPageSelector()).any(),
+        )
+    }
+
+    private fun popularAnimeSelector(): String = "a.poster-card"
+
+    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
         setUrlWithoutDomain(element.attr("href"))
         val rawTitle = element.selectFirst(".poster-card__title")?.text().orEmpty()
         val normalizedTitle = rawTitle.takeIf { it.isNotBlank() }
@@ -98,12 +113,28 @@ abstract class Serieskao :
         thumbnail_url = thumb.replace("/w154/", "/w500/")
     }
 
-    override fun popularAnimeNextPageSelector(): String = "a.page-link"
+    private fun popularAnimeNextPageSelector(): String = "a.page-link"
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val doc = response.useAsJsoup()
-        val url = response.request.url.toString()
+    // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        return client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val doc = response.useAsJsoup()
+            val pageUrl = response.request.url.toString()
+            SAnimeUpdate(
+                anime = if (fetchDetails) detailsParse(doc).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) episodesParse(doc, pageUrl) else episodes,
+            )
+        }
+    }
 
+    // ============================== Episodes ==============================
+    private fun episodesParse(doc: Document, url: String): List<SEpisode> {
         if (url.contains("/pelicula/")) {
             return listOf(
                 SEpisode.create().apply {
@@ -158,11 +189,10 @@ abstract class Serieskao :
         return episodes.reversed()
     }
 
-    override fun episodeListSelector() = throw UnsupportedOperationException()
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videosParse).toHosterList()
 
-    override fun episodeFromElement(element: Element) = throw UnsupportedOperationException()
-
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videosParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val scriptData = document.select("script")
             .asSequence()
@@ -406,10 +436,6 @@ abstract class Serieskao :
 
     private fun getFirstMatch(regex: Regex, input: String): String = regex.find(input)?.groupValues?.get(1) ?: ""
 
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
         val lang = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
@@ -424,7 +450,10 @@ abstract class Serieskao :
         ).reversed()
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
         val tagFilter = filterList.find { it is YearFilter } as YearFilter
@@ -436,13 +465,22 @@ abstract class Serieskao :
             else -> GET("$baseUrl/peliculas?page=$page")
         }
     }
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
 
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
+    private fun searchParse(response: Response): AnimesPage {
+        val document = response.useAsJsoup()
+        return AnimesPage(
+            document.select(searchAnimeSelector()).map(::searchAnimeFromElement),
+            document.select(searchAnimeNextPageSelector()).any(),
+        )
+    }
 
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
+    private fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
 
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    private fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
+
+    private fun searchAnimeSelector(): String = popularAnimeSelector()
+
+    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
         title = document.selectFirst("h1.m-b-5")?.text()?.ifBlank { "Sin título" } ?: "Sin título"
         thumbnail_url = document.selectFirst("div.card-body div.row div.col-sm-3 img.img-fluid")
             ?.attr("src")?.replace("/w154/", "/w500/")
@@ -450,14 +488,6 @@ abstract class Serieskao :
         genre = document.select("div.p-v-20.p-h-15.text-center a span").joinToString { it.text() }
         status = SAnime.COMPLETED
     }
-
-    override fun latestUpdatesNextPageSelector() = throw UnsupportedOperationException()
-
-    override fun latestUpdatesFromElement(element: Element) = throw UnsupportedOperationException()
-
-    override fun latestUpdatesRequest(page: Int) = throw UnsupportedOperationException()
-
-    override fun latestUpdatesSelector() = throw UnsupportedOperationException()
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("La busqueda por texto ignora el filtro de año"),
