@@ -135,11 +135,13 @@ abstract class AnimeToast :
         val links = document.select(EPISODE_LINK_SELECTOR).distinctBy { it.text().episodeKey() }
         if (links.isEmpty()) return emptyList()
 
-        if ("Serie" !in document.categories() && links.size == 1) {
+        val categories = document.categories()
+        if ("Serie" !in categories && links.size == 1) {
             return listOf(
                 SEpisode.create().apply {
                     url = anime.url
-                    name = document.selectFirst("h1.entry-title")?.text()?.ifEmpty { null } ?: "Film"
+                    // Not the title: the app strips the anime's title from episode names.
+                    name = if ("Movie" in categories) "Film" else links.first().text().ifEmpty { "Film" }
                     episode_number = 1F
                 },
             )
