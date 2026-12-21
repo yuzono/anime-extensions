@@ -3,39 +3,40 @@ package eu.kanade.tachiyomi.animeextension.all.googledrive
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class PostResponse(
+class PostResponse(
     val nextPageToken: String? = null,
     val items: List<ResponseItem>? = null,
 ) {
     @Serializable
-    data class ResponseItem(
+    class ResponseItem(
         val id: String,
         val title: String,
         val mimeType: String,
         val fileSize: String? = null,
+        val createdDate: String? = null,
     )
 }
 
 @Serializable
-data class LinkData(
+class LinkData(
     val url: String,
     val type: String,
     val info: LinkDataInfo? = null,
 )
 
 @Serializable
-data class LinkDataInfo(
+class LinkDataInfo(
     val title: String,
     val size: String,
 )
 
 @Serializable
-data class DownloadResponse(
+class DownloadResponse(
     val downloadUrl: String,
 )
 
 @Serializable
-data class DetailsJson(
+class DetailsJson(
     val title: String? = null,
     val author: String? = null,
     val artist: String? = null,

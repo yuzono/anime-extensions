@@ -9,13 +9,18 @@ import aniyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import okhttp3.Request
@@ -26,7 +31,7 @@ import java.text.SimpleDateFormat
 
 @Source
 abstract class LocoPelis :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -47,75 +52,63 @@ abstract class LocoPelis :
         }
     }
 
-    override fun popularAnimeSelector(): String = "ul.peliculas li.peli_bx"
+    // ============================== Popular ===============================
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
+    }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/pelicula/peliculas-mas-vistas?page=$page")
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/pelicula/peliculas-mas-vistas?page=$page")
 
-    override fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+    private fun popularAnimeSelector(): String = "ul.peliculas li.peli_bx"
+
+    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
         title = element.select("h2.titpeli").text()
         thumbnail_url = element.select("div.peli_img div.peli_img_img a img").attr("src")
         description = element.select("div.peli_img div.peli_txt p").text().removeSurrounding("\"")
         setUrlWithoutDomain(element.select("div.peli_img div.peli_img_img a").attr("href"))
     }
 
-    override fun popularAnimeNextPageSelector(): String = "#cn div ul.nav li ~ li"
+    private fun popularAnimeNextPageSelector(): String = "#cn div ul.nav li ~ li"
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        return document.select(".tab_container .tab_content iframe").map {
-            SEpisode.create().apply {
-                setUrlWithoutDomain(response.request.url.toString())
-                name = "PELÍCULA"
-                episode_number = 1f
-                document.select("div.content div.details ul.dtalist li").map {
-                    if (it.text().contains("Publicado:")) {
-                        date_upload = it.text().replace("Publicado:", "").trim().toDate()
-                    }
-                }
-            }
-        }
+    private fun Document.toAnimesPage(selector: String, nextPageSelector: String?, fromElement: (Element) -> SAnime) = AnimesPage(
+        animes = select(selector).map(fromElement),
+        hasNextPage = nextPageSelector?.let { selectFirst(it) } != null,
+    )
+
+    // =============================== Latest ===============================
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(latestUpdatesSelector(), latestUpdatesNextPageSelector(), ::latestUpdatesFromElement)
     }
 
-    override fun episodeListSelector() = "uwu"
+    private fun latestRequest(page: Int) = GET("$baseUrl/pelicula/ultimas-peliculas?page=$page")
 
-    override fun episodeFromElement(element: Element) = throw UnsupportedOperationException()
+    private fun latestUpdatesSelector() = popularAnimeSelector()
 
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        return document.select(".tab_container .tab_content iframe").parallelCatchingFlatMapBlocking { iframe ->
-            with(iframe.attr("src")) {
-                when {
-                    contains("streamtape") || contains("stp") || contains("stape")
-                    -> StreamTapeExtractor(client).videosFromUrl(this, quality = "StreamTape")
+    private fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
 
-                    contains("doodstream") || contains("dood.") || contains("d000d") || contains("ds2play") || contains("doods.")
-                    -> DoodExtractor(client).videosFromUrl(this, "DoodStream")
+    private fun latestUpdatesNextPageSelector() = popularAnimeNextPageSelector()
 
-                    contains("ok.ru") || contains("okru") -> OkruExtractor(client).videosFromUrl(this)
-
-                    contains("vidhide") || contains("streamhide") || contains("guccihide") || contains("streamvid")
-                    -> VidHideExtractor(client, headers).videosFromUrl(this)
-
-                    else -> emptyList()
-                }
-            }
-        }
+    // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
     }
 
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
         return when {
             query.isNotBlank() -> GET("$baseUrl/buscar/?q=$query&page=$page")
             genreFilter.state != 0 && !genreFilter.toUriPart().contains("pelicula/") -> GET("$baseUrl/categoria/${genreFilter.toUriPart()}/?page=$page")
             genreFilter.state != 0 && genreFilter.toUriPart().contains("pelicula/") -> GET("$baseUrl/${genreFilter.toUriPart()}?page=$page")
-            else -> popularAnimeRequest(page)
+            else -> popularRequest(page)
         }
     }
+
+    private fun searchAnimeSelector() = popularAnimeSelector()
+
+    private fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
+
+    private fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("La busqueda por texto ignora el filtro"),
@@ -164,13 +157,29 @@ abstract class LocoPelis :
         fun toUriPart() = vals[state].second
     }
 
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
+    // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedAnime = animeDetailsParse(response.asJsoup()).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
-
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
-
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    private fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
         thumbnail_url = document.selectFirst("div.intsd div.peli_img_int img")?.attr("abs:src")
         description = document.selectFirst("div.content span div.sinoptxt strong")?.text()?.removeSurrounding("\"")
         status = SAnime.COMPLETED
@@ -182,14 +191,51 @@ abstract class LocoPelis :
         }
     }
 
-    override fun latestUpdatesNextPageSelector() = popularAnimeNextPageSelector()
+    // ============================== Episodes ==============================
+    private fun episodesParse(response: Response): List<SEpisode> {
+        val document = response.asJsoup()
+        return document.select(".tab_container .tab_content iframe").map {
+            SEpisode.create().apply {
+                setUrlWithoutDomain(response.request.url.toString())
+                name = "PELÍCULA"
+                episode_number = 1f
+                document.select("div.content div.details ul.dtalist li").map {
+                    if (it.text().contains("Publicado:")) {
+                        date_upload = it.text().replace("Publicado:", "").trim().toDate()
+                    }
+                }
+            }
+        }
+    }
 
-    override fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
+    private fun String.toDate(): Long = runCatching { DATE_FORMATTER.parse(trim())?.time }.getOrNull() ?: 0L
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/pelicula/ultimas-peliculas?page=$page")
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
 
-    override fun latestUpdatesSelector() = popularAnimeSelector()
+    private fun videoParse(response: Response): List<Video> {
+        val document = response.asJsoup()
+        return document.select(".tab_container .tab_content iframe").parallelCatchingFlatMapBlocking { iframe ->
+            with(iframe.attr("src")) {
+                when {
+                    contains("streamtape") || contains("stp") || contains("stape")
+                    -> StreamTapeExtractor(client).videosFromUrl(this, quality = "StreamTape")
 
+                    contains("doodstream") || contains("dood.") || contains("d000d") || contains("ds2play") || contains("doods.")
+                    -> DoodExtractor(client).videosFromUrl(this, "DoodStream")
+
+                    contains("ok.ru") || contains("okru") -> OkruExtractor(client).videosFromUrl(this)
+
+                    contains("vidhide") || contains("streamhide") || contains("guccihide") || contains("streamvid")
+                    -> VidHideExtractor(client, headers).videosFromUrl(this)
+
+                    else -> emptyList()
+                }
+            }
+        }
+    }
+
+    // ============================== Settings ==============================
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
         val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
@@ -201,8 +247,6 @@ abstract class LocoPelis :
             ),
         ).reversed()
     }
-
-    private fun String.toDate(): Long = runCatching { DATE_FORMATTER.parse(trim())?.time }.getOrNull() ?: 0L
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         ListPreference(screen.context).apply {

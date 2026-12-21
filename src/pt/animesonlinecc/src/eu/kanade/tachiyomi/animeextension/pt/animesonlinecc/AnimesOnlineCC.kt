@@ -20,7 +20,7 @@ abstract class AnimesOnlineCC : DooPlay() {
     // ============================== Popular ===============================
     override fun popularAnimeSelector() = "article.w_item_b > a"
 
-    override fun popularAnimeRequest(page: Int) = GET(baseUrl, headers)
+    override fun popularRequest(page: Int) = GET(baseUrl, headers)
 
     // =============================== Latest ===============================
     override fun latestUpdatesNextPageSelector() = "div.pagination > a.arrow_pag > i.icon-caret-right"
@@ -53,7 +53,7 @@ abstract class AnimesOnlineCC : DooPlay() {
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
+    override fun videoParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val players = document.select("#playex iframe")
         return players.parallelCatchingFlatMapBlocking(::getPlayerVideos)

@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "HexaWatch"
-    versionCode = 10
+    versionCode = 11
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 

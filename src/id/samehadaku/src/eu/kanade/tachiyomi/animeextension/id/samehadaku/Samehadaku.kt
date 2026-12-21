@@ -6,6 +6,8 @@ import aniyomi.lib.bloggerextractor.BloggerExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -14,7 +16,9 @@ import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.getPreferencesLazy
@@ -34,7 +38,7 @@ import java.util.Locale
 
 @Source
 abstract class Samehadaku :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest: Boolean = true
@@ -44,32 +48,41 @@ abstract class Samehadaku :
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/daftar-anime-2/page/$page/?order=popular")
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/daftar-anime-2/page/$page/?order=popular")
 
-    override fun popularAnimeParse(response: Response): AnimesPage = getAnimeParse(response.asJsoup(), "div.relat > article")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage = getAnimeParse(response.asJsoup(), "div.relat > article")
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/daftar-anime-2/page/$page/?order=update")
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/daftar-anime-2/page/$page/?order=update")
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = getAnimeParse(response.asJsoup(), "div.relat > article")
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestParse(response: Response): AnimesPage = getAnimeParse(response.asJsoup(), "div.relat > article")
 
     // ============================== Related ===============================
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val document = response.asJsoup()
-        return document.select(".rand-animesu li").mapNotNull {
+    override val hasRelatedAnime = true
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        val document = client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { it.asJsoup() }
+        val animes = document.select(".rand-animesu li").mapNotNull {
             SAnime.create().apply {
                 it.selectFirst("a")?.attr("href")?.let { url -> setUrlWithoutDomain(url) } ?: return@mapNotNull null
                 title = it.selectFirst(".judul")?.text() ?: return@mapNotNull null
                 thumbnail_url = it.selectFirst("img")?.attr("src")
             }
         }
+        return listOf(Related("Related", animes))
     }
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = SamehadakuFilters.getSearchParameters(filters)
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("daftar-anime-2")
@@ -83,7 +96,7 @@ abstract class Samehadaku :
         return GET("$url${params.filter}", headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val doc = response.asJsoup()
         val searchSelector = "main.site-main.relat > article"
         return if (doc.selectFirst(searchSelector) != null) {
@@ -97,8 +110,23 @@ abstract class Samehadaku :
 
     override fun getFilterList(): AnimeFilterList = SamehadakuFilters.FILTER_LIST
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val doc = response.asJsoup()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val document = response.asJsoup()
+            return SAnimeUpdate(
+                anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+            )
+        }
+    }
+
+    private fun detailsParse(doc: Document): SAnime {
         val detail = doc.selectFirst("div.infox > div.spe")
 
         val extractedGenres = doc.select("div.genre-info a")
@@ -140,8 +168,7 @@ abstract class Samehadaku :
 
     // ============================== Episodes ==============================
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val doc = response.asJsoup()
+    private fun episodesParse(doc: Document): List<SEpisode> {
         return doc.select("div.lstepsiode > ul > li")
             .mapNotNull {
                 val episode = it.selectFirst("span.eps > a") ?: return@mapNotNull null
@@ -158,7 +185,9 @@ abstract class Samehadaku :
 
     // ============================ Video Links =============================
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videosParse(response: Response): List<Video> {
         val doc = response.asJsoup()
         val parseUrl = response.request.url.toUrl()
         val url = "${parseUrl.protocol}://${parseUrl.host}"
