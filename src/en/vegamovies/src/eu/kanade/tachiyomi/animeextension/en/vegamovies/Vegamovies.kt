@@ -1,190 +1,102 @@
 package eu.kanade.tachiyomi.animeextension.en.vegamovies
 
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
-import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
-import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
-import eu.kanade.tachiyomi.lib.doodextractor.DoodExtractor
-import eu.kanade.tachiyomi.lib.filemoonextractor.FilemoonExtractor
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
-import eu.kanade.tachiyomi.lib.streamtapeextractor.StreamTapeExtractor
-import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
-import eu.kanade.tachiyomi.lib.unpacker.autoUnpacker
-import eu.kanade.tachiyomi.network.GET
-import extensions.utils.asJsoup
+import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.source.AniSource
-import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
-import kotlinx.serialization.json.Json
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.stringOrNull
+import keiyoushi.utils.toJsonString
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import okhttp3.CacheControl
 import okhttp3.FormBody
-import okhttp3.Headers
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import org.jsoup.Jsoup
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
-import uy.kohesive.injekt.injectLazy
-import java.net.URLEncoder
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
 
 @Source
 abstract class Vegamovies :
     AniSource(),
     ConfigurableAnimeSource {
 
-    override val supportsLatest = true
-
-    override val hasRelatedAnime = true
+    override val supportsLatest = false
 
     private val preferences by getPreferencesLazy()
-    private val json: Json by injectLazy()
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(CloudflareInterceptor(network.client))
-
-    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("Referer", "$baseUrl/")
+    private val preferredServer get() = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
-    private val doodExtractor by lazy { DoodExtractor(client) }
-    private val filemoonExtractor by lazy { FilemoonExtractor(client) }
-    private val streamtapeExtractor by lazy { StreamTapeExtractor(client) }
-    private val streamwishExtractor by lazy { StreamWishExtractor(client, headers) }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val url = if (page > 1) "$baseUrl/page/$page/" else "$baseUrl/"
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response, page)
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = listingPage("", page)
+
+    private suspend fun listingPage(path: String, page: Int): AnimesPage {
+        val base = if (path.isEmpty()) baseUrl else "$baseUrl/$path"
+        val url = if (page == 1) "$base/" else "$base/page/$page/"
+        val document = client.get(url).asJsoup()
+        val hasNextPage = document.selectFirst(".wp-pagenavi a[href$='/page/${page + 1}/']") != null
+        return AnimesPage(document.animeList(), hasNextPage)
     }
 
-    // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = getPopularAnime(page)
-
-    private fun parseAnimeListPage(response: Response, page: Int): AnimesPage {
-        val doc = response.asJsoup()
-        val hasNext = doc.select(".wp-pagenavi a[href*=/page/${page + 1}/]").isNotEmpty()
-        return AnimesPage(parseAnimeList(doc), hasNext)
-    }
-
-    private fun parseSearchPage(response: Response, page: Int): AnimesPage {
-        val doc = response.asJsoup()
-        val animeList = parseAnimeList(doc)
-        // DLE search pagination is JS-driven: javascript:list_submit(N).
-        // Next page exists when a link targeting page + 1 is present.
-        val hasNext = doc.select("a[onclick*=list_submit]").any { el ->
-            Regex("""list_submit\((\d+)\)""").find(el.attr("onclick"))
-                ?.groupValues?.get(1)?.toIntOrNull() == page + 1
-        }
-        return AnimesPage(animeList, hasNext)
-    }
-
-    private fun parseAnimeList(doc: Document): List<SAnime> {
-        return doc.select("article.post-item, div.post-item").mapNotNull { element ->
-            val linkEl = element.selectFirst("h3.entry-title a, a.blog-img, a") ?: return@mapNotNull null
-            val href = linkEl.attr("href")
-            if (href.isBlank() || href == "$baseUrl/" || href.contains("#")) return@mapNotNull null
-
-            val titleText = linkEl.attr("title").ifEmpty { linkEl.text() }
-            val imgEl = element.selectFirst("img.blog-picture, img")
-            val imgUrl = imgEl?.attr("abs:src")?.ifEmpty { imgEl.attr("src") }
-
-            SAnime.create().apply {
-                title = titleText.trim()
-                setUrlWithoutDomain(href)
-                thumbnail_url = imgUrl
-                fetch_type = FetchType.Episodes
-            }
+    private fun Document.animeList(): List<SAnime> = select("article.post-item").mapNotNull { element ->
+        val link = element.selectFirst(".entry-title a") ?: return@mapNotNull null
+        SAnime.create().apply {
+            setUrlWithoutDomain(link.absUrl("href"))
+            title = link.text()
+            thumbnail_url = element.selectFirst("img.blog-picture")?.absUrl("src")
         }
     }
 
     // =============================== Search ===============================
+
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        if (query.isNotBlank()) {
-            // Site runs DataLife Engine: WP-style /?s= URLs ignore the query
-            // and return the homepage. Use the DLE search endpoint instead.
-            val encodedQuery = URLEncoder.encode(query, "UTF-8")
-            val url = if (page > 1) {
-                val resultFrom = (page - 1) * 25 + 1
-                "$baseUrl/?do=search&subaction=search&story=$encodedQuery&search_start=$page&result_from=$resultFrom"
-            } else {
-                "$baseUrl/?do=search&subaction=search&story=$encodedQuery"
-            }
-            val response = client.newCall(GET(url, headers)).execute()
-            return parseSearchPage(response, page)
-        }
+        if (query.isBlank()) return listingPage(filters.listingPath().orEmpty(), page)
 
-        var categoryUrl: String? = null
-        for (filter in filters) {
-            when (filter) {
-                is CategoryFilter -> {
-                    if (!filter.isDefault()) {
-                        categoryUrl = filter.toUriPart()
-                    }
+        val url = baseUrl.toHttpUrl().newBuilder()
+            .addQueryParameter("do", "search")
+            .addQueryParameter("subaction", "search")
+            .addQueryParameter("story", query)
+            .apply {
+                if (page > 1) {
+                    addQueryParameter("search_start", page.toString())
+                    addQueryParameter("result_from", ((page - 1) * SEARCH_PAGE_SIZE + 1).toString())
                 }
-
-                else -> {}
             }
-        }
-
-        val url = if (!categoryUrl.isNullOrBlank()) {
-            if (page > 1) "$baseUrl/$categoryUrl/page/$page/" else "$baseUrl/$categoryUrl/"
-        } else {
-            if (page > 1) "$baseUrl/page/$page/" else "$baseUrl/"
-        }
-
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response, page)
+            .build()
+        val document = client.get(url).asJsoup()
+        // DLE pages its results with javascript:list_submit(<page>) links
+        val hasNextPage = document.selectFirst("a[onclick*='list_submit(${page + 1})']") != null
+        return AnimesPage(document.animeList(), hasNextPage)
     }
 
-    override fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        AnimeFilter.Header("Text search ignores filters"),
-        CategoryFilter(),
-    )
+    override fun getFilterList() = filterList()
 
-    // ============================== Filters ===============================
-    private open class UriPartFilter(
-        displayName: String,
-        private val vals: Array<Pair<String, String>>,
-    ) : AnimeFilter.Select<String>(
-        displayName,
-        vals.map { it.first }.toTypedArray(),
-    ) {
-        fun toUriPart() = vals[state].second
-        fun isDefault() = state == 0
-    }
+    // =========================== Anime Details ============================
 
-    private class CategoryFilter :
-        UriPartFilter(
-            "Category / Type",
-            arrayOf(
-                Pair("All", ""),
-                Pair("Bollywood Movies", "bollywood-movies"),
-                Pair("Hollywood Movies", "hollywood-movies"),
-                Pair("Dual Audio", "dual-audio-hindi-english-movies"),
-                Pair("Web Series (Hindi)", "tv-shows/web-series-hindi"),
-                Pair("TV Series (Dubbed)", "tv-shows/hindi-dubbed-tv-shows"),
-                Pair("South Indian Dubbed", "dual-audio-hindi-english-movies/south-indian-dubbed-movies-download"),
-                Pair("1080p Bollywood", "bollywood-movies/1080p-bollywood-movies-dvdrip-brrip"),
-                Pair("720p Bollywood", "bollywood-movies/720p-bollywood-movies-dvdrip-brrip"),
-                Pair("300MB Bollywood", "bollywood-movies/bollywood-movies-300mb"),
-                Pair("1080p Hollywood", "hollywood-movies/1080p-hollywood-movies-dvdrip-brrip"),
-                Pair("720p Hollywood", "hollywood-movies/720p-hollywood-movies-dvdrip-brrip"),
-                Pair("1080p Dual Audio", "dual-audio-hindi-english-movies/dual-audio-hindi-english-movies-mkv-1080p"),
-                Pair("720p Dual Audio", "dual-audio-hindi-english-movies/dual-audio-hindi-english-movies-mkv-720p"),
-                Pair("300MB Dual Audio", "dual-audio-hindi-english-movies/dual-audio-hindi-english-movies-300mb"),
-            ),
-        )
-
-    // ===================== Anime Details & Episodes =======================
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
         episodes: List<SEpisode>,
@@ -192,559 +104,395 @@ abstract class Vegamovies :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        val response = client.newCall(GET("$baseUrl${anime.url}", headers)).execute()
-        val doc = response.asJsoup()
-        val updatedAnime = if (fetchDetails) parseAnimeDetails(doc, anime) else anime
-        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(doc, anime) else episodes
-        return SAnimeUpdate(updatedAnime, updatedEpisodes)
-    }
 
-    private fun parseAnimeDetails(doc: Document, anime: SAnime): SAnime {
-        val titleText = doc.selectFirst("h1.entry-title, h3.entry-title")?.text()?.trim() ?: anime.title
-        val thumbnail = doc.selectFirst(
-            "div.entry-content img[src*=/covers/], div.entry-content img[src*=/uploads/], img.blog-picture",
-        )?.attr("abs:src") ?: anime.thumbnail_url
-
-        val content = doc.selectFirst("div.entry-content")
-
-        // Scrape <strong>Label:</strong> value pairs from the Movie Info block
-        val infoMap = mutableMapOf<String, String>()
-        content?.select("p")?.forEach { p ->
-            p.select("strong").forEach { strong ->
-                val label = strong.text().trimEnd(':').trim().lowercase()
-                val value = strong.nextSibling()?.toString()
-                    ?.removePrefix(":")?.removePrefix(" -")?.trim()
-                if (label.isNotBlank() && !value.isNullOrBlank()) {
-                    infoMap.putIfAbsent(label, value)
-                }
-            }
-            val text = p.text()
-            mapOf(
-                "imdb rating" to "imdb rating",
-                "movie name" to "movie name",
-                "language" to "language",
-                "original language" to "original language",
-                "release year" to "release year",
-                "format" to "format",
-                "size" to "size",
-                "runtime" to "runtime",
-                "quality" to "quality",
-                "genres" to "genres",
-                "cast" to "cast",
-            ).forEach { (key, mapKey) ->
-                if (text.contains(key, ignoreCase = true) && !infoMap.containsKey(mapKey)) {
-                    val value = text.substringAfter(":", "").trim().trimStart('-', ' ')
-                    if (value.isNotBlank()) infoMap[mapKey] = value
-                }
-            }
-        }
-
-        // Plot — the h3 "SYNOPSIS/PLOT" heading followed by a <p>
-        var plotText: String? = null
-        content?.select("h3")?.forEach { h3 ->
-            if (h3.text().contains("SYNOPSIS", ignoreCase = true) || h3.text().contains("PLOT", ignoreCase = true)) {
-                plotText = h3.nextElementSibling()?.text()?.trim()?.takeIf { it.isNotBlank() }
-            }
-        }
-
-        val genreText = infoMap["genres"]
-            ?: doc.select("div.entry-content a[href*=/category/], div.entry-content a[href*=/genre/]")
-                .joinToString(", ") { it.text() }.ifBlank { null }
-
-        return SAnime.create().apply {
-            url = anime.url
-            title = titleText
-            thumbnail_url = thumbnail
-            genre = genreText
-            status = SAnime.COMPLETED
-            description = buildString {
-                if (!plotText.isNullOrBlank()) {
-                    append(plotText)
-                    append("\n\n")
-                }
-                (infoMap["imdb rating"] ?: infoMap["imdb"])?.let { append("IMDb Rating: $it\n") }
-                infoMap["movie name"]?.let { append("Movie Name: $it\n") }
-                infoMap["release year"]?.let { append("Release Year: $it\n") }
-                infoMap["format"]?.let { append("Format: $it\n") }
-                infoMap["size"]?.let { append("Size: $it\n") }
-                infoMap["runtime"]?.let { append("Runtime: ${it.removeSuffix("minutes").trim()} min\n") }
-                (infoMap["language"] ?: infoMap["original language"])?.let { append("Language: $it\n") }
-                infoMap["quality"]?.let { append("Quality: $it\n") }
-                genreText?.let { append("Genres: $it\n") }
-                infoMap["cast"]?.let { append("Cast: $it\n") }
-            }.trim()
-        }
-    }
-
-    // Parse multi-season & multi-episode TV series & movies from post DOM HTML.
-    private fun parseEpisodeList(doc: Document, anime: SAnime): List<SEpisode> {
-        val pageText = doc.selectFirst("div.entry-content")?.text() ?: ""
-        val audioTag = when {
-            pageText.contains("Dual Audio", ignoreCase = true) -> "Dual Audio"
-            pageText.contains("Multi Audio", ignoreCase = true) -> "Multi Audio"
-            pageText.contains("Hindi", ignoreCase = true) -> "Hindi"
-            else -> "Original"
-        }
-
-        val content = doc.selectFirst("div.entry-content") ?: return emptyList()
-        val postHtml = content.html()
-
-        val seasonRegex = Regex("""Season\s*(\d+)|\bS(\d+)\b""", RegexOption.IGNORE_CASE)
-        val sMatch = seasonRegex.find(doc.select("h1.entry-title").text()) ?: seasonRegex.find(postHtml)
-        val globalSeason: Int = sMatch?.let { (it.groupValues[1].ifEmpty { it.groupValues[2] }).toIntOrNull() } ?: 1
-
-        val landingLinks = mutableListOf<Pair<String, String>>()
-        content.select("a[href]").forEach { a ->
-            val href = a.attr("abs:href")
-            val text = a.text().trim()
-            if (href.startsWith("http") && (href.contains("nexdrive") || href.contains("vcloud") || href.contains("vgmlinks") || href.contains("fast-dl") || href.contains("hdvb") || href.contains("watch") || href.contains("fastcloud"))) {
-                if (landingLinks.none { it.first == href }) {
-                    landingLinks.add(Pair(href, text))
-                }
-            }
-        }
-
-        val detectedEpisodes = mutableSetOf<Int>()
-
-        landingLinks.forEach { (landingUrl, _) ->
-            runCatching {
-                val resp = client.newCall(GET(landingUrl, headersBuilder().set("Referer", "$baseUrl/").build())).execute()
-                val lHtml = resp.body.string()
-
-                val epBlocks = lHtml.split(Regex("""(?=<div[^>]+class=["']ep-title["']|<h[1-6][^>]*>|<p[^>]*>|-:\s*Episodes?:)""", RegexOption.IGNORE_CASE))
-                epBlocks.forEach { block ->
-                    val epNumMatch = Regex("""(?:Episodes?|Ep)\s*[-:]*\s*(\d+)""", RegexOption.IGNORE_CASE).find(block)
-                    if (epNumMatch != null) {
-                        val epNum = epNumMatch.groupValues[1].toIntOrNull()
-                        if (epNum != null) {
-                            detectedEpisodes.add(epNum)
-                        }
-                    }
-                }
-            }
-        }
-
-        if (detectedEpisodes.isNotEmpty()) {
-            val episodes = detectedEpisodes.sorted().map { epNum ->
-                val sStr = "S${globalSeason.toString().padStart(2, '0')}"
-                val epName = "$sStr Episode ${epNum.toString().padStart(2, '0')}"
-                val calculatedNum = epNum.toFloat()
-                SEpisode.create().apply {
-                    name = epName
-                    setUrlWithoutDomain("${anime.url}#ep=$epNum&season=$globalSeason")
-                    episode_number = calculatedNum
-                    scanlator = audioTag
-                }
-            }
-            return episodes.reversed()
-        }
-
-        // Fallback: Check post directly for episode buttons
-        val epRegex = Regex("""(?:Episode|Ep|\bE)\s*[-:]?\s*(\d+)""", RegexOption.IGNORE_CASE)
-        val postEpisodes = mutableSetOf<Int>()
-        content.select("a[href]").forEach { a ->
-            val text = a.text().trim()
-            val epMatch = epRegex.find(text)
-            if (epMatch != null) {
-                epMatch.groupValues[1].toIntOrNull()?.let { postEpisodes.add(it) }
-            }
-        }
-
-        if (postEpisodes.isNotEmpty()) {
-            val episodes = postEpisodes.sorted().map { epNum ->
-                val sStr = "S${globalSeason.toString().padStart(2, '0')}"
-                val epName = "$sStr Episode ${epNum.toString().padStart(2, '0')}"
-                val calculatedNum = epNum.toFloat()
-                SEpisode.create().apply {
-                    name = epName
-                    setUrlWithoutDomain("${anime.url}#ep=$epNum&season=$globalSeason")
-                    episode_number = calculatedNum
-                    scanlator = audioTag
-                }
-            }
-            return episodes.reversed()
-        }
-
-        // Single Movie
-        return listOf(
-            SEpisode.create().apply {
-                name = "Full Movie"
-                setUrlWithoutDomain(anime.url)
-                episode_number = 1f
-                scanlator = audioTag
-            },
+        val document = client.get(baseUrl + anime.url).asJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) parseDetails(document, anime) else anime,
+            episodes = if (fetchEpisodes) parseEpisodes(document, anime.url) else episodes,
         )
     }
 
-    // ============================ Video Links =============================
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val rawUrl = if (episode.url.startsWith("http")) episode.url else "$baseUrl${episode.url}"
-        val basePostUrl = rawUrl.substringBefore("#")
-        val targetEp = Regex("""#ep=(\d+)""", RegexOption.IGNORE_CASE).find(rawUrl)?.groupValues?.get(1)?.toIntOrNull()
+    private fun parseDetails(document: Document, anime: SAnime): SAnime = SAnime.create().apply {
+        val content = document.selectFirst("div.entry-content")
+        val info = content?.selectFirst("p:has(strong:contains(Release Year))")
 
-        val hosterMap = mutableMapOf<String, MutableList<Pair<String, String>>>()
+        url = anime.url
+        title = document.selectFirst("h1.entry-title")?.text() ?: anime.title
+        thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
+            ?.takeIf { it.isNotEmpty() }
+            ?: anime.thumbnail_url
+        genre = info?.infoValue("Genres")?.split(',')?.joinToString { it.trim() }
+        author = info?.infoValue("Director")
+        artist = info?.infoValue("Cast")
+        status = when {
+            !SEASON_REGEX.containsMatchIn(title) -> SAnime.COMPLETED
+            title.contains("Added", ignoreCase = true) -> SAnime.ONGOING
+            COMPLETE_REGEX.containsMatchIn(title) -> SAnime.COMPLETED
+            else -> SAnime.UNKNOWN
+        }
+        description = buildString {
+            val synopsis = content?.select("h3:contains(SYNOPSIS) + p, h3:contains(PLOT) + p")?.firstOrNull()?.text()
+                ?: content?.ownText()
+            synopsis?.takeIf { it.isNotEmpty() }?.let { append(it).append("\n\n") }
+            INFO_LABELS.forEach { label ->
+                info?.infoValue(label)?.let { append("$label: $it\n") }
+            }
+        }.trim().ifEmpty { null }
+    }
 
-        runCatching {
-            val resp = client.newCall(GET(basePostUrl, headersBuilder().set("Referer", "$baseUrl/").build())).execute()
-            val doc = resp.asJsoup()
+    /** The text after a `<strong>Label:</strong>` up to the next line break. */
+    private fun Element.infoValue(label: String): String? {
+        val strong = select("strong").firstOrNull {
+            it.text().trimEnd(':', ' ').equals(label, ignoreCase = true)
+        } ?: return null
+        val value = buildString {
+            var node = strong.nextSibling()
+            while (node != null && !(node is Element && node.tagName() == "br")) {
+                append(if (node is TextNode) node.text() else (node as? Element)?.text().orEmpty())
+                node = node.nextSibling()
+            }
+        }
+        return value.trim().trimStart(':', '-', ' ').trim().takeIf { it.isNotEmpty() }
+    }
 
-            val landingLinks = mutableListOf<Pair<String, String>>()
-            doc.select("a[href]").forEach { a ->
-                val href = a.attr("abs:href")
-                val btnText = a.text().trim()
-                if (href.startsWith("http") && (href.contains("nexdrive") || href.contains("vcloud") || href.contains("vgmlinks") || href.contains("fast-dl") || href.contains("hdvb") || href.contains("watch") || href.contains("fastcloud"))) {
-                    if (landingLinks.none { it.first == href }) {
-                        landingLinks.add(Pair(href, btnText))
-                    }
+    // ============================== Episodes ==============================
+
+    private suspend fun parseEpisodes(document: Document, path: String): List<SEpisode> {
+        val links = document.downloadLinks()
+        val landings = fetchLandings(links)
+        val keys = landings.flatMap { it.page.episodeSections().map { section -> section.first } }
+            .distinct()
+            .ifEmpty {
+                // A season with no per-episode downloads (captcha-only links)
+                if (SEASON_REGEX.containsMatchIn(document.postTitle())) {
+                    tryOrNull { playerEpisodes(document) }.orEmpty().map { it.toString() }
+                } else {
+                    emptyList()
                 }
             }
 
-            landingLinks.forEach { (landingUrl, btnText) ->
-                runCatching {
-                    val directServer = getServerName(landingUrl, btnText)
-                    if (directServer != null) {
-                        val qualityLabel = extractQualityLabel("", btnText)
-                        val list = hosterMap.getOrPut(directServer) { mutableListOf() }
-                        if (list.none { it.second == landingUrl }) {
-                            list.add(Pair(qualityLabel, landingUrl))
-                        }
-                    }
-
-                    val nexResp = client.newCall(GET(landingUrl, headersBuilder().set("Referer", "$baseUrl/").build())).execute()
-                    val nexDoc = nexResp.asJsoup()
-                    val lHtml = nexDoc.html()
-
-                    val parseLinks = { bDoc: org.jsoup.nodes.Document ->
-                        bDoc.select("a[href]").forEach { na ->
-                            val nHref = na.attr("abs:href")
-                            val nText = na.text().trim()
-                            val serverName = getServerName(nHref, nText)
-                            if (serverName != null && nHref.startsWith("http")) {
-                                val qualityLabel = extractQualityLabel(nText, btnText)
-                                val list = hosterMap.getOrPut(serverName) { mutableListOf() }
-                                if (list.none { it.second == nHref }) {
-                                    list.add(Pair(qualityLabel, nHref))
-                                }
-                            }
-                        }
-                    }
-
-                    if (targetEp != null) {
-                        val epBlocks = lHtml.split(Regex("""(?=<div[^>]+class=["']ep-title["']|<h[1-6][^>]*>|<p[^>]*>|-:\s*Episodes?:)""", RegexOption.IGNORE_CASE))
-                        epBlocks.forEach { block ->
-                            val epMatch = Regex("""(?:Episodes?|Ep)\s*[-:]*\s*(\d+)""", RegexOption.IGNORE_CASE).find(block)
-                            if (epMatch != null && epMatch.groupValues[1].toIntOrNull() == targetEp) {
-                                val bDoc = Jsoup.parse(block, landingUrl)
-                                parseLinks(bDoc)
-                            }
-                        }
-                    } else {
-                        parseLinks(nexDoc)
-                    }
-                }
+        if (keys.isEmpty()) {
+            // Without any download page, a series can't be told from a movie
+            if (landings.isEmpty() && links.any { it.isLanding } && links.none { it.isFastDl }) {
+                throw Exception("Could not load the download pages")
             }
-        }
-
-        if (hosterMap.isEmpty()) {
-            return listOf(Hoster(hosterName = "Direct Stream", hosterUrl = "HD|$rawUrl"))
-        }
-
-        val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
-        return hosterMap.map { (serverName, sources) ->
-            Hoster(
-                hosterName = serverName,
-                hosterUrl = sources.joinToString(";;") { "${it.first}|${it.second}" },
+            return listOf(
+                SEpisode.create().apply {
+                    name = "Movie"
+                    episode_number = 1f
+                    url = path
+                },
             )
-        }.sortedByDescending { isPreferredServer(it.hosterName, prefServer) }
-    }
-
-    private fun isPreferredServer(serverName: String, prefServer: String): Boolean {
-        if (prefServer.contains("Fast", ignoreCase = true)) {
-            return serverName.contains("Fast", ignoreCase = true)
         }
-        if (prefServer.contains("HDVB", ignoreCase = true) || prefServer.contains("Watch", ignoreCase = true)) {
-            return serverName.contains("HDVB", ignoreCase = true) || serverName.contains("Watch", ignoreCase = true)
-        }
-        return serverName.contains(prefServer, ignoreCase = true)
-    }
 
-    private fun getServerName(href: String, text: String = ""): String? {
-        val combined = "$href $text".lowercase()
-        return when {
-            combined.contains("hdvb") || combined.contains("watch online") || combined.contains("online player") || combined.contains("play online") || combined.contains("/watch") || combined.contains("/stream") || combined.contains("/embed") -> "HDVB Player"
-            combined.contains("fast-dl") || combined.contains("fastcloud") || combined.contains("fast download") || combined.contains("fast-cloud") -> "Fast Download"
-            combined.contains("vcloud") || combined.contains("v-cloud") || combined.contains("nexdrive") || combined.contains("vgmlinks") -> "V-Cloud"
-            combined.contains("dood") -> "DoodStream"
-            combined.contains("filemoon") -> "Filemoon"
-            combined.contains("streamtape") -> "StreamTape"
-            combined.contains("streamwish") || combined.contains("awish") -> "StreamWish"
-            else -> null
-        }
-    }
-
-    private fun extractQualityLabel(btnText: String, landingText: String): String {
-        val combined = "$btnText $landingText"
-        val qMatch = Regex("""(480p|720p|1080p|2160p|4k|HEVC)""", RegexOption.IGNORE_CASE).find(combined)?.value?.uppercase()
-        val sizeMatch = Regex("""\[?([\d.]+\s*(?:MB|GB))\]?""", RegexOption.IGNORE_CASE).find(combined)?.groupValues?.get(1)
-
-        val qual = if (!qMatch.isNullOrBlank()) {
-            qMatch
-        } else if (!sizeMatch.isNullOrBlank()) {
-            val sizeUpper = sizeMatch.uppercase()
-            if (sizeUpper.contains("GB")) {
-                val sizeNum = Regex("""[\d.]+""").find(sizeMatch)?.value?.toDoubleOrNull() ?: 0.0
-                if (sizeNum >= 3.0) "1080P" else "720P"
-            } else if (sizeUpper.contains("MB")) {
-                val sizeNum = Regex("""[\d.]+""").find(sizeMatch)?.value?.toDoubleOrNull() ?: 0.0
-                if (sizeNum >= 700.0) "720P" else "480P"
-            } else {
-                "HD"
+        return keys.map { key ->
+            val numbers = key.split('-').mapNotNull { it.toIntOrNull() }
+            SEpisode.create().apply {
+                name = when {
+                    key == ALL_EPISODES -> "All episodes"
+                    numbers.size > 1 -> "Episodes ${numbers.first()}-${numbers.last()}"
+                    else -> "Episode $key"
+                }
+                episode_number = numbers.lastOrNull()?.toFloat() ?: 0f
+                url = "$path#$key"
             }
-        } else {
-            "HD"
+        }.sortedByDescending { it.episode_number }
+    }
+
+    private suspend fun playerEpisodes(document: Document): List<Int>? {
+        val tree = fetchPlayer(document)?.tree ?: return null
+        val season = tree.seasonFolder(document.postTitle()) ?: return null
+        return season.mapNotNull { it["episode"]?.stringOrNull?.toIntOrNull() }
+    }
+
+    // ============================== Hosters ===============================
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val path = episode.url.substringBefore('#')
+        val key = episode.url.substringAfter('#', "").ifEmpty { null }
+        val document = client.get(baseUrl + path).asJsoup()
+        val links = document.downloadLinks()
+
+        val hosters = coroutineScope {
+            val direct = async { directVideos(links, key) }
+            val player = async { tryOrNull { playerHosters(document, key?.toIntOrNull()) }.orEmpty() }
+            val players = player.await().let { players ->
+                if (players.isEmpty() || preferredServer != SERVER_PLAYER) return@let players
+                // Loaded here so that a dead player still falls back to G-Direct
+                players.map { hoster ->
+                    async {
+                        tryOrNull { fetchVideoList(hoster) }?.ifEmpty { null }
+                            ?.let { Hoster(hosterName = hoster.hosterName, videoList = it) }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            // Anikku only starts, or falls back to, a lazy video that is marked preferred
+            val preferDirect = players.none { it.videoList != null }
+            val videos = direct.await().map { it.copy(preferred = preferDirect) }
+            val directHoster = if (videos.isEmpty()) null else Hoster(hosterName = SERVER_DIRECT, videoList = videos)
+            listOfNotNull(directHoster) + players
+        }
+        if (hosters.isEmpty() && links.isNotEmpty() && links.all { it.url.contains("vgmlinks") }) {
+            throw Exception("Only VGMLinks downloads, which need a captcha, are available")
+        }
+        return hosters
+    }
+
+    private suspend fun directVideos(links: List<DownloadLink>, key: String?): List<Video> {
+        val direct = if (key == null) links.filter { it.isFastDl } else emptyList()
+        val fromLandings = fetchLandings(links).flatMap { landing ->
+            val anchors = if (key == null) {
+                landing.page.select("a[href*=fast-dl]")
+            } else {
+                landing.page.episodeSections().firstOrNull { it.first == key }?.second
+                    ?.select("a[href*=fast-dl]")
+                    .orEmpty()
+            }
+            // The post gives the size of the whole season, not of one episode
+            val size = if (key == null) landing.link.size else ""
+            anchors.map { DownloadLink(landing.link.quality, size, it.absUrl("href")) }
         }
 
-        return if (!sizeMatch.isNullOrBlank()) "$qual ($sizeMatch)" else qual
+        return (direct + fromLandings).distinctBy { it.url }.map { file ->
+            Video(
+                videoTitle = listOf(SERVER_DIRECT, file.quality, file.size).filter { it.isNotEmpty() }.joinToString(" - "),
+                resolution = file.quality.removeSuffix("p").toIntOrNull(),
+                internalData = file.url,
+                initialized = false,
+            )
+        }
     }
+
+    private suspend fun playerHosters(document: Document, number: Int?): List<Hoster> {
+        val player = fetchPlayer(document) ?: return emptyList()
+        val tree = player.tree
+        val tracks = if (tree.any { it["folder"] != null }) {
+            // Episode packs have no single episode in the player
+            if (number == null) return emptyList()
+            tree.seasonFolder(document.postTitle())
+                ?.firstOrNull { it["episode"]?.stringOrNull?.toIntOrNull() == number }
+                ?.get("folder")?.objects()
+                .orEmpty()
+        } else {
+            tree
+        }
+
+        return tracks.mapNotNull { track ->
+            val file = track["file"]?.stringOrNull?.removePrefix("~")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val language = track["title"]?.stringOrNull.orEmpty()
+            val data = PlayerTrack(
+                playlistUrl = "https://${player.config.href}/playlist/$file.txt",
+                key = player.config.key,
+                referer = player.referer,
+                language = language,
+            )
+            Hoster(
+                hosterName = listOf(SERVER_PLAYER, language).filter { it.isNotEmpty() }.joinToString(" - "),
+                internalData = data.toJsonString(),
+            )
+        }
+    }
+
+    // =============================== Videos ===============================
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val rawHosterUrl = hoster.hosterUrl
-        val refHeaders = headersBuilder()
-            .set("Referer", "$baseUrl/")
-            .build()
+        hoster.videoList?.let { return it }
+        val track = hoster.internalData.parseAs<PlayerTrack>()
+        val playlistUrl = client.post(track.playlistUrl, playerHeaders(track.referer, track.key), FormBody.Builder().build())
+            .use { it.body.string() }
+            .trim()
+            .takeIf { it.toHttpUrlOrNull() != null }
+            ?: return emptyList()
 
-        val videoList = mutableListOf<Video>()
-
-        val sources = rawHosterUrl.split(";;")
-        sources.forEach { sourceStr ->
-            val parts = sourceStr.split("|", limit = 2)
-            if (parts.size == 2) {
-                val qualityLabel = parts[0]
-                val url = parts[1]
-
-                runCatching {
-                    when {
-                        url.contains("hdvb", ignoreCase = true) || url.contains("watch", ignoreCase = true) || url.contains("player", ignoreCase = true) || url.contains("stream", ignoreCase = true) -> {
-                            val hdvbResp = runCatching { client.newCall(GET(url, refHeaders)).execute() }.getOrNull()
-                            val hdvbDoc = hdvbResp?.asJsoup()
-                            val hdvbHtml = hdvbDoc?.html() ?: ""
-
-                            val scriptTexts = hdvbDoc?.select("script")?.map { it.html() } ?: emptyList()
-                            val unpackedScripts = scriptTexts.mapNotNull { autoUnpacker(it) }.joinToString("\n")
-                            val fullContent = "$hdvbHtml\n$unpackedScripts"
-
-                            var m3u8Url = Regex("""file:\s*["']([^"']+\.m3u8[^"']*)["']""", RegexOption.IGNORE_CASE).find(fullContent)?.groupValues?.get(1)
-                                ?: Regex("""src:\s*["']([^"']+\.m3u8[^"']*)["']""", RegexOption.IGNORE_CASE).find(fullContent)?.groupValues?.get(1)
-                                ?: Regex("""["'](https?://[^"']+\.m3u8[^"']*)["']""", RegexOption.IGNORE_CASE).find(fullContent)?.groupValues?.get(1)
-                                ?: Regex("""(https?://[^\s"'<>]+\.m3u8[^\s"'<>]*)""", RegexOption.IGNORE_CASE).find(fullContent)?.groupValues?.get(1)
-
-                            if (m3u8Url.isNullOrBlank()) {
-                                Regex("""aHR0c[A-Za-z0-9+/=]+""").findAll(fullContent).forEach { m ->
-                                    runCatching {
-                                        val decoded = String(android.util.Base64.decode(m.value, android.util.Base64.DEFAULT))
-                                        if (decoded.contains(".m3u8")) {
-                                            m3u8Url = decoded
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (m3u8Url.isNullOrBlank()) {
-                                val iframeSrc = hdvbDoc?.selectFirst("iframe[src]")?.attr("abs:src")
-                                    ?: hdvbDoc?.selectFirst("iframe")?.attr("src")
-                                if (!iframeSrc.isNullOrBlank()) {
-                                    val embedUrl = if (iframeSrc.startsWith("//")) "https:$iframeSrc" else iframeSrc
-                                    val embedResp = runCatching { client.newCall(GET(embedUrl, refHeaders.newBuilder().set("Referer", url).build())).execute() }.getOrNull()
-                                    val embedDoc = embedResp?.asJsoup()
-                                    val embedHtml = embedDoc?.html() ?: ""
-                                    val embedScripts = embedDoc?.select("script")?.map { it.html() } ?: emptyList()
-                                    val embedUnpacked = embedScripts.mapNotNull { autoUnpacker(it) }.joinToString("\n")
-                                    val embedFull = "$embedHtml\n$embedUnpacked"
-
-                                    m3u8Url = Regex("""file:\s*["']([^"']+\.m3u8[^"']*)["']""", RegexOption.IGNORE_CASE).find(embedFull)?.groupValues?.get(1)
-                                        ?: Regex("""src:\s*["']([^"']+\.m3u8[^"']*)["']""", RegexOption.IGNORE_CASE).find(embedFull)?.groupValues?.get(1)
-                                        ?: Regex("""["'](https?://[^"']+\.m3u8[^"']*)["']""", RegexOption.IGNORE_CASE).find(embedFull)?.groupValues?.get(1)
-                                        ?: Regex("""(https?://[^\s"'<>]+\.m3u8[^\s"'<>]*)""", RegexOption.IGNORE_CASE).find(embedFull)?.groupValues?.get(1)
-
-                                    if (m3u8Url.isNullOrBlank()) {
-                                        Regex("""aHR0c[A-Za-z0-9+/=]+""").findAll(embedFull).forEach { m ->
-                                            runCatching {
-                                                val decoded = String(android.util.Base64.decode(m.value, android.util.Base64.DEFAULT))
-                                                if (decoded.contains(".m3u8")) {
-                                                    m3u8Url = decoded
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (!m3u8Url.isNullOrBlank()) {
-                                var finalM3u8 = m3u8Url!!
-                                if (finalM3u8.startsWith("//")) {
-                                    finalM3u8 = "https:$finalM3u8"
-                                } else if (finalM3u8.startsWith("/")) {
-                                    val domainUrl = url.substringBefore("/watch").substringBefore("/embed").trimEnd('/')
-                                    finalM3u8 = "$domainUrl$finalM3u8"
-                                }
-                                videoList.addAll(
-                                    playlistUtils.extractFromHls(
-                                        finalM3u8,
-                                        referer = url,
-                                        masterHeaders = refHeaders,
-                                        videoHeaders = refHeaders,
-                                        videoNameGen = { q -> "HDVB Player - $q ($qualityLabel)" },
-                                    ),
-                                )
-                            } else {
-                                videoList.add(
-                                    Video(
-                                        videoUrl = url,
-                                        videoTitle = "HDVB Player - $qualityLabel",
-                                        headers = refHeaders,
-                                    ),
-                                )
-                            }
-                        }
-
-                        url.contains("dood", ignoreCase = true) ->
-                            doodExtractor.videosFromUrl(url).map { v ->
-                                Video(videoUrl = v.videoUrl, videoTitle = "$qualityLabel - ${v.videoTitle}", headers = v.headers, subtitleTracks = v.subtitleTracks)
-                            }.let { videoList.addAll(it) }
-
-                        url.contains("filemoon", ignoreCase = true) ->
-                            filemoonExtractor.videosFromUrl(url, prefix = "$qualityLabel - ", headers = refHeaders).let { videoList.addAll(it) }
-
-                        url.contains("streamtape", ignoreCase = true) ->
-                            streamtapeExtractor.videoFromUrl(url, quality = "$qualityLabel - StreamTape")?.let { videoList.add(it) }
-
-                        url.contains("streamwish", ignoreCase = true) || url.contains("awish", ignoreCase = true) ->
-                            streamwishExtractor.videosFromUrl(url, prefix = "$qualityLabel - ").let { videoList.addAll(it) }
-
-                        url.contains("fast-dl", ignoreCase = true) || url.contains("fastcloud", ignoreCase = true) -> {
-                            val pageResp = runCatching { client.newCall(GET(url, refHeaders)).execute() }.getOrNull()
-                            val pageDoc = pageResp?.asJsoup()
-                            val btnHref = pageDoc?.selectFirst("a#download-button, a.download, a[href*='dl.php']")?.attr("href")
-                            if (!btnHref.isNullOrBlank()) {
-                                val dlUrl = if (btnHref.startsWith("http")) {
-                                    btnHref
-                                } else {
-                                    val baseDl = url.substringBeforeLast('/')
-                                    "$baseDl/${btnHref.removePrefix("/")}"
-                                }
-                                val prepUrl = if (dlUrl.contains("?")) "$dlUrl&prepare=1&auto=1" else "$dlUrl?prepare=1&auto=1"
-                                val prepHeaders = refHeaders.newBuilder()
-                                    .set("Referer", url)
-                                    .set("X-Requested-With", "XMLHttpRequest")
-                                    .build()
-                                val jsonResp = runCatching { client.newCall(GET(prepUrl, prepHeaders)).execute().body.string() }.getOrNull()
-                                val directUrl = jsonResp?.let { Regex(""""url"\s*:\s*"([^"]+)"""").find(it)?.groupValues?.get(1)?.replace("\\/", "/") }
-                                val streamUrl = directUrl?.takeIf { it.isNotBlank() } ?: dlUrl
-                                videoList.add(
-                                    Video(
-                                        videoUrl = streamUrl,
-                                        videoTitle = "$qualityLabel - Fast Download",
-                                        headers = refHeaders,
-                                    ),
-                                )
-                            }
-                        }
-
-                        else -> {
-                            val postReq = Request.Builder()
-                                .url(url)
-                                .post(FormBody.Builder().build())
-                                .headers(refHeaders)
-                                .build()
-                            val postResp = runCatching { client.newCall(postReq).execute() }.getOrNull()
-                            val doc = postResp?.asJsoup() ?: client.newCall(GET(url, refHeaders)).execute().asJsoup()
-
-                            val vdLink = doc.selectFirst("a#download-button, a.download, a#vd, a[cf-cache], a[href*='/file/'], a.btn-success, a.download-btn, div.vd a[href]")?.attr("abs:href")
-                            val finalStreamUrl = if (!vdLink.isNullOrBlank()) vdLink else url
-
-                            if (finalStreamUrl.contains(".m3u8")) {
-                                videoList.addAll(
-                                    playlistUtils.extractFromHls(
-                                        finalStreamUrl,
-                                        referer = url,
-                                        masterHeaders = refHeaders,
-                                        videoHeaders = refHeaders,
-                                        videoNameGen = { q -> "$qualityLabel - $q" },
-                                    ),
-                                )
-                            } else {
-                                videoList.add(
-                                    Video(
-                                        videoUrl = finalStreamUrl,
-                                        videoTitle = qualityLabel,
-                                        headers = refHeaders,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+        return withContext(Dispatchers.IO) {
+            playlistUtils.extractFromHls(
+                playlistUrl,
+                referer = track.referer,
+                videoNameGen = { quality -> listOf(SERVER_PLAYER, track.language, quality).filter { it.isNotEmpty() }.joinToString(" - ") },
+            )
         }
+    }
 
-        val qualityOrder = listOf("2160P", "1080P", "720P", "480P", "HD")
-        return videoList.sortedWith(
-            compareBy { video ->
-                val index = qualityOrder.indexOfFirst { video.videoTitle.contains(it, ignoreCase = true) }
-                if (index == -1) qualityOrder.size else index
-            },
-        )
+    override suspend fun fetchResolvedVideo(video: Video): Video? {
+        if (video.initialized || video.internalData.isEmpty()) return video
+
+        val pageUrl = video.internalData
+        val button = client.get(pageUrl, CacheControl.FORCE_NETWORK).asJsoup()
+            .selectFirst("a#download-button")?.absUrl("href")
+            ?.toHttpUrlOrNull()
+            ?: return null
+        val prepareUrl = button.newBuilder().addQueryParameter("prepare", "1").build()
+        val jsonHeaders = headers.newBuilder()
+            .set("Accept", "application/json")
+            .set("Referer", pageUrl)
+            .build()
+        val file = client.get(prepareUrl, jsonHeaders, CacheControl.FORCE_NETWORK).parseAs<FastDlFile>()
+        val fileUrl = file.url?.takeIf { file.ok && it.toHttpUrlOrNull() != null } ?: return null
+        // Files served from Google's cache can answer 400 to everyone but the download server
+        val playable = client.get(fileUrl, headers.newBuilder().set("Range", "bytes=0-0").build(), CacheControl.FORCE_NETWORK, ensureSuccess = false)
+            .use { it.isSuccessful }
+        if (!playable) return null
+
+        return video.copy(videoUrl = fileUrl, headers = headers, initialized = true)
+    }
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val server = preferredServer
+        return sortedByDescending { it.hosterName.startsWith(server) }
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
-        val prefQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
-        val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
+        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
         return sortedWith(
-            compareByDescending<Video> { isPreferredServer(it.videoTitle, prefServer) }
-                .thenByDescending { it.videoTitle.contains(prefQuality, ignoreCase = true) },
+            compareByDescending<Video> { it.videoTitle.contains(quality) }
+                .thenByDescending { it.resolution ?: QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
         )
     }
 
-    // ============================ Recommendations ========================
-    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
-        val items = doc.select("article.post-item, div.recent-posts li").mapNotNull { element ->
-            val linkEl = element.selectFirst("a") ?: return@mapNotNull null
-            val href = linkEl.attr("href")
-            if (href.isBlank() || href.contains("#")) return@mapNotNull null
-            SAnime.create().apply {
-                title = linkEl.attr("title").ifEmpty { linkEl.text() }.trim()
-                setUrlWithoutDomain(href)
-                thumbnail_url = element.selectFirst("img")?.attr("abs:src")
+    // ============================= Utilities ==============================
+
+    private class DownloadLink(val quality: String, val size: String, val url: String) {
+        val isFastDl get() = url.toHttpUrlOrNull()?.host?.contains("fast-dl") == true
+        val isLanding get() = url.toHttpUrlOrNull()?.host?.contains("nexdrive") == true
+    }
+
+    private class Landing(val link: DownloadLink, val page: Document)
+
+    private fun Document.postTitle(): String = selectFirst("h1.entry-title")?.text().orEmpty()
+
+    /** The post's download buttons, each with the quality of the heading above it. */
+    private fun Document.downloadLinks(): List<DownloadLink> {
+        var quality = ""
+        // Older posts close the div early, leaving their G-Direct block after it
+        return select(DOWNLOAD_HEADINGS).mapNotNull { heading ->
+            val anchor = heading.selectFirst("a[href]")
+            if (anchor == null) {
+                QUALITY_REGEX.find(heading.text())?.let { quality = it.value.lowercase() }
+                return@mapNotNull null
             }
+            val size = SIZE_REGEX.find(anchor.text())?.value?.replace(" ", "").orEmpty()
+            DownloadLink(quality, size, anchor.absUrl("href"))
         }
-        return if (items.isNotEmpty()) listOf(Related("Related", items)) else emptyList()
+    }
+
+    private suspend fun fetchLandings(links: List<DownloadLink>): List<Landing> = coroutineScope {
+        links.filter { it.isLanding }.distinctBy { it.url }.map { link ->
+            async { tryOrNull { Landing(link, client.get(link.url).asJsoup()) } }
+        }.awaitAll().filterNotNull()
+    }
+
+    /**
+     * The episode sections of a download page, as (key, section): the key is the episode number,
+     * "first-last" for a range of episodes, or [ALL_EPISODES].
+     */
+    private fun Document.episodeSections(): List<Pair<String, Element>> = select("section.episode").mapNotNull { section ->
+        val title = section.selectFirst(".ep-title")?.text() ?: return@mapNotNull null
+        val numbers = (EPISODE_REGEX.find(title) ?: STANDALONE_NUMBER_REGEX.find(title))
+            ?.groupValues?.drop(1)
+            ?.mapNotNull { it.toIntOrNull()?.toString() }
+            .orEmpty()
+        val key = when {
+            numbers.isNotEmpty() -> numbers.distinct().joinToString("-")
+            title.contains("all", ignoreCase = true) -> ALL_EPISODES
+            else -> return@mapNotNull null
+        }
+        key to section
+    }
+
+    private class Player(val config: PlayerConfig, val referer: String, val tree: List<JsonObject>)
+
+    /** The HDVB player of the post's IMDb id: its config and its playlist tree. */
+    private suspend fun fetchPlayer(document: Document): Player? {
+        val script = document.selectFirst("script:containsData(IndStreamPlayerConfigs)")?.data() ?: return null
+        val imdbId = IMDB_REGEX.find(script)?.groupValues?.get(1) ?: return null
+        val playerJs = document.selectFirst("script[src*=player.js]")?.absUrl("src")?.takeIf { it.isNotEmpty() } ?: return null
+        val domain = client.get(playerJs).use { PLAYER_DOMAIN_REGEX.find(it.body.string())?.groupValues?.get(1) }
+            ?.trimEnd('/')
+            ?: return null
+
+        val pageHeaders = headers.newBuilder().set("Referer", "$baseUrl/").build()
+        val page = client.get("$domain/play/$imdbId", pageHeaders, ensureSuccess = false).use { response ->
+            if (!response.isSuccessful) return null
+            response.body.string()
+        }
+        val config = PLAYER_CONFIG_REGEX.find(page)?.groupValues?.get(1)?.parseAs<PlayerConfig>() ?: return null
+        val playlistUrl = if (config.file.startsWith("http")) config.file else "https://${config.href}${config.file}"
+
+        val tree = client.post(playlistUrl, playerHeaders("$domain/", config.key), FormBody.Builder().build())
+            .parseAs<JsonElement>()
+            .objects()
+        return Player(config, "$domain/", tree)
+    }
+
+    private fun playerHeaders(referer: String, key: String) = headers.newBuilder()
+        .set("Referer", referer)
+        .set("X-CSRF-TOKEN", key)
+        .build()
+
+    /** The episodes of the season this post is about, or of the only season. */
+    private fun List<JsonObject>.seasonFolder(postTitle: String): List<JsonObject>? {
+        val number = SEASON_REGEX.find(postTitle)?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }?.toIntOrNull()
+        val season = firstOrNull { it["id"]?.stringOrNull?.toIntOrNull() == number }
+            ?: singleOrNull().takeIf { number == null }
+        return season?.get("folder")?.objects()
+    }
+
+    /** The objects of a JSON array; the player's folders also hold stray non-object entries. */
+    private fun JsonElement.objects(): List<JsonObject> = jsonArray.filterIsInstance<JsonObject>()
+
+    private inline fun <T> tryOrNull(block: () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     // ============================== Settings ==============================
+
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addListPreference(
-            key = PREF_QUALITY_KEY,
-            title = "Preferred Quality",
-            default = PREF_QUALITY_DEFAULT,
-            summary = "%s",
-            entries = listOf("1080p", "720p", "480p"),
-            entryValues = listOf("1080p", "720p", "480p"),
-        )
-        screen.addListPreference(
             key = PREF_SERVER_KEY,
-            title = "Preferred Server",
+            title = "Preferred server",
+            entries = listOf(SERVER_DIRECT, SERVER_PLAYER),
+            entryValues = listOf(SERVER_DIRECT, SERVER_PLAYER),
             default = PREF_SERVER_DEFAULT,
             summary = "%s",
-            entries = listOf("Fast Download", "HDVB Player", "V-Cloud", "Filemoon", "StreamWish", "DoodStream", "StreamTape"),
-            entryValues = listOf("Fast Download", "HDVB Player", "V-Cloud", "Filemoon", "StreamWish", "DoodStream", "StreamTape"),
+        )
+        screen.addListPreference(
+            key = PREF_QUALITY_KEY,
+            title = "Preferred quality",
+            entries = listOf("1080p", "720p", "480p"),
+            entryValues = listOf("1080p", "720p", "480p"),
+            default = PREF_QUALITY_DEFAULT,
+            summary = "%s",
         )
     }
 
     companion object {
-        private const val PREF_QUALITY_KEY = "pref_quality"
+        private const val SEARCH_PAGE_SIZE = 25
+
+        private const val SERVER_DIRECT = "G-Direct"
+        private const val SERVER_PLAYER = "HDVB"
+
+        private val INFO_LABELS = listOf("IMDb Rating", "Release Year", "Language", "Quality", "Size")
+
+        private val SEASON_REGEX = Regex("""\bSeason\s*(\d+)|\bS(\d{1,2})\b""", RegexOption.IGNORE_CASE)
+        private val EPISODE_REGEX = Regex("""\bEp(?:isodes?)?[\s:.-]*(\d{1,4})\b(?:\s*(?:to|-|–|&)\s*(\d{1,4})\b)?""", RegexOption.IGNORE_CASE)
+        private val STANDALONE_NUMBER_REGEX = Regex("""\b(\d{1,4})\b""")
+        private val COMPLETE_REGEX = Regex("""\bcomplete\b|all episodes""", RegexOption.IGNORE_CASE)
+        private const val ALL_EPISODES = "all"
+        private const val DOWNLOAD_HEADINGS = "div.download-links-div h3, div.download-links-div h5, " +
+            "div.download-links-div ~ h3, div.download-links-div ~ h5"
+        private val QUALITY_REGEX = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE)
+        private val SIZE_REGEX = Regex("""[\d.]+\s*[MG]B""", RegexOption.IGNORE_CASE)
+        private val IMDB_REGEX = Regex("""src\s*:\s*['"](tt\d+)['"]""")
+        private val PLAYER_DOMAIN_REGEX = Regex("""AwsIndStreamDomain\s*=\s*['"]([^'"]+)['"]""")
+        private val PLAYER_CONFIG_REGEX = Regex("""(?:p3\s*=\s*|HDVBPlayer\()(\{.+?\})\s*\)?;""", RegexOption.DOT_MATCHES_ALL)
+
+        private const val PREF_SERVER_KEY = "preferred_server"
+        private const val PREF_SERVER_DEFAULT = SERVER_DIRECT
+        private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
-        private const val PREF_SERVER_KEY = "pref_server"
-        private const val PREF_SERVER_DEFAULT = "Fast Download"
     }
 }
