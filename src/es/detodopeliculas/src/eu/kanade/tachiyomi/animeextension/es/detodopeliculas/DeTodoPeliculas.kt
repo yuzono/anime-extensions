@@ -121,7 +121,7 @@ abstract class DeTodoPeliculas : DooPlay() {
             }
             ?: when {
                 "uqload" in normalized -> uqloadExtractor.videosFromUrl(normalized, "$lang - ")
-                listOf("streamwish", "strwish", "wishembed").any { normalized.contains(it) } -> streamWishExtractor.videosFromUrl(normalized, "$lang - ")
+                listOf("streamwish", "strwish", "wishembed").any { normalized.contains(it) } -> streamWishExtractor.videosFromUrl(normalized, "$lang - StreamWish")
                 listOf("vidguard", "listeamed", "guard", "listeam").any { normalized.contains(it) } -> vidGuardExtractor.videosFromUrl(normalized, "$lang - ")
                 "voe" in normalized -> voeExtractor.videosFromUrl(normalized, "$lang - ")
                 else -> emptyList()

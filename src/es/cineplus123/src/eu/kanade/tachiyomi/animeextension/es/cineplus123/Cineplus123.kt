@@ -43,7 +43,7 @@ abstract class Cineplus123 : DooPlay() {
 
     private suspend fun extractVideos(url: String, lang: String): List<Video> = when {
         "uqload" in url -> uqloadExtractor.videosFromUrl(url, "$lang -")
-        "strwish" in url -> streamWishExtractor.videosFromUrl(url, lang)
+        "strwish" in url -> streamWishExtractor.videosFromUrl(url, "$lang - StreamWish")
         else -> universalExtractor.videosFromUrl(url, headers, prefix = lang)
     }
 
