@@ -72,7 +72,7 @@ abstract class FilmPalast :
         val document = client.get(getAnimeUrl(anime)).useAsJsoup()
         return SAnimeUpdate(
             anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
-            episodes = if (fetchEpisodes) episodeListParse(anime) else episodes,
+            episodes = if (fetchEpisodes) episodeListParse(document, anime) else episodes,
         )
     }
 
@@ -82,19 +82,40 @@ abstract class FilmPalast :
         genre = document.select("#detail-content-list > li:nth-child(2) > span > a").joinToString { it.text() }
         description = document.selectFirst("#detail-content-list > li:nth-child(3) > span")?.text()
         author = document.select("#detail-content-list > li:nth-child(4) > span > a").joinToString { it.text() }
-        status = SAnime.COMPLETED
+        status = if (document.isSeries()) SAnime.UNKNOWN else SAnime.COMPLETED
         initialized = true
     }
 
     // ============================== Episodes ==============================
 
-    private fun episodeListParse(anime: SAnime): List<SEpisode> = listOf(
-        SEpisode.create().apply {
-            url = anime.url
-            name = "Film"
-            episode_number = 1F
-        },
-    )
+    // A series episode's page lists every episode of every season.
+    private fun Document.isSeries() = selectFirst(SERIES_EPISODE_SELECTOR) != null
+
+    private fun episodeListParse(document: Document, anime: SAnime): List<SEpisode> {
+        if (!document.isSeries()) {
+            return listOf(
+                SEpisode.create().apply {
+                    url = anime.url
+                    name = "Film"
+                    episode_number = 1F
+                },
+            )
+        }
+
+        return document.select(SERIES_EPISODE_SELECTOR)
+            .distinctBy { it.absUrl("href") }
+            .mapIndexed { index, element ->
+                SEpisode.create().apply {
+                    setUrlWithoutDomain(element.absUrl("href"))
+                    val text = element.ownText()
+                    name = EPISODE_REGEX.find(text)?.destructured
+                        ?.let { (season, episode) -> "Staffel ${season.toInt()} Folge ${episode.toInt()}" }
+                        ?: text
+                    episode_number = (index + 1).toFloat()
+                }
+            }
+            .reversed()
+    }
 
     // ============================ Video Links =============================
 
@@ -202,6 +223,9 @@ abstract class FilmPalast :
     }
 
     companion object {
+        private const val SERIES_EPISODE_SELECTOR = "ul.staffelEpisodenList a.getStaffelStream[href]"
+        private val EPISODE_REGEX = Regex("""\bS(\d+)E(\d+)$""", RegexOption.IGNORE_CASE)
+
         private const val PREF_HOSTER_KEY = "pref_hoster"
         private const val PREF_HOSTER_DEFAULT = "voe"
 
