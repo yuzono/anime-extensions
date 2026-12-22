@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Fullraces"
-    versionCode = 12
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -19,13 +19,9 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:unpacker"))
-    implementation(project(":lib:okruextractor"))
     implementation(project(":lib:dailymotionextractor"))
-    implementation(project(":lib:byseextractor"))
     implementation(project(":lib:filemoonextractor"))
-    implementation(project(":lib:doodextractor"))
-    implementation(project(":lib:streamtapeextractor"))
-    implementation(project(":lib:universalextractor"))
-    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:okruextractor"))
+    implementation(project(":lib:vidaraextractor"))
+    implementation(project(":lib:youtubeextractor"))
 }
