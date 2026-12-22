@@ -6,6 +6,7 @@ import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.vidaraextractor.VidaraExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
+import aniyomi.lib.vidhideextractor.VidHideStreamInterceptor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.youruploadextractor.YourUploadExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -39,6 +40,10 @@ abstract class Javgg :
 
     private val preferences by getPreferencesLazy()
 
+    private val vidHideStreamInterceptor = VidHideStreamInterceptor()
+
+    override val streamInterceptors = listOf(vidHideStreamInterceptor)
+
     private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
 
     companion object {
@@ -47,7 +52,7 @@ abstract class Javgg :
         private val QUALITY_LIST = arrayOf("1080", "720", "480", "360")
 
         private const val PREF_SERVER_KEY = "preferred_server"
-        private const val PREF_SERVER_DEFAULT = "Vidara"
+        private const val PREF_SERVER_DEFAULT = "VidHide"
         private const val LEGACY_SERVER_STREAMHIDEVID = "StreamHideVid"
 
         private val SERVER_LIST = arrayOf(
@@ -217,7 +222,7 @@ abstract class Javgg :
 
             "VidHide", "StreamHG" -> {
                 val extHeaders = headers.newBuilder().set("Referer", "$baseUrl/").build()
-                VidHideExtractor(client, extHeaders).videosFromUrl(url) { "$name - $it" }
+                VidHideExtractor(client, extHeaders, vidHideStreamInterceptor).videosFromUrl(url) { "$name - $it" }
             }
 
             "StreamWish" -> {
@@ -274,12 +279,11 @@ abstract class Javgg :
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
         val server = preferredServer
         return this.sortedWith(
-            compareBy(
-                { it.videoTitle.contains(server, true) },
-                { it.videoTitle.contains(quality) },
-                { Regex("""(\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
-            ),
-        ).reversed()
+            // Ties keep the extractor's order, which puts the faster VidHide streams first
+            compareByDescending<Video> { it.videoTitle.contains(server, true) }
+                .thenByDescending { it.videoTitle.contains(quality) }
+                .thenByDescending { Regex("""(\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+        )
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
