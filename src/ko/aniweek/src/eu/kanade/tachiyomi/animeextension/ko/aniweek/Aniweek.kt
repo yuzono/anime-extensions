@@ -28,6 +28,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Response
 import org.jsoup.Jsoup
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 
@@ -51,7 +52,7 @@ abstract class Aniweek :
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get(listingUrl("방영중")).toAnimesPage()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get(listingUrl("방영중", page)).toAnimesPage()
 
     // =============================== Search ===============================
 
@@ -73,10 +74,10 @@ abstract class Aniweek :
         val section = filterList.firstInstanceOrNull<SectionFilter>()?.selected.orEmpty()
 
         return when {
-            weekday.isNotBlank() -> listingUrl("방영중", weekday = weekday)
+            weekday.isNotBlank() -> listingUrl("방영중", page, weekday = weekday)
             year.isNotBlank() -> listingUrl(if (section == "극장판") "극장판" else "종영", page, year = year)
             section.isNotBlank() -> listingUrl(section, page)
-            else -> listingUrl("방영중")
+            else -> listingUrl("방영중", page)
         }
     }
 
@@ -116,9 +117,9 @@ abstract class Aniweek :
 
     private class YearFilter :
         UriPartFilter(
-            "종영 연도",
+            "연도 (종영/극장판)",
             arrayOf(Pair("<선택 안 함>", "")) +
-                (2026 downTo 2010).map { Pair("$it", "$it") }.toTypedArray() +
+                (Calendar.getInstance().get(Calendar.YEAR) downTo 2010).map { Pair("$it", "$it") }.toTypedArray() +
                 arrayOf(
                     Pair("2005-2009", "2005-2009"),
                     Pair("2000-2004", "2000-2004"),
@@ -167,7 +168,8 @@ abstract class Aniweek :
         val baseAnimeUrl = (baseUrl + animeUrl).toHttpUrl()
         for (page in 2..firstPage.lastPage) {
             val nextUrl = baseAnimeUrl.newBuilder().setQueryParameter("page", "$page").build()
-            val next = client.get(nextUrl).toPage().props.episodes ?: break
+            val next = client.get(nextUrl).toPage().props.episodes
+                ?: error("Failed to load episode page $page")
             data += next.data
         }
         val total = data.size
@@ -177,7 +179,7 @@ abstract class Aniweek :
     private fun ComicDto.toSAnime(url: String): SAnime = SAnime.create().apply {
         this.url = url
         title = this@toSAnime.title
-        thumbnail_url = this@toSAnime.thumbnail?.let(::storageUrl)
+        thumbnail_url = this@toSAnime.thumbnail?.takeIf(String::isNotBlank)?.let(::storageUrl)
         author = this@toSAnime.author
         artist = director
         description = this@toSAnime.description?.let {
@@ -200,7 +202,7 @@ abstract class Aniweek :
         url = pathUrl("e", slug)
         date_upload = dateFormat.tryParse(publishedAt?.take(19))
         episode_number = EPISODE_HWA_REGEX.find(title)?.groupValues?.get(1)?.toFloatOrNull()
-            ?: EPISODE_NUMBER_REGEX.findAll(title).lastOrNull()?.value?.toFloatOrNull()
+            ?: title.trim().toFloatOrNull()
             ?: (total - index).toFloat()
     }
 
@@ -208,15 +210,13 @@ abstract class Aniweek :
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val playing = client.get(baseUrl + episode.url).toPage().props.playing ?: return emptyList()
-        val videoUrl = playing.body?.url ?: return emptyList()
+        val videoUrl = playing.body?.url?.takeIf {
+            it.startsWith("https://") && FireplayerExtractor.isFireplayerUrl(it)
+        } ?: return emptyList()
         return listOf(Hoster(hosterUrl = videoUrl, hosterName = "FirePlayer"))
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = if (FireplayerExtractor.isFireplayerUrl(hoster.hosterUrl)) {
-        fireplayerExtractor.videosFromUrl(hoster.hosterUrl, "$baseUrl/")
-    } else {
-        emptyList()
-    }
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = fireplayerExtractor.videosFromUrl(hoster.hosterUrl, "$baseUrl/").sortVideos()
 
     // ============================= Utilities ==============================
 
@@ -236,28 +236,31 @@ abstract class Aniweek :
     private fun ItemDto.toSAnime(): SAnime = SAnime.create().apply {
         title = this@toSAnime.title
         url = pathUrl("c", slug)
-        thumbnail_url = this@toSAnime.thumbnail?.let(::storageUrl)
+        thumbnail_url = this@toSAnime.thumbnail?.takeIf(String::isNotBlank)?.let(::storageUrl)
         genre = genres.takeIf { it.isNotEmpty() }?.joinToString()
     }
 
     private fun storageUrl(path: String): String = when {
         path.startsWith("http") -> path
+        path.startsWith("//") -> "https:$path"
         path.startsWith("/") -> "$baseUrl$path"
         else -> "$baseUrl/storage/$path"
     }
 
     private fun pathUrl(prefix: String, slug: String): String = baseUrl.toHttpUrl().newBuilder()
         .addPathSegment(prefix)
-        .addPathSegments(slug)
+        .apply { slug.trimStart('/').split('/').forEach(::addPathSegment) }
         .build()
         .encodedPath
+        .replace("[", "%5B")
+        .replace("]", "%5D")
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
 
         return sortedWith(
             compareBy(
-                { it.videoTitle.contains(quality) },
+                { it.videoTitle.contains("${quality}p") },
                 { it.resolution ?: it.videoTitle.substringBefore("p").toIntOrNull() ?: 0 },
             ),
         ).reversed()
@@ -330,7 +333,6 @@ abstract class Aniweek :
 
     companion object {
         private val EPISODE_HWA_REGEX = Regex("""(\d+(?:\.\d+)?)\s*화""")
-        private val EPISODE_NUMBER_REGEX = Regex("""(\d+(?:\.\d+)?)""")
         private val BR_TAG_REGEX = Regex("""<br\s*/?>\r?\n?""", RegexOption.IGNORE_CASE)
         private val EXCESS_NEWLINES_REGEX = Regex("""\n{3,}""")
 
