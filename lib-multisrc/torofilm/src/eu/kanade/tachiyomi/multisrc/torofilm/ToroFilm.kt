@@ -63,9 +63,12 @@ abstract class ToroFilm :
         query.toHttpUrlOrNull()?.let { return searchByUrl(it.toString()) }
 
         if (query.isNotBlank()) {
-            // The theme's search has no pagination
-            val url = baseUrl.toHttpUrl().newBuilder().addQueryParameter("s", query).build()
-            return client.get(url, docHeaders).useAsJsoup().let { AnimesPage(animesFromDocument(it), false) }
+            val path = if (page > 1) "/page/$page/" else "/"
+            val url = "$baseUrl$path".toHttpUrl().newBuilder().addQueryParameter("s", query).build()
+            val document = client.get(url, docHeaders).useAsJsoup()
+            // Unlike the archives, search results have no rel=next link, only numbered ones
+            val hasNextPage = document.selectFirst("a[href*=/page/${page + 1}/]") != null
+            return AnimesPage(animesFromDocument(document), hasNextPage)
         }
 
         val category = filters.filterIsInstance<CategoryFilter>().firstNotNullOfOrNull { it.toUriPart().ifEmpty { null } }
@@ -181,19 +184,21 @@ abstract class ToroFilm :
 
         val seasons = document.select("[data-post][data-season]")
             .distinctBy { it.attr("data-season") }
-        if (seasons.isEmpty()) return episodesFromDocument(document.selectFirst("#episode_by_temp") ?: document)
-
-        val episodes = coroutineScope {
-            seasons.map { season ->
-                async {
-                    val url = "$baseUrl/wp-admin/admin-ajax.php".toHttpUrl().newBuilder()
-                        .addQueryParameter("action", "action_select_season")
-                        .addQueryParameter("season", season.attr("data-season"))
-                        .addQueryParameter("post", season.attr("data-post"))
-                        .build()
-                    client.get(url, ajaxHeaders).useAsJsoup().let(::episodesFromDocument)
-                }
-            }.awaitAll().flatten()
+        val episodes = if (seasons.isEmpty()) {
+            episodesFromDocument(document.selectFirst("#episode_by_temp") ?: document)
+        } else {
+            coroutineScope {
+                seasons.map { season ->
+                    async {
+                        val url = "$baseUrl/wp-admin/admin-ajax.php".toHttpUrl().newBuilder()
+                            .addQueryParameter("action", "action_select_season")
+                            .addQueryParameter("season", season.attr("data-season"))
+                            .addQueryParameter("post", season.attr("data-post"))
+                            .build()
+                        client.get(url, ajaxHeaders).useAsJsoup().let(::episodesFromDocument)
+                    }
+                }.awaitAll().flatten()
+            }
         }
         return episodes.distinctBy { it.url }
             .sortedWith(compareByDescending<SEpisode> { seasonOf(it) }.thenByDescending { it.episode_number })
