@@ -96,14 +96,16 @@ abstract class Pandrama :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        // Entries saved from pandrama.com, whose pages don't exist on the new site
-        if (anime.url.startsWith("/detalle/")) throw Exception(OLD_SITE_MESSAGE)
+        if (anime.isFromOldSite()) throw Exception(OLD_SITE_MESSAGE)
         val document = client.get(getAnimeUrl(anime), CacheControl.FORCE_NETWORK).useAsJsoup()
         return SAnimeUpdate(
             anime = if (fetchDetails) document.toSAnimeDetails(anime) else anime,
             episodes = if (fetchEpisodes) document.toEpisodeList() else episodes,
         )
     }
+
+    // Entries saved from pandrama.com, whose pages don't exist on the new site
+    private fun SAnime.isFromOldSite() = url.startsWith("/detalle/")
 
     private fun Document.toSAnimeDetails(anime: SAnime) = SAnime.create().apply {
         url = anime.url
@@ -130,6 +132,7 @@ abstract class Pandrama :
     override val hasRelatedAnime = true
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        if (anime.isFromOldSite()) return emptyList()
         val animes = client.get(getAnimeUrl(anime)).useAsJsoup().select("#related article.dpx-card").map { card ->
             SAnime.create().apply {
                 setUrlWithoutDomain(card.selectFirst("a.dpx-card__link")!!.absUrl("href"))
