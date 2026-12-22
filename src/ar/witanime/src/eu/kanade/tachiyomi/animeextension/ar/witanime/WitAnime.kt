@@ -54,8 +54,14 @@ abstract class WitAnime :
         client.newBuilder().followRedirects(false).followSslRedirects(false).build()
     }
 
-    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .set("Referer", "$baseUrl/")
+    override fun headersBuilder(): Headers.Builder {
+        val builder = super.headersBuilder()
+        // sec-ch-ua must name the same Chrome major version as the User-Agent.
+        CHROME_VERSION_REGEX.find(builder.build()["User-Agent"].orEmpty())?.groupValues?.get(1)?.let { version ->
+            builder.set("sec-ch-ua", "\"Google Chrome\";v=\"$version\", \"Not/A)Brand\";v=\"24\", \"Chromium\";v=\"$version\"")
+        }
+        return builder.set("Referer", "$baseUrl/")
+    }
 
     private val preferences by getPreferencesLazy {
         // Carries over the quality picked before the site moved to quality tiers.
@@ -267,7 +273,7 @@ abstract class WitAnime :
 
         // Unlocks the token for this session; the gate then redirects to the hoster.
         client.post("$baseUrl/watch/$kind-source/${data.token}", ajaxHeaders(data.watchUrl, data.csrfToken), EMPTY_BODY).close()
-        val hosterUrl = gateTarget("$baseUrl/watch/$kind-gate/${data.token}", data.download) ?: return null
+        val hosterUrl = gateTarget("$baseUrl/watch/$kind-gate/${data.token}") ?: return null
 
         val videos = if ("yonaplay" in hosterUrl.toHttpUrl().host) {
             yonaplayVideos(hosterUrl, video.videoTitle)
@@ -294,14 +300,11 @@ abstract class WitAnime :
         return emptyList()
     }
 
-    private suspend fun gateTarget(gateUrl: String, download: Boolean): String? {
+    private suspend fun gateTarget(gateUrl: String): String? {
         // The gate refuses requests that carry a Referer, as the site loads it with no-referrer.
         val request = Request.Builder()
             .url(gateUrl)
             .headers(headers.newBuilder().removeAll("Referer").build())
-            .header("Sec-Fetch-Dest", if (download) "document" else "iframe")
-            .header("Sec-Fetch-Mode", "navigate")
-            .header("Sec-Fetch-Site", "same-origin")
             .build()
         return noRedirectClient.newCall(request).await().use { response ->
             response.header("Location")?.let { return response.request.url.resolve(it)?.toString() }
@@ -362,6 +365,7 @@ abstract class WitAnime :
     }
 
     companion object {
+        private val CHROME_VERSION_REGEX = Regex("""Chrome/(\d+)""")
         private val EMPTY_BODY = ByteArray(0).toRequestBody()
         private val SOURCES_REGEX = Regex("""sourcesUrl:\s*'([^']+)'""")
         private val TOKEN_REGEX = Regex("""[a-f0-9]{64}""")

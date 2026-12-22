@@ -12,6 +12,7 @@ yuzono {
 
     source {
         lang = "ar"
+        // https://www.witanime.net is the index domain page
         baseUrl = "https://witanime.site"
     }
 }
