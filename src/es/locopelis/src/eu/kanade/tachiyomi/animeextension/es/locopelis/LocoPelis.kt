@@ -261,7 +261,7 @@ abstract class LocoPelis :
     private enum class Server(val label: String, private val hosts: List<String>) {
         BYSE("Byse", listOf("byse", "filemoon")),
         DOOD("DoodStream", listOf("dood", "playmogo", "my3cloud", "d000d", "ds2play")),
-        STREAMTAPE("StreamTape", listOf("tape", "stp")),
+        STREAMTAPE("StreamTape", listOf("streamtape", "stape")),
         OKRU("Okru", listOf("ok.ru", "okru")),
         VIDHIDE("StreamHideVid", listOf("vidhide", "streamhide", "guccihide", "streamvid")),
         ;
