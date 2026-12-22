@@ -44,6 +44,7 @@ import kotlinx.serialization.json.JsonObject
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.concurrent.TimeUnit
 
 @Source
 abstract class MhdFlix :
@@ -236,7 +237,7 @@ abstract class MhdFlix :
                 Hoster(
                     hosterUrl = hoster.hosterUrl,
                     hosterName = if (count > 1) "${hoster.hosterName} #$count" else hoster.hosterName,
-                    internalData = hoster.internalData,
+                    internalData = if (index == 0) hoster.internalData + FIRST_CHOICE else hoster.internalData,
                     lazy = index >= EAGER_HOSTERS,
                 )
             }
@@ -251,22 +252,22 @@ abstract class MhdFlix :
         else -> "[${language.uppercase()}]"
     }
 
-    // In the order they are offered when none of them is the preferred one
+    // The most reliable ones first: that is the order they are offered in after the preferred one
     private enum class Server(val label: String, vararg val hosts: String) {
         VIMEOS("Vimeos", "vimeos"),
         DROPSTREAM("Dr0pstream", "dr0pstream"),
         SUPERPLAYER("SuperPlayer", "superplayer"),
-        VOE("Voe", "voe."),
-        FILEMOON("Filemoon", "filemoon", "byse"),
-        VIDARA("Vidara", "vidara"),
-        STREAMWISH("StreamWish", "hglink", "hgcloud", "streamwish", "embedwish", "flaswish", "sfastwish", "jodwish"),
-        VIDHIDE("VidHide", "vidhide", "vidhigh", "morencius", "minochinos", "ryderjet", "playerwish", "filelions", "fviplions"),
         MIXDROP("MixDrop", "mixdrop", "mxdrop"),
+        VIDHIDE("VidHide", "vidhide", "vidhigh", "morencius", "minochinos", "ryderjet", "playerwish", "filelions", "fviplions"),
+        VIDARA("Vidara", "vidara"),
         DOODSTREAM("Doodstream", "dood", "do0od", "d0000d", "playmogo", "myvidplay", "my3cloud"),
-        UQLOAD("Uqload", "uqload"),
         OKRU("Okru", "ok.ru"),
         MP4UPLOAD("Mp4Upload", "mp4upload"),
         YOURUPLOAD("YourUpload", "yourupload"),
+        FILEMOON("Filemoon", "filemoon", "byse"),
+        STREAMWISH("StreamWish", "hglink", "hgcloud", "streamwish", "embedwish", "flaswish", "sfastwish", "jodwish"),
+        VOE("Voe", "voe."),
+        UQLOAD("Uqload", "uqload"),
         STREAMTAPE("StreamTape", "streamtape"),
         LULU("Lulu", "lulu"),
         ;
@@ -279,25 +280,33 @@ abstract class MhdFlix :
         }
     }
 
-    private val doodExtractor by lazy { DoodExtractor(client) }
-    private val filemoonExtractor by lazy { FilemoonExtractor(client) }
-    private val luluExtractor by lazy { LuluExtractor(client, headers) }
-    private val mixDropExtractor by lazy { MixDropExtractor(client) }
-    private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
-    private val okruExtractor by lazy { OkruExtractor(client) }
-    private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
-    private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
-    private val uqloadExtractor by lazy { UqloadExtractor(client) }
-    private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
-    private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
-    private val vimeosExtractor by lazy { VimeosExtractor(client, headers) }
-    private val voeExtractor by lazy { VoeExtractor(client, headers) }
-    private val yourUploadExtractor by lazy { YourUploadExtractor(client) }
+    // The app waits for all the servers loaded at once, so a dead one must not hold up the others for long
+    private val hosterClient by lazy {
+        client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val doodExtractor by lazy { DoodExtractor(hosterClient) }
+    private val filemoonExtractor by lazy { FilemoonExtractor(hosterClient) }
+    private val luluExtractor by lazy { LuluExtractor(hosterClient, headers) }
+    private val mixDropExtractor by lazy { MixDropExtractor(hosterClient) }
+    private val mp4uploadExtractor by lazy { Mp4uploadExtractor(hosterClient) }
+    private val okruExtractor by lazy { OkruExtractor(hosterClient) }
+    private val streamTapeExtractor by lazy { StreamTapeExtractor(hosterClient) }
+    private val streamWishExtractor by lazy { StreamWishExtractor(hosterClient, headers) }
+    private val uqloadExtractor by lazy { UqloadExtractor(hosterClient) }
+    private val vidaraExtractor by lazy { VidaraExtractor(hosterClient, headers) }
+    private val vidHideExtractor by lazy { VidHideExtractor(hosterClient, headers) }
+    private val vimeosExtractor by lazy { VimeosExtractor(hosterClient, headers) }
+    private val voeExtractor by lazy { VoeExtractor(hosterClient, headers) }
+    private val yourUploadExtractor by lazy { YourUploadExtractor(hosterClient) }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val url = hoster.hosterUrl
         val server = Server.fromUrl(url) ?: return@withContext emptyList()
-        when (server) {
+        val videos = when (server) {
             Server.VIMEOS -> vimeosExtractor.videosFromUrl(url, "$baseUrl/") { "${server.label} - $it" }
 
             Server.DROPSTREAM, Server.SUPERPLAYER, Server.VIDHIDE ->
@@ -331,19 +340,28 @@ abstract class MhdFlix :
 
             Server.LULU -> luluExtractor.videosFromUrl(url, "")
         }
+
+        // A preferred video plays right away, without waiting for the other servers
+        if (hoster.internalData.endsWith(FIRST_CHOICE)) {
+            videos.sortVideos().mapIndexed { index, video -> video.copy(preferred = index == 0) }
+        } else {
+            videos
+        }
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val language = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
         val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
         return sortedWith(
-            compareByDescending<Hoster> { it.internalData == language }
+            compareByDescending<Hoster> { it.language == language }
                 // Both are the original audio with Spanish subtitles
-                .thenByDescending { language in SUBTITLED_TAGS && it.internalData in SUBTITLED_TAGS }
+                .thenByDescending { language in SUBTITLED_TAGS && it.language in SUBTITLED_TAGS }
                 .thenByDescending { Server.fromUrl(it.hosterUrl)?.label == server }
                 .thenBy { Server.fromUrl(it.hosterUrl) },
         )
     }
+
+    private val Hoster.language get() = internalData.removeSuffix(FIRST_CHOICE)
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
@@ -394,6 +412,7 @@ abstract class MhdFlix :
         private const val API_URL = "https://core.mhdflix.com/api"
         private const val PAGE_SIZE = 20
         private const val EAGER_HOSTERS = 5
+        private const val FIRST_CHOICE = "#first"
         private val SECTIONS = listOf(null, "anime", "dorama")
         private val QUALITY_REGEX = Regex("""(\d{3,4})p""")
 
