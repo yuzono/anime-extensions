@@ -23,11 +23,14 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
+import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
@@ -44,7 +47,11 @@ abstract class ToroFilm :
 
     override val supportsLatest = false
 
-    override fun headersBuilder() = super.headersBuilder().add("Referer", "$baseUrl/")
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder().set("Referer", "$baseUrl/")
+
+    // Built on each use, so a change of a custom base url applies at once
+    protected val docHeaders: Headers
+        get() = headersBuilder().build()
 
     protected val preferences by getPreferencesLazy()
 
@@ -58,7 +65,7 @@ abstract class ToroFilm :
         if (query.isNotBlank()) {
             // The theme's search has no pagination
             val url = baseUrl.toHttpUrl().newBuilder().addQueryParameter("s", query).build()
-            return client.get(url).useAsJsoup().let { AnimesPage(animesFromDocument(it), false) }
+            return client.get(url, docHeaders).useAsJsoup().let { AnimesPage(animesFromDocument(it), false) }
         }
 
         val category = filters.filterIsInstance<CategoryFilter>().firstNotNullOfOrNull { it.toUriPart().ifEmpty { null } }
@@ -75,18 +82,18 @@ abstract class ToroFilm :
         val path = when (type) {
             "series", "movies" -> httpUrl.encodedPath
             // An episode page links back to its series
-            "episode" -> client.get(url).useAsJsoup()
+            "episode" -> client.get(url, docHeaders).useAsJsoup()
                 .selectFirst("a[href*=/series/]")?.absUrl("href")?.toHttpUrl()?.encodedPath
                 ?: throw Exception("Unsupported url")
             else -> throw Exception("Unsupported url")
         }
         val anime = SAnime.create().apply { this.url = path }
-        val document = client.get(getAnimeUrl(anime)).useAsJsoup()
+        val document = client.get(getAnimeUrl(anime), docHeaders).useAsJsoup()
         return AnimesPage(listOf(animeDetailsParse(document).apply { this.url = path }), false)
     }
 
     protected suspend fun listingPage(url: String): AnimesPage {
-        val document = client.get(url).useAsJsoup()
+        val document = client.get(url, docHeaders).useAsJsoup()
         return AnimesPage(animesFromDocument(document), document.selectFirst(NEXT_PAGE_SELECTOR) != null)
     }
 
@@ -132,7 +139,7 @@ abstract class ToroFilm :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        val document = client.get(getAnimeUrl(anime), CacheControl.FORCE_NETWORK).useAsJsoup()
+        val document = client.get(getAnimeUrl(anime), docHeaders, CacheControl.FORCE_NETWORK).useAsJsoup()
         return SAnimeUpdate(
             anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
             episodes = if (fetchEpisodes) episodeListParse(document, anime) else episodes,
@@ -192,7 +199,8 @@ abstract class ToroFilm :
             .sortedWith(compareByDescending<SEpisode> { seasonOf(it) }.thenByDescending { it.episode_number })
     }
 
-    private val ajaxHeaders by lazy { headersBuilder().set("X-Requested-With", "XMLHttpRequest").build() }
+    private val ajaxHeaders: Headers
+        get() = headersBuilder().set("X-Requested-With", "XMLHttpRequest").build()
 
     protected open fun episodesFromDocument(document: Element): List<SEpisode> = document.select("article.episodes, article:has(a[href*=/episode/])")
         .mapNotNull { element ->
@@ -217,7 +225,7 @@ abstract class ToroFilm :
     // ============================ Video Links =============================
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
+        val document = client.get(getEpisodeUrl(episode), docHeaders, CacheControl.FORCE_NETWORK).useAsJsoup()
         val embeds = document.select("div[id^=options-] iframe, .video-player iframe")
             .mapNotNull { iframe -> iframe.attr("abs:data-src").ifEmpty { iframe.attr("abs:src") }.ifEmpty { null } }
             .distinct()
@@ -233,7 +241,8 @@ abstract class ToroFilm :
     protected open fun hostersFromEmbed(url: String, index: Int): List<Hoster> {
         val embedUrl = unwrapEmbed(url)
         val httpUrl = embedUrl.toHttpUrlOrNull() ?: return emptyList()
-        val data = httpUrl.queryParameter("data")
+        // queryParameter decodes '+' to a space, which Base64 would skip
+        val data = httpUrl.queryParameter("data")?.replace(' ', '+')
         if (data != null && httpUrl.encodedPath.endsWith(".php")) {
             val links = runCatching {
                 Base64.decode(data, Base64.DEFAULT).toString(Charsets.UTF_8).parseAs<List<LanguageLink>>()
@@ -269,8 +278,17 @@ abstract class ToroFilm :
             filemoonHosts.any { it in host }
     }
 
-    /** Hosts of Filemoon/Byse players, matched as substrings. */
-    protected open val filemoonHosts = listOf("filemoon", "cybervynx", "bysekoze", "bysesayeveum")
+    /** Hosts of Filemoon players, Byse's included, matched as substrings. */
+    protected open val filemoonHosts = listOf("filemoon", "cybervynx", "byse")
+
+    // Byse lists download pages (`/d/<id>[/<name>]`); the extractor expects the `/e/<id>` embed
+    private fun filemoonEmbedUrl(url: String): String {
+        val httpUrl = url.toHttpUrl()
+        if (!httpUrl.host.contains("byse")) return url
+        val segments = httpUrl.pathSegments.filter(String::isNotEmpty)
+        val id = segments.getOrNull(1) ?: segments.firstOrNull() ?: return url
+        return httpUrl.newBuilder().encodedPath("/e/$id").query(null).build().toString()
+    }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val url = hoster.internalData
@@ -280,13 +298,15 @@ abstract class ToroFilm :
             FireplayerExtractor.isFireplayerUrl(url) -> firePlayerExtractor.videosFromUrl(url, "$baseUrl/", prefix)
             AbyssExtractor.isAbyssHost(host) -> abyssExtractor.videosFromUrl(url, prefix)
             DUB_PLAYER in url -> {
-                val src = client.get(url).bodyString().let { DUB_PLAYER_SRC_REGEX.find(it) }
+                val src = client.get(url, docHeaders).bodyString().let { DUB_PLAYER_SRC_REGEX.find(it) }
                     ?.groupValues?.get(1)?.replace("\\/", "/")
                     ?: return emptyList()
                 abyssExtractor.videosFromUrl(src, prefix)
             }
             "vidmoly" in host -> vidMolyExtractor.videosFromUrl(url, prefix)
-            filemoonHosts.any { it in host } -> filemoonExtractor.videosFromUrl(url, prefix, headers, "$baseUrl/")
+            filemoonHosts.any { it in host } -> withContext(Dispatchers.IO) {
+                filemoonExtractor.videosFromUrl(filemoonEmbedUrl(url), prefix, docHeaders, "$baseUrl/")
+            }
             else -> extraVideosFromUrl(url, prefix)
         }.sortVideos()
     }

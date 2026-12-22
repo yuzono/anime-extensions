@@ -6,14 +6,13 @@ plugins {
 
 yuzono {
     name = "AnimeSalt"
-    versionCode = 2
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "torofilm"
 
     source {
-        name = "AnimeSalt"
-        lang = "en"
+        lang = "hi"
         baseUrl {
             custom("https://animesalt.cx")
         }
