@@ -7,6 +7,7 @@ import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
+import aniyomi.lib.vidaraextractor.VidaraExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.youruploadextractor.YourUploadExtractor
@@ -15,7 +16,6 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
-import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -25,11 +25,16 @@ import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
-import keiyoushi.utils.catchingFlatMapBlocking
 import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
 
 @Source
 abstract class Hentaitk :
@@ -57,17 +62,7 @@ abstract class Hentaitk :
         )
     }
 
-    private fun detailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
-        val animeDetails = SAnime.create().apply {
-            title = document.selectFirst(".video-info h1")?.text() ?: ""
-            status = SAnime.UNKNOWN
-            description = document.selectFirst(".video-details .post-entry p:not([style])")?.text()
-            genre = document.select(".video-details .meta a").joinToString { it.text() }
-            thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
-        }
-        return animeDetails
-    }
+    /*--------------------------------Popular / search--------------------------------*/
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/hentais/page/$page", headers)).awaitSuccess().use(::popularParse)
 
@@ -93,12 +88,15 @@ abstract class Hentaitk :
         val tagFilter = filterList.find { it is TagFilter } as TagFilter
 
         return when {
-            query.isNotBlank() -> GET("$baseUrl/page/$page/?s=$query", headers)
+            query.isNotBlank() ->
+                GET("$baseUrl/page/$page/?s=${URLEncoder.encode(query, "UTF-8")}", headers)
             tagFilter.state != 0 -> GET("$baseUrl/${tagFilter.toUriPart()}page/$page/", headers)
             typeFilter.state != 0 -> GET("$baseUrl/${typeFilter.toUriPart()}page/$page/", headers)
             else -> GET("$baseUrl/hentais/page/$page", headers)
         }
     }
+
+    /*--------------------------------Details / episodes--------------------------------*/
 
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
@@ -108,49 +106,126 @@ abstract class Hentaitk :
     ): SAnimeUpdate {
         var updatedAnime = anime
         var updatedEpisodes = episodes
-        if (fetchDetails) {
-            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
-                updatedAnime = detailsParse(response).apply { url = anime.url }
+        if (fetchDetails || fetchEpisodes) {
+            // The video page holds both details and the (single) episode, so load it once
+            val document = client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { it.asJsoup() }
+            if (fetchDetails) {
+                updatedAnime = parseDetails(document).apply { url = anime.url }
             }
-        }
-        if (fetchEpisodes) {
-            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
-                updatedEpisodes = episodesParse(response)
+            if (fetchEpisodes) {
+                updatedEpisodes = parseEpisodes(document)
             }
         }
         return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    private fun episodesParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        return listOf(
-            SEpisode.create().apply {
-                episode_number = 1F
-                name = "Episode"
-                setUrlWithoutDomain(document.location())
-            },
-        )
+    private fun parseDetails(document: Document): SAnime = SAnime.create().apply {
+        title = document.selectFirst(".video-info h1")?.text() ?: ""
+        status = SAnime.UNKNOWN
+        description = document.selectFirst(".video-details .post-entry p:not([style])")?.text()
+        genre = document.select(".video-details .meta a").joinToString { it.text() }
+        thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
     }
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
+    private fun parseEpisodes(document: Document): List<SEpisode> = listOf(
+        SEpisode.create().apply {
+            episode_number = 1F
+            name = "Episode"
+            setUrlWithoutDomain(document.location())
+        },
+    )
 
-    private fun videoParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        return if (document.select(".post-tape .page-link").any()) {
-            document.select(".post-tape .page-link").catchingFlatMapBlocking {
-                val urlPage = it.attr("abs:href")
-                val videoDoc = client.newCall(GET(urlPage)).execute().asJsoup()
-                val videoUrl = videoDoc.select(".embed-responsive-item iframe").attr("src")
-                serverVideoResolver(videoUrl)
-            }
+    /*--------------------------------Hosters (lazy per player)--------------------------------*/
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use { it.asJsoup() }
+        val tapeUrls = document.select(".post-tape .page-link").map { it.attr("abs:href") }.distinct()
+
+        val hosters = if (tapeUrls.isEmpty()) {
+            // No pagination: the current page holds the single player
+            document.selectFirst(".embed-responsive-item iframe")?.attr("src")?.let { listOf(hosterFromEmbed(it)) }
+                ?: emptyList()
         } else {
-            document.select(".embed-responsive-item iframe").catchingFlatMapBlocking {
-                serverVideoResolver(it.attr("src"))
+            coroutineScope {
+                tapeUrls.map { url ->
+                    async {
+                        try {
+                            client.newCall(GET(url)).awaitSuccess().use { it.asJsoup() }
+                                .selectFirst(".embed-responsive-item iframe")?.attr("src")
+                                ?.let { hosterFromEmbed(it) }
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }
+
+        val preferred = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        if (hosters.isEmpty()) return emptyList()
+        // Resolve exactly one hoster eagerly so the player has something to autoplay;
+        // prefer the user's chosen server, otherwise the first player. The rest stay lazy.
+        val eagerIndex = hosters.indexOfFirst { it.hosterName.equals(preferred, ignoreCase = true) }
+            .takeIf { it >= 0 } ?: 0
+        return hosters.mapIndexed { index, hoster ->
+            if (index == eagerIndex) {
+                hoster
+            } else {
+                Hoster(hosterName = hoster.hosterName, internalData = hoster.internalData, lazy = true)
             }
         }
     }
 
+    private fun hosterFromEmbed(embedUrl: String): Hoster = Hoster(hosterName = serverName(embedUrl), internalData = embedUrl)
+
+    private fun serverName(embedUrl: String): String {
+        val host = embedUrl.toHttpUrlOrNull()?.host ?: return "Servidor"
+        return when {
+            host.contains("vidara") -> "Vidara"
+            host.contains("streamcash") -> "Streamcash"
+            host.contains("ok.ru") || host.contains("okru") -> "Okru"
+            host.contains("streamwish") || host.contains("wishembed") || host.contains("strwish") ||
+                host.contains("wish")
+            -> "StreamWish"
+            host.contains("vidhide") || host.contains("streamhide") || host.contains("guccihide") ||
+                host.contains("streamvid")
+            -> "VidHide"
+            host.contains("voe") -> "Voe"
+            host.contains("yourupload") || host.contains("upload")
+            -> "YourUpload"
+            host.contains("doodstream") || host.contains("dood.") || host.contains("d000d") ||
+                host.contains("d0000d") || host.contains("ds2play") || host.contains("doods")
+            -> "Dood"
+            host.contains("streamtape") || host.contains("stp") || host.contains("stape")
+            -> "StreamTape"
+            else -> host.removePrefix("www.").substringBefore('.').replaceFirstChar { it.uppercase() }
+        }
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val embedUrl = hoster.internalData
+        return if (embedUrl.isBlank()) {
+            emptyList()
+        } else {
+            serverVideoResolver(embedUrl)
+                .map { it.copy(internalData = embedUrl) }
+        }
+    }
+
+    override suspend fun fetchResolvedVideo(video: Video): Video? {
+        val embedUrl = video.internalData.takeIf { it.isNotBlank() } ?: return null
+        return serverVideoResolver(embedUrl).firstOrNull()?.let {
+            it.copy(videoTitle = video.videoTitle, internalData = embedUrl)
+        }
+    }
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val preferred = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        return sortedByDescending { it.hosterName.equals(preferred, ignoreCase = true) }
+    }
+
     /*--------------------------------Video extractors------------------------------------*/
+
     private val okruExtractor by lazy { OkruExtractor(client) }
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
@@ -158,6 +233,7 @@ abstract class Hentaitk :
     private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
+    private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
     private suspend fun serverVideoResolver(url: String): List<Video> {
@@ -172,6 +248,9 @@ abstract class Hentaitk :
             embedUrl.contains("wishembed") || embedUrl.contains("streamwish") ||
                 embedUrl.contains("strwish") || embedUrl.contains("wish")
             -> streamWishExtractor.videosFromUrl(url, videoNameGen = { "StreamWish:$it" })
+
+            embedUrl.contains("vidara")
+            -> vidaraExtractor.videosFromUrl(url, videoNameGen = { "Vidara:$it" })
 
             embedUrl.contains("vidhide") || embedUrl.contains("streamhide") ||
                 embedUrl.contains("guccihide") || embedUrl.contains("streamvid")
@@ -195,14 +274,20 @@ abstract class Hentaitk :
         }
     }
 
+    /*--------------------------------Thumbnails----------------------------------------*/
+
+    // Images are lazy-loaded on the site (real URL in data-srcset / data-src, src is a
+    // base64 placeholder), so fall back through those attributes before src.
     private fun getImageLink(element: Element?): String? {
         element ?: return null
-        return if (element.hasAttr("srcset")) {
-            val imageLinks = element.attr("srcset")
+        return if (element.hasAttr("data-srcset")) {
+            val imageLinks = element.attr("data-srcset")
                 .split(", ")
                 .map { it.split(" ") }
                 .map { it[0] to it[1].removeSuffix("w").toInt() }
             imageLinks.maxByOrNull { it.second }?.first
+        } else if (element.hasAttr("data-src")) {
+            element.attr("data-src")
         } else {
             element.attr("src")
         }
@@ -219,6 +304,8 @@ abstract class Hentaitk :
             ),
         ).reversed()
     }
+
+    /*--------------------------------Filters-------------------------------------------*/
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("La busqueda por texto ignora el filtro"),
