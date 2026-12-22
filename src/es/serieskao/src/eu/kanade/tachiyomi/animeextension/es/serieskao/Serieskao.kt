@@ -5,6 +5,7 @@ import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
+import aniyomi.lib.hlsdash.HlsDashServer
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
@@ -22,6 +23,7 @@ import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.bodyString
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
@@ -36,6 +38,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.select.Elements
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -115,8 +118,10 @@ abstract class Serieskao :
 
     private fun Document.toSAnime(anime: SAnime) = SAnime.create().apply {
         val info = select(".detail-meta__row").associate { row ->
+            // Alternative titles are tags with nothing between them.
+            val tags = row.select(".detail-meta__tag").eachText()
             row.selectFirst(".detail-meta__label")?.text().orEmpty().removeSuffix(":") to
-                row.selectFirst(".detail-meta__value")?.text().orEmpty()
+                tags.joinToString().ifEmpty { row.selectFirst(".detail-meta__value")?.text().orEmpty() }
         }
 
         url = anime.url
@@ -198,7 +203,11 @@ abstract class Serieskao :
             }
         }
         if (hosters.isEmpty()) error?.let { throw it }
-        return hosters
+
+        return hosters.sortHosters().mapIndexed { index, hoster ->
+            if (index > 0) return@mapIndexed hoster
+            Hoster(hosterUrl = hoster.hosterUrl, hosterName = hoster.hosterName, internalData = hoster.internalData + FIRST_CHOICE)
+        }
     }
 
     private suspend fun getHosters(url: HttpUrl): List<Hoster> = when (url.pathSegments.first()) {
@@ -268,16 +277,24 @@ abstract class Serieskao :
         internalData = name,
     )
 
-    private val voeExtractor by lazy { VoeExtractor(client, headers) }
-    private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
-    private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
-    private val doodExtractor by lazy { DoodExtractor(client) }
-    private val uqloadExtractor by lazy { UqloadExtractor(client) }
-    private val filemoonExtractor by lazy { FilemoonExtractor(client) }
+    // The app waits for every server before it picks a video, so one that doesn't answer mustn't take the default 30 seconds.
+    private val hosterClient by lazy {
+        client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val voeExtractor by lazy { VoeExtractor(hosterClient, headers) }
+    private val vidHideExtractor by lazy { VidHideExtractor(hosterClient, headers) }
+    private val streamWishExtractor by lazy { StreamWishExtractor(hosterClient, headers) }
+    private val doodExtractor by lazy { DoodExtractor(hosterClient) }
+    private val uqloadExtractor by lazy { UqloadExtractor(hosterClient) }
+    private val filemoonExtractor by lazy { FilemoonExtractor(hosterClient) }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val url = hoster.hosterUrl
-        when (Server.valueOf(hoster.internalData)) {
+        val videos = when (Server.valueOf(hoster.internalData.removeSuffix(FIRST_CHOICE))) {
             Server.VOE -> voeExtractor.videosFromUrl(url)
             Server.VIDHIDE -> vidHideExtractor.videosFromUrl(url)
             Server.STREAMWISH -> streamWishExtractor.videosFromUrl(url)
@@ -285,6 +302,28 @@ abstract class Serieskao :
             Server.UQLOAD -> uqloadExtractor.videosFromUrl(url)
             Server.FILEMOON -> filemoonExtractor.videosFromUrl(url.replace("/d/", "/e/"))
         }
+        // The app plays a preferred video at once, without waiting for the other servers.
+        if (hoster.internalData.endsWith(FIRST_CHOICE)) {
+            videos.sortVideos().mapIndexed { index, video -> video.copy(preferred = index == 0) }
+        } else {
+            videos
+        }
+    }
+
+    /**
+     * VidHide's newer player serves fMP4 HLS with separate audio, which the app's FFmpeg can't resume
+     * after a seek, so it is played as DASH.
+     */
+    override suspend fun fetchResolvedVideo(video: Video): Video? {
+        val audioUrl = video.audioTracks.firstOrNull()?.url
+        if (video.initialized || audioUrl == null) return video
+        val videoHeaders = video.headers ?: headers
+        if ("#EXT-X-MAP:" !in client.get(video.videoUrl, videoHeaders).bodyString()) return video
+        return video.copy(
+            videoUrl = HlsDashServer.register(client, videoHeaders, video.videoUrl, audioUrl),
+            audioTracks = emptyList(),
+            initialized = true,
+        )
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
@@ -361,6 +400,9 @@ abstract class Serieskao :
 
         private const val IV_SIZE = 16
 
+        /** Marks the first server of the list in [Hoster.internalData]. */
+        private const val FIRST_CHOICE = "#first"
+
         private val HIDDEN_INFO = setOf("", "Director", "Reparto", "Tráiler")
 
         // JAP and KOR are the original audio with Spanish subtitles.
@@ -389,7 +431,7 @@ abstract class Serieskao :
         private val LANGUAGE_LIST = arrayOf("[LAT]", "[SUB]", "[CAST]")
 
         private const val PREF_SERVER_KEY = "preferred_server"
-        private const val PREF_SERVER_DEFAULT = "Voe"
+        private const val PREF_SERVER_DEFAULT = "VidHide" // VOE may ask for a human check first.
         private val SERVER_LIST = Server.entries.map { it.label }.toTypedArray()
     }
 }
