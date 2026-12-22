@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.animeextension.es.jkanime
 
 import android.content.SharedPreferences
-import android.util.Base64
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
+import aniyomi.lib.megaextractor.MegaExtractor
 import aniyomi.lib.mixdropextractor.MixDropExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
+import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
@@ -18,34 +19,41 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
-import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.bodyString
-import keiyoushi.utils.catchingFlatMapBlocking
 import keiyoushi.utils.delegate
+import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.CacheControl
 import okhttp3.FormBody
-import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okio.ByteString.Companion.decodeBase64
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class Jkanime :
@@ -111,22 +119,7 @@ abstract class Jkanime :
         private val QUALITY_LIST = listOf("1080", "720", "480", "360")
 
         private const val PREF_SERVER_KEY = "preferred_server"
-        private val SERVER_LIST = listOf(
-            "Okru",
-            "Voe",
-            "Filemoon",
-            "StreamTape",
-            "Mp4Upload",
-            "Mixdrop",
-            "Streamwish",
-            "DoodStream",
-            "VidHide",
-            "Mediafire",
-            "Desuka",
-            "Nozomi",
-            "Desu",
-            "Magi",
-        )
+        private val SERVER_LIST = Server.entries.map { it.label }
         private val PREF_SERVER_DEFAULT = SERVER_LIST.first()
 
         private const val PREF_EPISODES_INFO = "pref_episodes_info"
@@ -135,9 +128,8 @@ abstract class Jkanime :
             "Solicitar información de la fuente" to "1",
         )
 
-        private val DATE_FORMATTER by lazy {
-            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ENGLISH)
-        }
+        private const val EAGER_HOSTERS = 3
+        private val QUALITY_REGEX = Regex("""(\d+)p""")
     }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
@@ -179,7 +171,7 @@ abstract class Jkanime :
 
     private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val dayFilter = filters.find { it is DayFilter } as DayFilter
+        val dayFilter = filterList.firstInstance<DayFilter>()
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             when {
                 dayFilter.state != 0 -> {
@@ -276,8 +268,7 @@ abstract class Jkanime :
         return AnimesPage(animeList, false)
     }
 
-    private fun detailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
+    private fun detailsParse(document: Document): SAnime {
         val anime = SAnime.create()
         document.selectFirst("div.anime__details__content div.anime_pic img")?.attr("abs:src")?.let { anime.thumbnail_url = it }
         document.selectFirst("div.anime__details__content div.anime_info h3")?.text()?.let { anime.title = it }
@@ -298,90 +289,53 @@ abstract class Jkanime :
         return anime
     }
 
-    private fun List<EpisodeDto>.toEpisodeList(animeUrl: String): List<SEpisode> = map { ep ->
-        SEpisode.create().apply {
-            episode_number = ep.number.toFloat()
-            name = "Episodio ${ep.number}"
-            date_upload = ep.timestamp?.toDate() ?: 0L
-            setUrlWithoutDomain("$animeUrl/${ep.number}")
-        }
-    }
-
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
         episodes: List<SEpisode>,
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
-        var updatedAnime = anime
-        var updatedEpisodes = episodes
-        if (fetchDetails) {
-            updatedAnime = client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
-        }
-        if (fetchEpisodes) {
-            updatedEpisodes = client.newCall(episodesRequest(anime)).awaitSuccess().use(::episodesParse)
-        }
-        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        // Fresh, as the episode list needs the page's CSRF token for the current session
+        val document = client.get(getAnimeUrl(anime), CacheControl.FORCE_NETWORK).useAsJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) fetchEpisodes(document, anime) else episodes,
+        )
     }
 
-    private fun detailsRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+    private suspend fun fetchEpisodes(document: Document, anime: SAnime): List<SEpisode> {
+        val token = document.selectFirst("meta[name=csrf-token]")!!.attr("content")
+        val animeId = document.selectFirst("#guardar-anime[data-anime]")!!.attr("data-anime")
+        val body = FormBody.Builder().add("_token", token).build()
+        val episodeHeaders = headersBuilder()
+            .set("Referer", getAnimeUrl(anime))
+            .set("X-Requested-With", "XMLHttpRequest")
+            .build()
+        val animePath = "/" + anime.url.trim('/')
 
-    private fun episodesRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+        suspend fun episodesPage(page: Int) = client.post("$baseUrl/ajax/episodes/$animeId/$page", episodeHeaders, body)
+            .parseAs<EpisodesPageDto>()
 
-    private fun episodesParse(response: Response): List<SEpisode> {
-        val animeUrl = response.request.url.toString().trim('/')
-        val pageBody = response.asJsoup()
-        val token = pageBody.selectFirst("meta[name=csrf-token]")?.attr("content") ?: return emptyList()
-        val xsrfToken = response.headers.filter { it.first == "set-cookie" }
-        val formData = FormBody.Builder().add("_token", token).build()
-        val animeId = pageBody.selectFirst("div.anime__details__content div.pc div#guardar-anime")
-            ?.attr("data-anime")
-            ?.takeIf { it.isNotBlank() } ?: return emptyList()
-
-        val episodes = mutableListOf<SEpisode>()
-        val cookieHeaders = headers.newBuilder().apply {
-            add(
-                "Cookie",
-                xsrfToken.joinToString(" ") { "${it.second.substringBeforeLast(";")};" },
-            )
-        }.build()
-        val episodesPage = fetchAnimeEpisodes(animeId, 1, cookieHeaders, formData)
-        episodesPage.data.toEpisodeList(animeUrl).let(episodes::addAll)
+        // SimpleDateFormat isn't thread-safe, and updates can fetch several anime at once
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
+        val firstPage = episodesPage(1)
+        val episodes = firstPage.data.mapTo(mutableListOf()) { it.toSEpisode(animePath, dateFormat) }
 
         if (preferences.episodeInfoPref == "0") {
-            val firstEp = episodesPage.from
-            val lastEp = episodesPage.total + firstEp - 1
-
-            for (i in episodesPage.to + 1..lastEp) {
-                val episode = SEpisode.create().apply {
-                    setUrlWithoutDomain("$animeUrl/$i")
-                    name = "Episodio $i"
-                    episode_number = i.toFloat()
-                }
-                episodes.add(episode)
+            // The rest are numbered on from the first page, without their dates
+            val lastNumber = firstPage.data.maxOfOrNull { it.number } ?: return emptyList()
+            (1..firstPage.total - firstPage.data.size).mapTo(episodes) {
+                EpisodeDto(lastNumber + it).toSEpisode(animePath, dateFormat)
             }
         } else {
-            for (currentPage in 2..episodesPage.lastPage) {
-                if (currentPage % 10 == 0) {
-                    Thread.sleep(1000)
-                }
-
-                runCatching {
-                    fetchAnimeEpisodes(animeId, currentPage, cookieHeaders, formData)
-                }.getOrNull()
-                    ?.data?.toEpisodeList(animeUrl)?.let(episodes::addAll)
+            for (page in 2..firstPage.lastPage) {
+                if (page % 10 == 0) delay(1.seconds)
+                episodesPage(page).data.mapTo(episodes) { it.toSEpisode(animePath, dateFormat) }
             }
         }
-        return episodes.reversed()
+        return episodes.sortedByDescending { it.episode_number }
     }
-
-    private fun fetchAnimeEpisodes(
-        animeId: String,
-        currentPage: Int,
-        cookieHeaders: Headers,
-        formData: FormBody,
-    ) = client.newCall(POST("$baseUrl/ajax/episodes/$animeId/$currentPage", headers = cookieHeaders, body = formData))
-        .execute().parseAs<EpisodesPageDto>(json)
 
     private val languages = arrayOf(
         Pair(1, "[JAP]"),
@@ -391,25 +345,26 @@ abstract class Jkanime :
 
     private fun Int?.getLang() = languages.firstOrNull { it.first == this }?.second ?: ""
 
-    private fun getVideoLinks(document: Document): List<Triple<String, String, String>> {
+    private suspend fun getVideoLinks(document: Document): List<Triple<String, String, String>> {
         val scriptServers = document.selectFirst("script:containsData(var video = [];)")?.data() ?: return emptyList()
         val isRemote = scriptServers.contains("= remote+'", true)
         val jsServer = scriptServers.substringAfter("var remote = '").substringBefore("'")
         val jsPath = scriptServers.substringAfter("= remote+'").substringBefore("'")
 
         val jsLinks = if (isRemote && jsServer.isNotEmpty()) {
-            client.newCall(GET(jsServer + jsPath)).execute().bodyString()
+            client.get(jsServer + jsPath).bodyString()
         } else {
             val regex = Regex("""var servers\s*=\s*(\[.*]);""", RegexOption.UNIX_LINES)
             regex.find(scriptServers)?.groupValues?.get(1)
-        }?.parseAs<Array<JsLinks>>()?.map {
-            Triple(String(Base64.decode(it.remote, Base64.DEFAULT)), it.lang.getLang(), it.server ?: "")
-        } ?: emptyList()
+        }?.parseAs<List<JsLinks>>().orEmpty().mapNotNull {
+            val url = it.remote?.decodeBase64()?.utf8()?.trim() ?: return@mapNotNull null
+            Triple(url, it.lang.getLang(), it.server.orEmpty())
+        }
 
         val htmlLinks = document.select("div.bg-servers a").map {
             val serverId = it.attr("data-id")
             val lang = it.attr("class").substringAfter("lg_").substringBefore(" ").toIntOrNull()?.getLang() ?: ""
-            val name = it.text().ifBlank { "" } ?: ""
+            val name = it.text()
             val url = scriptServers
                 .substringAfter("video[$serverId] = '<iframe class=\"player_conte\" src=\"")
                 .substringBefore("\"")
@@ -424,88 +379,88 @@ abstract class Jkanime :
     }
 
     /*--------------------------------Video extractors------------------------------------*/
-    private val okruExtractor by lazy { OkruExtractor(client) }
+    private val okruExtractor by lazy { OkruExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
+    private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
     private val mixDropExtractor by lazy { MixDropExtractor(client) }
-
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
-    private val jkanimeExtractor by lazy { JkanimeExtractor(client, baseUrl) }
+    private val megaExtractor by lazy { MegaExtractor(client, headers) }
+    private val jkanimeExtractor by lazy { JkanimeExtractor(client, headers, baseUrl) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
+        val hosters = getVideoLinks(document).mapNotNull { (link, lang, name) ->
+            val url = link.toHttpUrlOrNull() ?: document.location().toHttpUrl().resolve(link) ?: return@mapNotNull null
+            val server = Server.find(url, name)
+            Hoster(
+                hosterUrl = url.toString(),
+                hosterName = "${server?.label ?: name.ifEmpty { url.host }} $lang".trim(),
+                internalData = server?.name.orEmpty(),
+            )
+        }
 
-    private fun videoRequest(episode: SEpisode) = GET(baseUrl + episode.url, headers)
-
-    private fun videosParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        return getVideoLinks(document).catchingFlatMapBlocking { (url, lang, name) ->
-            val matched = serverMatching.firstOrNull { (_, names) -> names.any { it.lowercase() in url.lowercase() } }?.first ?: name.lowercase()
-            when (matched) {
-                // "mega" -> emptyList() // Skip mega server
-                "okru" -> okruExtractor.videosFromUrl(url, lang)
-
-                "voe" -> voeExtractor.videosFromUrl(url, "$lang ")
-
-                "filemoon" -> filemoonExtractor.videosFromUrl(url, prefix = "$lang Filemoon:")
-
-                "streamtape" -> streamTapeExtractor.videosFromUrl(url, quality = "$lang StreamTape")
-
-                "mp4upload" -> mp4uploadExtractor.videosFromUrl(url, prefix = "$lang ", headers = headers)
-
-                "mixdrop" -> mixDropExtractor.videoFromUrl(url, prefix = "$lang ")
-
-                // Removed StreamWish extractor because it is causing timeout errors and significantly increasing load times.
-                // "streamwish" -> streamWishExtractor.videosFromUrl(url, videoNameGen = { "$lang StreamWish:$it" }) // Use UniversalExtractor
-                "doostream" -> doodExtractor.videosFromUrl(url.replace("d-s.io", "dsvplay.com"), "$lang ${name.ifBlank { "Doodstream" }}")
-
-                "vidhide" -> vidHideExtractor.videosFromUrl(url, videoNameGen = { "$lang - VidHide:$it" })
-
-                "mediafire" -> jkanimeExtractor.getMediafireFromUrl(url, "$lang ")
-
-                "desuka" -> jkanimeExtractor.getDesukaFromUrl(url, "$lang ")
-
-                "nozomi" -> jkanimeExtractor.getNozomiFromUrl(url, "$lang ")
-
-                "desu" -> jkanimeExtractor.getDesuFromUrl(url, "$lang ")
-
-                "magi" -> jkanimeExtractor.getMagiFromUrl(url, "$lang ")
-
-                else -> universalExtractor.videosFromUrl(url, headers, prefix = "$lang $name")
-            }
+        // Only the preferred few load before the player opens
+        return hosters.sortHosters().mapIndexed { index, hoster ->
+            Hoster(
+                hosterUrl = hoster.hosterUrl,
+                hosterName = hoster.hosterName,
+                internalData = hoster.internalData,
+                lazy = index >= EAGER_HOSTERS,
+            )
         }
     }
 
-    private val serverMatching = listOf(
-        "voe" to listOf("voe", "tubelessceliolymph", "simpulumlamerop", "urochsunloath", "nathanfromsubject", "yip.", "metagnathtuggers", "donaldlineelse"),
-        "okru" to listOf("ok.ru", "okru"),
-        "filemoon" to listOf("filemoon", "moonplayer", "moviesm4u", "files.im"),
-        "streamtape" to listOf("streamtape", "stp", "stape", "shavetape"),
-        "mixdrop" to listOf("mixdrop", "mxdrop", "mdbekjwqa"),
-        "streamwish" to listOf("sfastwish", "wishembed", "streamwish", "strwish", "wish", "Kswplayer", "Swhoi", "Multimovies", "Uqloads", "neko-stream", "swdyu", "iplayerhls", "streamgg"),
-        "doostream" to listOf("d-s.io", "dsvplay"),
-        "desuka" to listOf("stream/jkmedia"),
-        "nozomi" to listOf("jkplayer/um2?", "um2.php", "nozomi"),
-        "desu" to listOf("jkplayer/um?", "um.php"),
-        "magi" to listOf("jkplayer/umv?"),
-        "mega" to listOf("mega.nz"),
-    )
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val url = hoster.hosterUrl
+        val name = hoster.hosterName
+        val lang = name.substringAfterLast(' ', "").takeIf { it.startsWith("[") }.orEmpty()
+        val prefix = if (lang.isEmpty()) "" else "$lang "
+        val server = Server.entries.firstOrNull { it.name == hoster.internalData }
+        return when (server) {
+            Server.DESUKA -> jkanimeExtractor.desukaVideos(url, name)
+            Server.NOZOMI -> jkanimeExtractor.nozomiVideos(url, name)
+            Server.DESU -> jkanimeExtractor.desuVideos(url, name)
+            Server.MAGI -> jkanimeExtractor.magiVideos(url, name)
+            Server.MEDIAFIRE -> jkanimeExtractor.mediafireVideos(url, name)
+            Server.OKRU -> okruExtractor.videosFromUrl(url, lang)
+            Server.STREAMWISH -> streamWishExtractor.videosFromUrl(url) { "${prefix}StreamWish - $it" }
+            Server.VIDHIDE -> vidHideExtractor.videosFromUrl(url) { "${prefix}VidHide - $it" }
+            Server.MEGA -> megaExtractor.videosFromUrl(url, prefix)
+            else -> withContext(Dispatchers.IO) { blockingVideoList(server, url, name, prefix) }
+        }
+    }
+
+    private fun blockingVideoList(server: Server?, url: String, name: String, prefix: String): List<Video> = when (server) {
+        Server.VOE -> voeExtractor.videosFromUrl(url, prefix)
+        // Byse only plays from its embed page
+        Server.FILEMOON -> filemoonExtractor.videosFromUrl(url.replace("/d/", "/e/"), "${prefix}Filemoon - ", headers)
+        Server.STREAMTAPE -> streamTapeExtractor.videosFromUrl(url, "${prefix}StreamTape")
+        Server.MP4UPLOAD -> mp4uploadExtractor.videosFromUrl(url, headers, prefix)
+        Server.MIXDROP -> mixDropExtractor.videosFromUrl(url, prefix = prefix)
+        Server.DOODSTREAM -> doodExtractor.videosFromUrl(url.replace("d-s.io", "dsvplay.com"), "${prefix}DoodStream")
+        else -> universalExtractor.videosFromUrl(url, headers, prefix = name)
+    }
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val server = preferences.serverPref
+        val lang = preferences.langPref
+        return sortedWith(
+            compareByDescending<Hoster> { lang in it.hosterName }
+                .thenByDescending { hoster -> Server.entries.any { it.name == hoster.internalData && it.label == server } },
+        )
+    }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.qualityPref
-        val server = preferences.serverPref
-        val lang = preferences.langPref
-        return this.sortedWith(
-            compareBy(
-                { it.videoTitle.contains(lang) },
-                { it.videoTitle.contains(server, true) },
-                { it.videoTitle.contains(quality) },
-                { Regex("""(\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
-            ),
-        ).reversed()
+        return sortedWith(
+            compareByDescending<Video> { quality in it.videoTitle }
+                .thenByDescending { QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+        )
     }
 
     private fun parseStatus(statusString: String): Int = when {
@@ -585,6 +540,4 @@ abstract class Jkanime :
             summary = "%s",
         )
     }
-
-    private fun String.toDate(): Long = runCatching { DATE_FORMATTER.parse(trim())?.time }.getOrNull() ?: 0L
 }

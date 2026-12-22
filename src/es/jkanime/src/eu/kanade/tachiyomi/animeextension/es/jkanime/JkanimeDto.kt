@@ -1,32 +1,37 @@
 package eu.kanade.tachiyomi.animeextension.es.jkanime
 
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.text.SimpleDateFormat
 
+/** An external server of the episode page, with its url in base64. */
 @Serializable
-data class JsLinks(
+class JsLinks(
     val remote: String? = null,
-    val slug: String? = null,
     val server: String? = null,
     val lang: Int? = null,
 )
 
 @Serializable
-data class EpisodeDto(
-    val title: String,
-    val number: Int,
-    val image: String?, // <file_name>.jpg, should be appended to https://cdn.jkdesu.com/assets/images/animes/video/image_thumb/<file_name>.jpg
-    val timestamp: String?, // 2011-07-06 10:31:24
-)
+class EpisodeDto(
+    val number: Float,
+    private val timestamp: String? = null, // 2011-07-06 10:31:24
+) {
+    fun toSEpisode(animePath: String, dateFormat: SimpleDateFormat) = SEpisode.create().apply {
+        val numberText = number.toString().removeSuffix(".0")
+        url = "$animePath/$numberText"
+        name = "Episodio $numberText"
+        episode_number = number
+        date_upload = dateFormat.tryParse(timestamp)
+    }
+}
 
 @Serializable
-data class EpisodesPageDto(
+class EpisodesPageDto(
     val data: List<EpisodeDto>,
-    @SerialName("current_page") val currentPage: Int,
     @SerialName("last_page") val lastPage: Int,
-    @SerialName("next_page_url") val nextPageUrl: String? = null,
-    val from: Int,
-    val to: Int,
     val total: Int,
 )
 

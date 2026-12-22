@@ -1,81 +1,67 @@
 package eu.kanade.tachiyomi.animeextension.es.jkanime.extractors
 
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
+import okhttp3.CacheControl
+import okhttp3.FormBody
 import okhttp3.Headers
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
+import org.jsoup.nodes.Document
 
+/** The site's own players, which sign their stream urls, and Mediafire. */
 class JkanimeExtractor(
     private val client: OkHttpClient,
+    private val headers: Headers,
     private val baseUrl: String,
 ) {
+    suspend fun nozomiVideos(url: String, title: String): List<Video> {
+        val playerHeaders = headers.newBuilder().set("Referer", url).build()
+        val dataKey = page(url, playerHeaders).selectFirst("form input[value]")?.attr("value") ?: return emptyList()
 
-    fun getNozomiFromUrl(url: String, prefix: String = ""): List<Video> {
-        val dataKeyHeaders = Headers.Builder().add("Referer", url).build()
-        val doc = client.newCall(GET(url, dataKeyHeaders)).execute().asJsoup()
-        val dataKey = doc.select("form input[value]").attr("value")
+        val dataBody = FormBody.Builder().add("data", dataKey).build()
+        val postKey = client.post("$baseUrl/gsplay/redirect_post.php", playerHeaders, dataBody)
+            .use { it.request.url.fragment } ?: return emptyList()
 
-        val gsplayBody = "data=$dataKey".toRequestBody("application/x-www-form-urlencoded".toMediaTypeOrNull())
-
-        val location = client.newCall(POST("$baseUrl/gsplay/redirect_post.php", dataKeyHeaders, gsplayBody))
-            .execute().request.url.toString()
-        val postKey = location.substringAfter("player.html#")
-
-        val nozomiBody = "v=$postKey".toRequestBody("application/x-www-form-urlencoded".toMediaTypeOrNull())
-        val nozomiResponse = client.newCall(POST("$baseUrl/gsplay/api.php", body = nozomiBody)).execute()
-        val nozomiUrl = nozomiResponse.body.string().parseAs<NozomiResponse>().file ?: return emptyList()
-
-        return listOf(Video(videoUrl = nozomiUrl, videoTitle = "${prefix}Nozomi"))
+        val keyBody = FormBody.Builder().add("v", postKey).build()
+        val streamUrl = client.post("$baseUrl/gsplay/api.php", playerHeaders, keyBody)
+            .parseAs<NozomiResponse>().file ?: return emptyList()
+        return video(streamUrl, title)
     }
 
-    fun parseVideoFromDpPlayer(response: Response, quality: String = ""): List<Video> {
-        val document = response.asJsoup()
-        val streamUrl = document
-            .selectFirst("""script:containsData(new DPlayer\({)""")
-            ?.data()?.substringAfter("url: '")
-            ?.substringBefore("'") ?: return emptyList()
+    suspend fun desuVideos(url: String, title: String): List<Video> = dPlayerVideos(page(url, headers), title)
 
-        return listOf(Video(videoUrl = streamUrl, videoTitle = quality))
-    }
-
-    fun getDesuFromUrl(url: String, prefix: String = ""): List<Video> {
-        val response = client.newCall(GET(url)).execute()
-        return parseVideoFromDpPlayer(response, "${prefix}Desu")
-    }
-
-    fun getDesukaFromUrl(url: String, prefix: String = ""): List<Video> {
-        val response = client.newCall(GET(url)).execute()
-        val contentType = response.header("Content-Type") ?: ""
-
-        if (contentType.startsWith("video/")) {
-            val realUrl = response.request.url.toString()
-            return listOf(Video(videoUrl = realUrl, videoTitle = "${prefix}Desuka"))
+    suspend fun desukaVideos(url: String, title: String): List<Video> = client.get(url, headers, CacheControl.FORCE_NETWORK).use { response ->
+        if (response.header("Content-Type").orEmpty().startsWith("video/")) {
+            video(response.request.url.toString(), title)
+        } else {
+            dPlayerVideos(response.useAsJsoup(), title)
         }
-        return parseVideoFromDpPlayer(response, "${prefix}Desuka")
     }
 
-    fun getMagiFromUrl(url: String, prefix: String = ""): List<Video> {
-        val document = client.newCall(GET(url)).execute().asJsoup()
-        val videoUrl = document.selectFirst("""source[src*=".m3u8"]""")?.attr("src") ?: return emptyList()
-        return listOf(Video(videoUrl = videoUrl, videoTitle = "${prefix}Magi"))
+    suspend fun magiVideos(url: String, title: String): List<Video> {
+        val streamUrl = page(url, headers).selectFirst("source[src*=.m3u8]")?.absUrl("src") ?: return emptyList()
+        return video(streamUrl, title)
     }
 
-    fun getMediafireFromUrl(url: String, prefix: String = ""): List<Video> {
-        val response = client.newCall(GET(url)).execute()
-        val downloadUrl = response.asJsoup().selectFirst("a#downloadButton")?.attr("href")
-        if (!downloadUrl.isNullOrBlank()) {
-            return listOf(Video(videoUrl = downloadUrl, videoTitle = "${prefix}MediaFire"))
-        }
-        return emptyList()
+    suspend fun mediafireVideos(url: String, title: String): List<Video> {
+        val streamUrl = page(url, headers).selectFirst("a#downloadButton[href^=http]")?.attr("href") ?: return emptyList()
+        return video(streamUrl, title)
     }
+
+    private suspend fun page(url: String, headers: Headers): Document = client.get(url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
+
+    private fun dPlayerVideos(document: Document, title: String): List<Video> {
+        val script = document.selectFirst("script:containsData(new DPlayer\\({)")?.data() ?: return emptyList()
+        val streamUrl = script.substringAfter("url: '", "").substringBefore("'").ifEmpty { return emptyList() }
+        return video(streamUrl, title)
+    }
+
+    private fun video(streamUrl: String, title: String) = listOf(Video(videoUrl = streamUrl, videoTitle = title, headers = headers, initialized = true))
 
     @Serializable
-    data class NozomiResponse(val file: String? = null)
+    private class NozomiResponse(val file: String? = null)
 }
