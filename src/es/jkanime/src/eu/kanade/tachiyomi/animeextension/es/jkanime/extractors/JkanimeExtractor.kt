@@ -10,6 +10,7 @@ import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
 import okhttp3.FormBody
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 
@@ -35,7 +36,12 @@ class JkanimeExtractor(
 
     /** The Desu, Magi, Tengu and Desuka players. Tengu's page has no url when the episode isn't there. */
     suspend fun playerVideos(url: String, title: String): List<Video> {
-        val page = client.get(url, headers, CacheControl.FORCE_NETWORK).bodyString()
+        val response = client.get(url, headers, CacheControl.FORCE_NETWORK)
+        // Desuka may redirect straight to the file
+        if (response.header("Content-Type").orEmpty().startsWith("video/")) {
+            return response.use { video(it.request.url.toString(), title) }
+        }
+        val page = response.bodyString()
         val streamUrl = (STREAM_REGEX.find(page) ?: D_PLAYER_REGEX.find(page))?.groupValues?.get(1) ?: return emptyList()
         // Magi has it in an html attribute
         return video(streamUrl.replace("&amp;", "&"), title)
@@ -45,8 +51,9 @@ class JkanimeExtractor(
         val document = page(url, headers)
         val streamUrl = document.mediafireFile()
             // The button may lead to a second page, which has the file
-            ?: document.selectFirst("a#downloadButton")?.absUrl("href")?.takeIf { it.isNotEmpty() }
-                ?.let { page(it, headers).mediafireFile() }
+            ?: document.selectFirst("a#downloadButton")?.absUrl("href")?.toHttpUrlOrNull()
+                ?.takeIf { it.host == "mediafire.com" || it.host.endsWith(".mediafire.com") }
+                ?.let { page(it.toString(), headers).mediafireFile() }
             ?: return emptyList()
         return video(streamUrl, title)
     }
