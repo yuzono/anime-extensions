@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.animeextension.en.watchanimez
 
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.flixcloudextractor.FlixCloudExtractor
+import aniyomi.lib.flixcloudextractor.FlixCloudStreamInterceptor
 import aniyomi.lib.megaplayextractor.MegaPlayExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -17,6 +19,8 @@ import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.model.VideoThumbnails
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.firstInstanceOrNull
@@ -55,6 +59,10 @@ abstract class WatchAnimeZ :
         val host = baseUrl.toHttpUrl().host
         return rateLimit(permits = 5) { it.host == host }
     }
+
+    private val flixCloudStream = FlixCloudStreamInterceptor { headers }
+
+    override val streamInterceptors: List<StreamInterceptor> = listOf(flixCloudStream)
 
     // =============================== Popular ==============================
 
@@ -188,6 +196,7 @@ abstract class WatchAnimeZ :
         val servers = listOf<suspend () -> List<Hoster>>(
             { listOfNotNull(findMegaPlay(SERVER_SUB, "sub", id, ids?.malId, number)) },
             { listOfNotNull(findMegaPlay(SERVER_DUB, "dub", id, ids?.malId, number)) },
+            { findFlixCloud(id, number) },
             { findVoe(id, number) },
             { listOfNotNull(findBlakite(id, ids, number)) },
         )
@@ -203,6 +212,28 @@ abstract class WatchAnimeZ :
         .map { "$MEGAPLAY_URL/stream/$it/$number/$type" }
         .firstOrNull { url -> MEGAPLAY_ID_REGEX.containsMatchIn(client.get(url).use { it.body.string() }) }
         ?.let { Hoster(hosterUrl = it, hosterName = name) }
+
+    /** The site's MAMA server, or Selfhost 2, which plays MAMA's HD-2 file, when MAMA has nothing. */
+    private suspend fun findFlixCloud(id: Int, number: Int): List<Hoster> {
+        val servers = tolerate { client.get("$MAMA_URL/$id/$number").parseAs<FlixCloudServers>() }
+        val hosters = servers.getOrNull()?.run { sub.map { it.toHoster("Sub") } + dub.map { it.toHoster("Dub") } }.orEmpty()
+        if (hosters.isNotEmpty()) return hosters.distinctBy { it.hosterName }
+
+        val page = client.get("$SELFHOST_URL/$id/$number").use { it.body.string() }
+        val embedUrl = FLIXCLOUD_REGEX.find(page)?.value
+        if (embedUrl == null) servers.getOrThrow()
+        return listOfNotNull(embedUrl?.let { Hoster(hosterUrl = "$it?v=2", hosterName = SERVER_FLIXCLOUD_MULTI) })
+    }
+
+    private fun FlixCloudServer.toHoster(audio: String): Hoster {
+        val url = dataLink.toHttpUrl().newBuilder()
+        // A file has both languages, and starts with the original one.
+        if (audio == "Dub") url.setQueryParameter("a", "1")
+        return Hoster(
+            hosterUrl = url.build().toString(),
+            hosterName = if (hardsub) SERVER_FLIXCLOUD_HARDSUB else "$SERVER_FLIXCLOUD $serverName ($audio)",
+        )
+    }
 
     private suspend fun findVoe(id: Int, number: Int): List<Hoster> {
         val response = client.get("$MIRRORS_URL/api/anime/$id", ensureSuccess = false)
@@ -261,20 +292,35 @@ abstract class WatchAnimeZ :
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
-        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        val server = preferredServer
         return sortedByDescending { it.hosterName.startsWith(server) }
     }
+
+    private val preferredServer get() = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
 
     // =============================== Videos ===============================
 
     private val megaPlayExtractor by lazy { MegaPlayExtractor(client) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val flixCloudExtractor by lazy { FlixCloudExtractor(client, headers, flixCloudStream, preferences) }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = when (hoster.hosterName) {
-        SERVER_SUB, SERVER_DUB -> megaPlayExtractor.videosFromUrl(hoster.hosterUrl, headers, "$baseUrl/").map { it.forceMpegts() }
-        SERVER_HINDI -> getBlakiteVideos(hoster.hosterUrl)
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val videos = getVideos(hoster)
+        if (!hoster.hosterName.startsWith(preferredServer)) return videos
+        // Without a preferred video the app waits for every server before it plays
+        return videos.sortVideos().mapIndexed { index, video -> if (index == 0) video.copy(preferred = true) else video }
+    }
+
+    private suspend fun getVideos(hoster: Hoster): List<Video> = when {
+        hoster.hosterName == SERVER_SUB || hoster.hosterName == SERVER_DUB ->
+            megaPlayExtractor.videosFromUrl(hoster.hosterUrl, headers, "$baseUrl/").map { it.forceMpegts() }
+        hoster.hosterName == SERVER_HINDI -> getBlakiteVideos(hoster.hosterUrl)
+        hoster.hosterName.startsWith(SERVER_FLIXCLOUD) ->
+            flixCloudExtractor.videosFromUrl(hoster.hosterUrl, followEmbedTracks = hoster.hosterName != SERVER_FLIXCLOUD_MULTI)
         else -> withContext(Dispatchers.IO) { getVoeVideos(hoster.hosterUrl) }
     }
+
+    override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? = flixCloudExtractor.videoThumbnails(video)
 
     // MegaPlay serves its MPEG-TS segments with image and text extensions.
     private fun Video.forceMpegts() = copy(
@@ -388,15 +434,30 @@ abstract class WatchAnimeZ :
         private val DEEPLINK_PATHS = setOf("anime", "watch")
 
         private const val MEGAPLAY_URL = "https://megaplay.buzz"
+        private const val MAMA_URL = "https://proxy.skillmds.tech/s6/servers"
+        private const val SELFHOST_URL = "https://embed.animetvplus.site/home/embed/anilist"
         private const val MIRRORS_URL = "https://watchanimexembed.anshwatch.workers.dev"
         private const val BLAKITE_URL = "https://blakiteapi.xyz/api/get.php"
         private const val RUMBLE_URL = "https://hugh.cdn.rumble.cloud/video"
 
         private const val SERVER_SUB = "MegaPlay (Sub)"
         private const val SERVER_DUB = "MegaPlay (Dub)"
+        private const val SERVER_FLIXCLOUD = "FlixCloud"
+        private const val SERVER_FLIXCLOUD_HARDSUB = "$SERVER_FLIXCLOUD (Hard Sub)"
+        private const val SERVER_FLIXCLOUD_MULTI = "$SERVER_FLIXCLOUD HD-2 (Multi Audio)"
         private const val SERVER_VOE = "VOE"
         private const val SERVER_HINDI = "Blakite (Hindi Dub)"
-        private val SERVERS = listOf(SERVER_SUB, SERVER_DUB, SERVER_VOE, SERVER_HINDI)
+        private val SERVERS = listOf(
+            SERVER_SUB,
+            SERVER_DUB,
+            "$SERVER_FLIXCLOUD HD-1 (Sub)",
+            "$SERVER_FLIXCLOUD HD-2 (Sub)",
+            SERVER_FLIXCLOUD_HARDSUB,
+            "$SERVER_FLIXCLOUD HD-1 (Dub)",
+            "$SERVER_FLIXCLOUD HD-2 (Dub)",
+            SERVER_VOE,
+            SERVER_HINDI,
+        )
 
         private val QUALITY_CODES = linkedMapOf(240 to "oaa", 360 to "baa", 480 to "caa", 720 to "gaa", 1080 to "haa")
         private val QUALITIES = listOf("1080p", "720p", "480p", "360p", "240p")
@@ -405,6 +466,7 @@ abstract class WatchAnimeZ :
         private val MISSING_CODES = setOf(403, 404, 410)
 
         private val MEGAPLAY_ID_REGEX = Regex("""data-id="\d+"""")
+        private val FLIXCLOUD_REGEX = Regex("""https://flixcloud\.cc/e/\w+""")
         private val RANGE_REGEX = Regex("""(\d+-\d+)\s*\(\s*(\d+)\s*p\s*\)""", RegexOption.IGNORE_CASE)
 
         private const val PREF_SERVER_KEY = "pref_server"

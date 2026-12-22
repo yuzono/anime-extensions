@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "WatchAnimeZ"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
@@ -22,6 +22,7 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:flixcloudextractor"))
     implementation(project(":lib:megaplayextractor"))
     implementation(project(":lib:voeextractor"))
 }
