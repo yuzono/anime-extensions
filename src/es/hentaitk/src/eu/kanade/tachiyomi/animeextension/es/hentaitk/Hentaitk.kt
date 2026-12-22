@@ -10,6 +10,7 @@ import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.vidaraextractor.VidaraExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
+import aniyomi.lib.vidhideextractor.VidHideStreamInterceptor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.youruploadextractor.YourUploadExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -47,6 +48,10 @@ abstract class Hentaitk :
     override val supportsLatest = false
 
     private val preferences by getPreferencesLazy()
+
+    private val vidHideStreamInterceptor = VidHideStreamInterceptor()
+
+    override val streamInterceptors = listOf(vidHideStreamInterceptor)
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = animePage("$baseUrl/hentais/page/$page/")
 
@@ -175,7 +180,7 @@ abstract class Hentaitk :
 
     private val okruExtractor by lazy { OkruExtractor(client) }
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
-    private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
+    private val vidHideExtractor by lazy { VidHideExtractor(client, headers, vidHideStreamInterceptor) }
     private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
