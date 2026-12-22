@@ -6,14 +6,21 @@ plugins {
 
 yuzono {
     name = "Castle TV"
-    versionCode = 12
-    contentWarning = ContentWarning.SAFE
+    versionCode = 1
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "all"
         baseUrl {
-            custom("https://api.hlowb.com")
+            mirrors(
+                "https://api.hlowb.com",
+                "https://api.hwnou.com",
+            )
         }
     }
+}
+
+dependencies {
+    implementation(project(":lib:cryptoaes"))
 }
