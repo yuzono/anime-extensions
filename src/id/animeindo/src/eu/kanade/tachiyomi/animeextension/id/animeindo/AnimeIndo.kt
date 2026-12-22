@@ -25,7 +25,6 @@ import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.array
-import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
@@ -246,7 +245,7 @@ abstract class AnimeIndo :
         val document = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
         val snapshot = document.selectFirst(WATCH_SELECTOR) ?: return emptyList()
         return snapshot.attr("wire:snapshot").parseAs<WatchSnapshotDto>().data.videos[0].array.mapNotNull { item ->
-            val player = item[0]!!.parseAs<PlayerDto>()
+            val player = item.array[0].parseAs<PlayerDto>()
             val server = Server.fromLabel(player.label) ?: return@mapNotNull null
             Hoster(hosterUrl = player.link, hosterName = server.title)
         }
