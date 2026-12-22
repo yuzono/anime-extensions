@@ -139,8 +139,11 @@ abstract class PelisForte :
                 "Año" to article.selectFirst(".entry-meta .year"),
                 "Duración" to article.selectFirst(".entry-meta .duration"),
                 "TMDB" to article.selectFirst(".vote .num"),
-            ).filter { (_, element) -> element?.hasText() == true }
-            if (extra.isNotEmpty()) add(extra.joinToString("\n") { (label, element) -> "$label: ${element!!.text()}" })
+            ).mapNotNull { (label, element) ->
+                // The site shows an unknown value as "0h 0m" or "0".
+                element?.text()?.takeIf { text -> text.any { it in '1'..'9' } }?.let { "$label: $it" }
+            }
+            if (extra.isNotEmpty()) add(extra.joinToString("\n"))
         }.joinToString("\n\n")
         initialized = true
     }
