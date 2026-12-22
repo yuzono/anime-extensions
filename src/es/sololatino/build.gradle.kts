@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "SoloLatino"
-    versionCode = 29
+    versionCode = 30
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "dooplay"

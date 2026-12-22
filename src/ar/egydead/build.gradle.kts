@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Egy Dead"
-    versionCode = 37
+    versionCode = 38
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

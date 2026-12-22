@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AsyaAnimeleri"
-    versionCode = 20
+    versionCode = 21
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "animestream"

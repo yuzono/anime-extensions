@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "VerAni.me"
-    versionCode = 11
+    versionCode = 12
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "LegionAnime"
-    versionCode = 55
+    versionCode = 56
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
