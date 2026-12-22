@@ -204,6 +204,7 @@ abstract class MundoDonghua :
 
     // =============================== Videos ===============================
 
+    private val trackClient by lazy { client.newBuilder().addInterceptor(TrackInterceptor).build() }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
@@ -249,8 +250,14 @@ abstract class MundoDonghua :
         // The proxy's error page is listed as a video too
         if (!playlist.startsWith("#EXTM3U")) return null
         if ("#EXT-X-MAP:" !in playlist) return video.copy(initialized = true)
+        val url = video.videoUrl
+        val audioUrl = video.audioTracks.firstOrNull()?.url
         return video.copy(
-            videoUrl = HlsDashServer.register(client, videoHeaders, video.videoUrl, video.audioTracks.firstOrNull()?.url),
+            videoUrl = if (audioUrl != null) {
+                HlsDashServer.register(client, videoHeaders, url, audioUrl)
+            } else {
+                HlsDashServer.register(trackClient, videoHeaders, "$url#${TrackInterceptor.VIDEO}", "$url#${TrackInterceptor.AUDIO}")
+            },
             audioTracks = emptyList(),
             initialized = true,
         )
