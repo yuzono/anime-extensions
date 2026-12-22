@@ -245,7 +245,7 @@ class MegaPlayExtractor(private val client: OkHttpClient) {
     private class MegaPlayTrackDto(
         val file: String,
         val label: String = "",
-        val kind: String = "",
+        val kind: String? = null,
     )
 
     @Serializable
