@@ -192,6 +192,12 @@ abstract class AsyaAnimeleri : AnimeStream() {
         }
     }
 
+    // Stable, unlike the theme's: VoeExtractor lists its MP4 first because its HLS streams can't seek
+    override fun List<Video>.sortVideos(): List<Video> {
+        val quality = preferences.videoSortPref
+        return sortedByDescending { it.videoTitle.contains(quality, true) }
+    }
+
     private fun String.isAny(vararg domains: String) = domains.any { this == it || endsWith(".$it") }
 
     // ============================= Utilities ==============================
