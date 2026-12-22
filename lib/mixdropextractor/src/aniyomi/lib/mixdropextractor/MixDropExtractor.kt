@@ -70,10 +70,10 @@ class MixDropExtractor(private val client: OkHttpClient) {
 
 private const val DEFAULT_REFERER = "https://mixdrop.ag/"
 
-private val DEAD_MIRROR_REGEX = Regex("""mixdrop\.(co|to|sx|bz|ch)\b""")
+private val DEAD_MIRROR_REGEX = Regex("""mixdrop\.(co|to|sx|bz|ch|is)\b""")
 
-// mixdrop.co no longer resolves and mixdrop.ch is parked, while mixdrop.ag still redirects to the live
-// mirror; file pages (/f/) need the embed page (/e/) for the player script
+// mixdrop.co no longer resolves and mixdrop.ch and mixdrop.is are parked, while mixdrop.ag still redirects to
+// the live mirror; file pages (/f/) need the embed page (/e/) for the player script
 private fun normalizeUrl(url: String): String = url
     .replace(DEAD_MIRROR_REGEX, "mixdrop.ag")
     .replace("/f/", "/e/")
