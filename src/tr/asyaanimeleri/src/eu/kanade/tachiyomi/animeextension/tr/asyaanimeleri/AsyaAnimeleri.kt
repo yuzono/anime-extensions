@@ -162,12 +162,12 @@ abstract class AsyaAnimeleri : AnimeStream() {
 
             host.isAny("rumble.com") -> rumbleExtractor.videosFromUrl(url, "Rumble -")
 
-            // short.ink is the former domain of short.icu
+            // AbyssExtractor does not know short.ink, but its ids open on the same player
             host == "short.ink" -> abyssExtractor.videosFromUrl(httpUrl.newBuilder().host("short.icu").build().toString())
 
             AbyssExtractor.isAbyssHost(host) -> abyssExtractor.videosFromUrl(url)
 
-            host.startsWith("dood.") || host.isAny("dsvplay.com") -> doodExtractor.videosFromUrl(url)
+            "dood" in host || host.isAny("dsvplay.com", "playmogo.com") -> doodExtractor.videosFromUrl(url)
 
             else -> emptyList()
         }
