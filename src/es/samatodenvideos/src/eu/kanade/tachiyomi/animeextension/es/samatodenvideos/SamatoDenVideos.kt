@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.es.samatodenvideos
 
 import android.util.Base64
+import aniyomi.lib.hlsdash.HlsDashServer
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -17,9 +18,11 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import keiyoushi.utils.useAsJsoup
+import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 
 // Several of the video and image hosts refuse the blog's Referer but accept requests without one,
 // so the default headers are kept as they are.
@@ -28,6 +31,12 @@ abstract class SamatoDenVideos : AniSource() {
 
     // Posts are only listed by date
     override val supportsLatest = false
+
+    // For the covers
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
+        val request = chain.request()
+        chain.proceed(request.newBuilder().headers(request.headers.forHost(request.url.host)).build())
+    }
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -107,18 +116,21 @@ abstract class SamatoDenVideos : AniSource() {
                 val playlist = client.get(url).useAsJsoup().selectFirst("source[src*=.m3u8]") ?: return emptyList()
                 hlsVideos(playlist.absUrl("src"), subtitles, referer = "https://$BUNNY_HOST/")
             }
-            url.host.endsWith(CLOUDFLARE_HOST) -> hlsVideos(url.resolve("manifest/video.m3u8").toString(), subtitles)
+            url.host.endsWith(CLOUDFLARE_HOST) -> hlsVideos(url.resolve("manifest/video.m3u8").toString(), subtitles).map { it.asDash() }
             url.encodedPath.endsWith(".m3u8") -> hlsVideos(hoster.hosterUrl, subtitles)
             else -> listOf(
                 Video(
                     videoUrl = hoster.hosterUrl,
                     videoTitle = hoster.hosterUrl.qualityOr("Video"),
-                    headers = headers,
+                    headers = headers.forHost(url.host),
                     subtitleTracks = subtitles,
                 ),
             )
         }
     }
+
+    // This host only lets browsers in from its own site
+    private fun Headers.forHost(host: String): Headers = if (host == PAWCHIVE_HOST) newBuilder().set("Referer", PAWCHIVE_REFERER).build() else this
 
     private suspend fun hlsVideos(url: String, subtitles: List<Track>, referer: String = ""): List<Video> {
         // PlaylistUtils would list a refused playlist as a video
@@ -131,6 +143,12 @@ abstract class SamatoDenVideos : AniSource() {
         )
     }
 
+    // The app's FFmpeg can't resume fMP4 HLS after a seek
+    private fun Video.asDash(): Video = copy(
+        videoUrl = HlsDashServer.register(client, headers ?: this@SamatoDenVideos.headers, videoUrl, audioTracks.firstOrNull()?.url),
+        audioTracks = emptyList(),
+    )
+
     private fun String.qualityOr(default: String): String = QUALITY_REGEX.find(this)?.value ?: default
 
     // Episodes saved before version 16.4 hold their video url
@@ -142,6 +160,8 @@ abstract class SamatoDenVideos : AniSource() {
 
     companion object {
         private const val PAGE_SIZE = 30
+        private const val PAWCHIVE_HOST = "file.pawchive.pw"
+        private const val PAWCHIVE_REFERER = "https://pawchive.pw/"
         private const val LEGACY_EPISODE_PREFIX = "samatoden://video/"
 
         private val QUALITY_REGEX = Regex("""(?<!\d)\d{3,4}p(?![a-z])""")

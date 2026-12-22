@@ -73,7 +73,9 @@ class PostDto(
         return items.mapIndexed { index, item ->
             SEpisode.create().apply {
                 url = "$page?$POST_PARAM=$id#$index"
-                name = item.title?.ifBlank { null } ?: if (items.size == 1) title.text else "${title.text} ${index + 1}"
+                // The app removes the post's title from the names, so it can't be the whole name
+                name = item.title?.takeUnless { it.isBlank() || it == title.text }
+                    ?: if (items.size == 1) "Vídeo" else "Vídeo ${index + 1}"
                 episode_number = index + 1f
                 date_upload = date
             }
