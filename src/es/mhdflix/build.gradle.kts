@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "MhdFlix"
     versionCode = 33
-    contentWarning = ContentWarning.SAFE
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
