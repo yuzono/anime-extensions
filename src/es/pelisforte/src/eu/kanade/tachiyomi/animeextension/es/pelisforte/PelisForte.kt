@@ -241,7 +241,8 @@ abstract class PelisForte :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(getEpisodeUrl(episode)).useAsJsoup()
         val preferredLanguage = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
-        val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        // An older version may have saved a server the site no longer uses
+        val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)?.takeIf { it in SERVERS } ?: PREF_SERVER_DEFAULT
 
         return document.select(".aa-tbs-video a[href^=#options-]")
             .mapNotNull { it.toPlayer(document) }
