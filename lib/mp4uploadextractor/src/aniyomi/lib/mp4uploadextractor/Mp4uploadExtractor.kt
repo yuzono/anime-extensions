@@ -1,85 +1,41 @@
 package aniyomi.lib.mp4uploadextractor
 
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.util.asJsoup
 import okhttp3.Headers
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.jsoup.Jsoup
-import org.jsoup.nodes.Document
 
 class Mp4uploadExtractor(private val client: OkHttpClient) {
 
-    fun videosFromUrl(
-        url: String,
-        headers: Headers,
-        prefix: String = "Mp4Upload",
-        suffix: String = "",
-    ): List<Video> {
-        val code = extractCode(url) ?: return emptyList()
-        val embedUrl = "$BASE_URL/embed-$code.html"
+    /**
+     * Labels the video "[prefix]Mp4Upload[suffix]", or only "[prefix][suffix]" when [prefix] already
+     * names the host. The page doesn't tell the resolution.
+     */
+    fun videosFromUrl(url: String, headers: Headers, prefix: String = "", suffix: String = ""): List<Video> {
+        // The bare /<code> page only offers a download, the player is on the embed page
+        val code = CODE_REGEX.find(url)?.groupValues?.get(1) ?: return emptyList()
 
-        val requestHeaders = headers.newBuilder()
+        // The CDN answers 403 to another site's Referer
+        val newHeaders = headers.newBuilder()
             .set("Referer", "$BASE_URL/")
             .build()
 
-        val request = Request.Builder()
-            .url(embedUrl)
-            .headers(requestHeaders)
-            .build()
+        val document = client.newCall(GET("$BASE_URL/embed-$code.html", newHeaders)).execute().asJsoup()
 
-        return try {
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return emptyList()
-                val body = response.body?.string() ?: return emptyList()
+        // A removed video's page has no player
+        val videoUrl = document.selectFirst("video[src], video source[src]")?.absUrl("src")
+            ?.takeIf(String::isNotEmpty)
+            ?: return emptyList()
 
-                val document = Jsoup.parse(body, embedUrl)
-                val videoUrl = extractVideoUrl(body, document) ?: return emptyList()
-                val resolution = document.selectFirst("video")?.attr("height")?.toIntOrNull()
+        val name = if (prefix.contains(HOST_NAME, ignoreCase = true)) prefix.trimEnd(' ', '-') else "$prefix$HOST_NAME"
 
-                val videoTitle = buildString {
-                    append(prefix)
-                    if (prefix != "Mp4Upload") append(" - Mp4Upload")
-                    if (suffix.isNotBlank()) append(suffix)
-                }
-
-                listOf(
-                    Video(
-                        videoUrl = videoUrl,
-                        videoTitle = videoTitle,
-                        headers = requestHeaders,
-                        resolution = resolution,
-                    ),
-                )
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun extractCode(url: String): String? = CODE_REGEX.find(url.trimEnd('/'))?.groupValues?.getOrNull(1)
-
-    private fun extractVideoUrl(body: String, document: Document): String? {
-        document.selectFirst("video[src]")?.let { videoTag ->
-            val src = videoTag.absUrl("src")
-            if (src.isNotBlank() && src.startsWith("http")) return src
-        }
-
-        OLD_PLAYER_REGEX.find(body)?.groupValues?.getOrNull(1)
-            ?.takeIf { it.isNotBlank() }?.let { return it }
-
-        return MP4_URL_REGEX.find(body)?.value
+        return listOf(Video(videoUrl = videoUrl, videoTitle = "$name$suffix", headers = newHeaders))
     }
 
     companion object {
         private const val BASE_URL = "https://www.mp4upload.com"
-
-        private val CODE_REGEX =
-            Regex("""/(?:embed-)?([a-z0-9]{8,})(?:-\d+x\d+)?(?:\.html)?(?:[/?].*)?$""")
-
-        private val OLD_PLAYER_REGEX =
-            Regex("""player\.src\(\s*\{\s*src:\s*"([^"]+)""")
-
-        private val MP4_URL_REGEX =
-            Regex("""https?://[^"'\s\\]+\.mp4[^"'\s\\]*""")
+        private const val HOST_NAME = "Mp4Upload"
+        private val CODE_REGEX by lazy { """mp4upload\.com/(?:embed-)?([a-z0-9]{8,})""".toRegex(RegexOption.IGNORE_CASE) }
     }
 }
