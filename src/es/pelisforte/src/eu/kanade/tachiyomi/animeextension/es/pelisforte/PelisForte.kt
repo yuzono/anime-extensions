@@ -51,9 +51,11 @@ abstract class PelisForte :
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val path = if (page > 1) "/page/$page" else ""
-        return getListing("$baseUrl/todas-las-peliculas$path".toHttpUrl())
+    override suspend fun getPopularAnime(page: Int): AnimesPage = getListing("todas-las-peliculas", page)
+
+    private suspend fun getListing(path: String, page: Int): AnimesPage {
+        val pagePath = if (page > 1) "/page/$page" else ""
+        return getListing("$baseUrl/$path$pagePath".toHttpUrl())
     }
 
     private suspend fun getListing(url: HttpUrl): AnimesPage {
@@ -87,7 +89,7 @@ abstract class PelisForte :
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (filters.firstInstanceOrNull<SeriesFilter>()?.state == true) {
-            return getListing("$baseUrl/$SERIES_PATH".toHttpUrl())
+            return getListing(SERIES_PATH, page)
         }
 
         val selected = filters.filterIsInstance<QueryFilter>().filter { it.value.isNotEmpty() }
@@ -241,8 +243,7 @@ abstract class PelisForte :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(getEpisodeUrl(episode)).useAsJsoup()
         val preferredLanguage = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
-        // An older version may have saved a server the site no longer uses
-        val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)?.takeIf { it in SERVERS } ?: PREF_SERVER_DEFAULT
+        val preferredServer = getPreferredServer()
 
         return document.select(".aa-tbs-video a[href^=#options-]")
             .mapNotNull { it.toPlayer(document) }
@@ -342,11 +343,15 @@ abstract class PelisForte :
 
     // ============================= Preferences =============================
 
+    /** Older versions saved DoodStream as "Doodstream", and had servers the site no longer uses. */
+    private fun getPreferredServer(): String {
+        val saved = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)
+        return SERVERS.firstOrNull { it.equals(saved, ignoreCase = true) } ?: PREF_SERVER_DEFAULT
+    }
+
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        // The list used to have servers the site no longer uses
-        if (preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) !in SERVERS) {
-            preferences.edit().remove(PREF_SERVER_KEY).apply()
-        }
+        // The settings can only show a server that is in the list
+        preferences.edit().putString(PREF_SERVER_KEY, getPreferredServer()).apply()
 
         screen.addListPreference(
             key = PREF_LANGUAGE_KEY,
