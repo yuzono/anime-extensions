@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "PelisForte"
-    versionCode = 60
+    versionCode = 61
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -17,18 +17,9 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:voeextractor"))
-    implementation(project(":lib:burstcloudextractor"))
-    implementation(project(":lib:mp4uploadextractor"))
-    implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:youruploadextractor"))
-    implementation(project(":lib:fastreamextractor"))
-    implementation(project(":lib:upstreamextractor"))
-    implementation(project(":lib:filemoonextractor"))
-    implementation(project(":lib:uqloadextractor"))
     implementation(project(":lib:doodextractor"))
-    implementation(project(":lib:streamtapeextractor"))
-    implementation(project(":lib:streamlareextractor"))
+    implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:okruextractor"))
-    implementation(project(":lib:vidguardextractor"))
+    implementation(project(":lib:vidaraextractor"))
+    implementation(project(":lib:vidhideextractor"))
 }
