@@ -31,7 +31,10 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import java.text.SimpleDateFormat
@@ -191,6 +194,7 @@ abstract class Docchi :
                     "google drive",
                     "streamup",
                     "filemoon",
+                    "byse",
                     "mega",
                 )
             ) {
@@ -214,8 +218,9 @@ abstract class Docchi :
                 megaExtractor.videosFromUrl(serverUrl, prefix)
             }
 
-            data.playerName.contains("filemoon") -> {
-                filemoonExtractor.videosFromUrl(serverUrl, "${prefix}Filemoon - ", headers)
+            // Byse is Filemoon's platform; the API labels its players either way
+            data.playerName.contains("filemoon") || data.playerName.contains("byse") -> {
+                withContext(Dispatchers.IO) { filemoonExtractor.videosFromUrl(serverUrl.toEmbedUrl(), "${prefix}Filemoon - ", headers) }
             }
 
             serverUrl.contains("vk.com") -> {
@@ -262,6 +267,13 @@ abstract class Docchi :
 
             else -> emptyList()
         }.sortVideos()
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
