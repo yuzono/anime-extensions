@@ -129,19 +129,17 @@ class DailymotionExtractor(private val client: OkHttpClient, private val headers
             videoNameGen = { "$prefix$it" },
         )
 
-        // Newer uploads are fMP4 HLS with audio in separate `#EXT-X-MEDIA:TYPE=AUDIO` renditions.
+        // Newer uploads are fMP4 HLS, most with audio in separate `#EXT-X-MEDIA:TYPE=AUDIO` renditions.
         // Serve each video/audio pair as DASH, keeping the default audio first and all renditions selectable.
         if (parsed.isFmp4) {
             return videos.flatMap { video ->
-                // Without a separate audio rendition, keep HLS so any embedded audio is preserved.
-                if (video.audioTracks.isEmpty()) return@flatMap listOf(video)
-
-                val audios = video.audioTracks
+                // Without a separate rendition, any audio is in the video's own segments, which the server splits.
+                val audios = video.audioTracks.ifEmpty { listOf(null) }
                 audios.map { audio ->
-                    val dashUrl = HlsDashServer.register(client, masterHeaders, video.videoUrl, audio.url)
+                    val dashUrl = HlsDashServer.register(client, masterHeaders, video.videoUrl, audio?.url)
                     Video(
                         videoUrl = dashUrl,
-                        videoTitle = video.videoTitle + if (audios.size > 1) " - ${audio.lang}" else "",
+                        videoTitle = video.videoTitle + if (audio != null && audios.size > 1) " - ${audio.lang}" else "",
                         headers = masterHeaders,
                         subtitleTracks = video.subtitleTracks,
                     )
