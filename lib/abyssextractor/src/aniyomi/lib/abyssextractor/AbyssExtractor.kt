@@ -1,4 +1,4 @@
-package eu.kanade.tachiyomi.animeextension.en.animesalt.extractors
+package aniyomi.lib.abyssextractor
 
 import android.util.Base64
 import aniyomi.lib.playlistutils.PlaylistUtils
@@ -7,6 +7,8 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toHex
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -23,6 +25,11 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.cancellation.CancellationException
 
+/**
+ * Abyss (formerly Hydrax) player: abyssplayer.com, playhydrax.com, short.icu and their mirrors.
+ * Its page holds `datas`, a base64 JSON whose `media` field is AES-CTR encrypted with a key derived
+ * from `user_id:slug:md5_id`. Use [isAbyssHost] to recognise its embed urls.
+ */
 class AbyssExtractor(
     private val client: OkHttpClient,
     private val headers: Headers,
@@ -43,7 +50,7 @@ class AbyssExtractor(
         PlaylistUtils(playlistClient, headers)
     }
 
-    suspend fun videosFromUrl(url: String): List<Video> {
+    suspend fun videosFromUrl(url: String, prefix: String = ""): List<Video> {
         val pageHeaders = headers.newBuilder()
             .set("Referer", url)
             .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -63,13 +70,13 @@ class AbyssExtractor(
             if (media != null) {
                 val subtitles = (media.subtitles ?: media.tracks).orEmpty()
                     .mapNotNull { it.toTrack(playerUrl) }
-                return media.toVideos(datas, playerUrl, streamHeaders, subtitles)
+                return media.toVideos(datas, playerUrl, streamHeaders, subtitles, prefix)
             }
         }
 
         return listOfNotNull(
             legacyVideoUrl(html)?.let {
-                Video(videoUrl = it, videoTitle = "Abyss - Video", headers = streamHeaders)
+                Video(videoUrl = it, videoTitle = "${prefix}Abyss - Video", headers = streamHeaders)
             },
         )
     }
@@ -82,8 +89,8 @@ class AbyssExtractor(
             ?: httpUrl.pathSegments.lastOrNull { it.isNotEmpty() }
             ?: return url
         if (!ID_REGEX.matches(id)) return url
-        // The player subdomains are reachable where the apex domain is blocked
-        val host = if (httpUrl.host.endsWith("abyssplayer.com")) httpUrl.host else "abyssplayer.com"
+        // The player subdomains answer where the apex domain and short.icu fail TLS (SNI blocking)
+        val host = if (httpUrl.host.endsWith(".abyssplayer.com")) httpUrl.host else PLAYER_HOST
         return "https://$host/?v=$id"
     }
 
@@ -102,11 +109,12 @@ class AbyssExtractor(
         return runCatching { decrypted.toString(Charsets.UTF_8).parseAs<MediaDto>() }.getOrNull()
     }
 
-    private fun MediaDto.toVideos(
+    private suspend fun MediaDto.toVideos(
         datas: DatasDto,
         playerUrl: String,
         streamHeaders: Headers,
         subtitles: List<Track>,
+        prefix: String,
     ): List<Video> {
         val videos = mutableListOf<Video>()
         // Besides playlists, hls.sources lists raw files: one AAC file per audio language and video-only TS streams
@@ -127,16 +135,18 @@ class AbyssExtractor(
                 }
             playlists.forEach { (rawUrl, playlistLabel) ->
                 val playlistUrl = resolveUrl(playerUrl, rawUrl) ?: return@forEach
-                val name = if (playlistLabel != null) "Abyss - $playlistLabel" else "Abyss"
+                val name = if (playlistLabel != null) "${prefix}Abyss - $playlistLabel" else "${prefix}Abyss"
                 try {
-                    videos += playlistUtils.extractFromHls(
-                        playlistUrl = playlistUrl,
-                        referer = playerUrl,
-                        masterHeaders = streamHeaders,
-                        videoHeaders = streamHeaders,
-                        videoNameGen = { quality -> "$name ($quality)" },
-                        subtitleList = subtitles,
-                    )
+                    videos += withContext(Dispatchers.IO) {
+                        playlistUtils.extractFromHls(
+                            playlistUrl = playlistUrl,
+                            referer = playerUrl,
+                            masterHeaders = streamHeaders,
+                            videoHeaders = streamHeaders,
+                            videoNameGen = { quality -> "$name ($quality)" },
+                            subtitleList = subtitles,
+                        )
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -156,7 +166,7 @@ class AbyssExtractor(
                 val kind = if (videoUrl.contains("/sora/")) "Sora" else "MP4"
                 videos += Video(
                     videoUrl = videoUrl,
-                    videoTitle = "Abyss - $label ($kind)",
+                    videoTitle = "${prefix}Abyss - $label ($kind)",
                     resolution = RESOLUTION_REGEX.find(label)?.groupValues?.get(1)?.toIntOrNull(),
                     headers = streamHeaders,
                     subtitleTracks = subtitles,
@@ -313,8 +323,9 @@ class AbyssExtractor(
     companion object {
         fun isAbyssHost(host: String) = ABYSS_HOSTS.any { host == it || host.endsWith(".$it") }
 
-        private val NORMALIZED_HOSTS = listOf("abyssplayer.com", "abysscdn.com", "short.icu", "embedplayabyss.top")
+        private val NORMALIZED_HOSTS = listOf("abyssplayer.com", "abysscdn.com", "short.icu", "embedplayabyss.top", "playhydrax.com")
         private val ABYSS_HOSTS = NORMALIZED_HOSTS + "abyss.to"
+        private const val PLAYER_HOST = "player.abyssplayer.com"
         private const val CUSTOM_ALPHABET = "RB0fpH8ZEyVLkv7c2i6MAJ5u3IKFDxlS1NTsnGaqmXYdUrtzjwObCgQP94hoeW+/="
         private const val STANDARD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
         private val LANGUAGES = mapOf(
@@ -333,7 +344,7 @@ class AbyssExtractor(
         private val ID_REGEX = Regex("""[\w-]+""")
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""")
         private val DATAS_REGEX = Regex("""(?:const|var)\s+datas\s*=\s*"([^"]+)"""")
-        private val LEGACY_REGEX = Regex("""[\w$]+='([A-Za-z0-9+/=]{30,})_'""")
+        private val LEGACY_REGEX = Regex("""(?<![\w$])[\w$]+='([A-Za-z0-9+/=]{30,})_'""")
         private val DOMAIN_REGEX = Regex("""['"]domain['"]\s*:\s*['"]([^'"]+)['"]""")
         private val ID_FIELD_REGEX = Regex("""['"]id['"]\s*:\s*['"]([^'"]+)['"]""")
     }
