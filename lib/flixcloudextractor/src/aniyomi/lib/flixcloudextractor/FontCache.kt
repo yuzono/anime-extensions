@@ -1,4 +1,4 @@
-package eu.kanade.tachiyomi.animeextension.en.reanime
+package aniyomi.lib.flixcloudextractor
 
 import android.util.Log
 import eu.kanade.tachiyomi.network.awaitSuccess
@@ -17,9 +17,9 @@ import kotlin.time.Duration.Companion.seconds
 
 // Downloads the ASS fonts in the embed page's extracted_fonts[] into
 // mpv's fonts dir, so HLS subtitles render with the right positioning.
-object FlixFontCache {
+internal object FontCache {
 
-    private const val TAG = "ReAnimeFonts"
+    private const val TAG = "FlixCloudFonts"
     private const val MAX_FONT_BYTES = 25L * 1024 * 1024
     private const val MAX_TOTAL_CACHE_BYTES = 50L * 1024 * 1024
 
@@ -52,6 +52,7 @@ object FlixFontCache {
         try {
             val appContext = applicationContext
             mpvFontsDir = File(appContext.filesDir, "mpv/fonts").apply { mkdirs() }
+            // Named after the first extension that used it, so its files stay in use
             cacheRoot = File(appContext.cacheDir, "reanime-fonts").apply { mkdirs() }
         } catch (e: Exception) {
             Log.w(TAG, "Cannot resolve app dirs: $e")

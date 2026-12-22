@@ -1,4 +1,4 @@
-package eu.kanade.tachiyomi.animeextension.en.reanime
+package aniyomi.lib.flixcloudextractor
 
 import android.util.Log
 import keiyoushi.source.stream.StreamInterceptor
@@ -32,8 +32,13 @@ import kotlin.time.Duration.Companion.seconds
  * Handles the enc-dec.app playlist urls and every url listed in a playlist it served, so segments
  * and variant playlists are decrypted whichever host they are on, while other requests to
  * flixcloud (embed page, api) are left alone.
+ *
+ * List it in the source's `streamInterceptors` and pass the same instance to [FlixCloudExtractor].
+ *
+ * @param sourceHeaders the source's headers, read on each request. In a property initializer pass
+ * them as `{ headers }`: they aren't set yet at that point.
  */
-class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamInterceptor {
+class FlixCloudStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamInterceptor {
 
     private class Stream(val mask: ByteArray, val wPayload: String)
 
@@ -56,10 +61,14 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
             .build()
     }
 
-    /** The url to play a stream from, wrapped in enc-dec.app when it is a master playlist. */
-    fun streamUrl(streamUrl: String, wPayload: String, mask: ByteArray): String {
+    /**
+     * The url to play a stream from, wrapped in enc-dec.app when it is a master playlist.
+     *
+     * @param mask the XOR mask of the stream's segments, or null for the last known one.
+     */
+    internal fun streamUrl(streamUrl: String, wPayload: String, mask: ByteArray?): String {
         val url = if (isMasterPlaylist(streamUrl)) wrapInDecApi(streamUrl, wPayload) else streamUrl
-        streams[keyOf(url.toHttpUrl())] = Stream(mask.takeIf { it.size == MASK_SIZE } ?: FALLBACK_MASK, wPayload)
+        streams[keyOf(url.toHttpUrl())] = Stream(mask?.takeIf { it.size == MASK_SIZE } ?: FALLBACK_MASK, wPayload)
         return url
     }
 
@@ -74,12 +83,12 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
             .removeAll("Sec-Fetch-Dest").removeAll("Sec-Fetch-Mode")
             .removeAll("Sec-Fetch-Site").removeAll("Accept-Encoding")
             .apply {
-                if (url.contains(encDecUrl)) {
-                    add("Origin", encDecUrl)
-                    add("Referer", "$encDecUrl/")
+                if (url.contains(ENC_DEC_URL)) {
+                    add("Origin", ENC_DEC_URL)
+                    add("Referer", "$ENC_DEC_URL/")
                 } else {
-                    add("Origin", flixCloudUrl)
-                    add("Referer", "$flixCloudUrl/")
+                    add("Origin", FlixCloudExtractor.FLIXCLOUD_URL)
+                    add("Referer", "${FlixCloudExtractor.FLIXCLOUD_URL}/")
                     add("Sec-Fetch-Dest", "empty")
                     add("Sec-Fetch-Mode", "cors")
                     add("Sec-Fetch-Site", "same-site")
@@ -151,13 +160,13 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
             } catch (e: SocketTimeoutException) {
                 attempt++
                 if (attempt >= 3) throw e
-                Log.w("ReAnime", "Manifest timeout, retrying... (Attempt $attempt/3)")
+                Log.w("FlixCloud", "Manifest timeout, retrying... (Attempt $attempt/3)")
             }
         }
         if (!response.isSuccessful) return response
 
         val bodyText = response.body.string()
-        val parentHttpUrl = if (url.contains(encDecUrl)) {
+        val parentHttpUrl = if (url.contains(ENC_DEC_URL)) {
             request.url.queryParameter("url")?.toHttpUrl() ?: request.url
         } else {
             request.url
@@ -211,13 +220,16 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
     }
 
     companion object {
-        val flixCloudUrl = "https://flixcloud.cc"
-        val encDecUrl = "https://enc-dec.app"
-        val decApi = "$encDecUrl/api"
         private const val ENC_DEC_HOST = "enc-dec.app"
-        private const val MASK_SIZE = 16
+        private const val ENC_DEC_URL = "https://$ENC_DEC_HOST"
+        internal const val DEC_API = "$ENC_DEC_URL/api"
+        internal const val MASK_SIZE = 16
         private const val MAX_STREAMS = 64
 
+        /**
+         * The mask in use on 2026-12-22, for when the player's script can't be read. To update it, open
+         * an embed in a browser, search its scripts for `for(var f=[` and copy the 16 numbers.
+         */
         private val FALLBACK_MASK = listOf(157, 42, 241, 71, 179, 142, 92, 112, 166, 25, 228, 59, 216, 98, 15, 197)
             .map { it.toByte() }
             .toByteArray()
@@ -229,19 +241,19 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
         private val BANDWIDTH_REGEX = Regex("""BANDWIDTH=(\d+)""")
         private val AVERAGE_BANDWIDTH_REGEX = Regex("""AVERAGE-BANDWIDTH=(\d+)""")
 
-        private fun isMasterPlaylist(url: String) = !url.contains(encDecUrl) && url.contains(".m3u8") && (
+        private fun isMasterPlaylist(url: String) = !url.contains(ENC_DEC_URL) && url.contains(".m3u8") && (
             url.contains("master.m3u8") ||
                 (url.contains("flixcloud.cc") && !url.contains("audio.m3u8") && !url.contains("video.m3u8"))
             )
 
-        fun wrapInDecApi(originalUrl: String, wPayload: String): String {
-            if (originalUrl.contains(encDecUrl)) return originalUrl
+        private fun wrapInDecApi(originalUrl: String, wPayload: String): String {
+            if (originalUrl.contains(ENC_DEC_URL)) return originalUrl
             val encodedUrl = URLEncoder.encode(originalUrl, "UTF-8").replace("+", "%20")
             val encodedWPayload = URLEncoder.encode(wPayload, "UTF-8").replace("+", "%20")
-            return "$decApi/parse-flixcloud?url=$encodedUrl&w_payload=$encodedWPayload"
+            return "$DEC_API/parse-flixcloud?url=$encodedUrl&w_payload=$encodedWPayload"
         }
 
-        fun ensureToken(segmentUrl: String, parentUrl: String): String = try {
+        private fun ensureToken(segmentUrl: String, parentUrl: String): String = try {
             val segHttpUrl = segmentUrl.toHttpUrl()
             var token: String? = segHttpUrl.queryParameter("token")
             if (token == null) {

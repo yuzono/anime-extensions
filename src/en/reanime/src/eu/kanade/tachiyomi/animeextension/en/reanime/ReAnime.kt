@@ -7,18 +7,16 @@ import androidx.annotation.RequiresApi
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
-import aniyomi.lib.playlistutils.PlaylistUtils
-import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.decApi
-import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.flixCloudUrl
+import aniyomi.lib.flixcloudextractor.FlixCloudExtractor
+import aniyomi.lib.flixcloudextractor.FlixCloudExtractor.Companion.FLIXCLOUD_URL
+import aniyomi.lib.flixcloudextractor.FlixCloudExtractor.Companion.THUMBNAILS_PREFIX
+import aniyomi.lib.flixcloudextractor.FlixCloudStreamInterceptor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
-import eu.kanade.tachiyomi.animesource.model.ChapterType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.TimeStamp
-import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
@@ -33,24 +31,14 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
-import keiyoushi.utils.toJsonBody
 import keiyoushi.utils.tryParse
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.putJsonObject
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -109,12 +97,11 @@ abstract class ReAnime :
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(5)
 
-    private val flixStream = FlixStreamInterceptor { headers }
+    private val flixStream = FlixCloudStreamInterceptor { headers }
 
     override val streamInterceptors: List<StreamInterceptor> = listOf(flixStream)
 
-    // The source client, so master playlists go through flixStream
-    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
+    private val flixCloudExtractor by lazy { FlixCloudExtractor(client, headers, flixStream, preferences) }
 
     private data class AnimeMeta(
         val anilistId: Int,
@@ -804,7 +791,7 @@ abstract class ReAnime :
     private val ddlHeaders: Headers
         get() = headers.newBuilder()
             .set("Accept", "*/*")
-            .set("Referer", "$flixCloudUrl/")
+            .set("Referer", "$FLIXCLOUD_URL/")
             .build()
 
     // ==================== Video Extraction & Sorting ======================
@@ -856,205 +843,37 @@ abstract class ReAnime :
     }
 
     private suspend fun extractFromServer(dataLink: String, label: String): List<Video> {
-        val flixHeaders = headers.newBuilder()
-            .set("Accept", "*/*")
-            .set("Origin", flixCloudUrl)
-            .set("Referer", "$flixCloudUrl/")
-            .build()
+        val videos = flixCloudExtractor.videosFromUrl(dataLink)
 
-        val decHeaders = headers.newBuilder()
-            .set("Accept", "*/*")
-            .build()
+        val qualitiesList = PREF_QUALITY_VALUES.reversed()
+        val sortedVideos = videos.sortedWith(
+            compareByDescending<Video> { it.videoTitle.contains(preferredQuality) }
+                .thenByDescending { video -> qualitiesList.indexOfLast { video.videoTitle.contains(it) } },
+        )
 
-        return try {
-            // Step 1: Fetch embed page; has XOR key in HEX format
-            val html = client.get(dataLink, flixHeaders).body.string()
+        val isPreferredAudioHoster = label.matchesAudio(preferredAudio)
+        // "HD-1" must not also prefer "HD-1 Download", which loads first
+        val isPreferredServer = getServerKey(label) == preferredServer
 
-            // --- XOR Mask Extraction ---
-            val hardcodedFallback = listOf(
-                157, 42, 241, 71, 179, 142, 92, 112,
-                166, 25, 228, 59, 216, 98, 15, 197,
-            ).map { it.toByte() }.toByteArray()
+        val preferredIndex = if (isPreferredServer && isPreferredAudioHoster) {
+            sortedVideos.indexOfFirst { video ->
+                video.videoTitle.contains(preferredQuality, true)
+            }.takeIf { it != -1 } ?: 0
+        } else {
+            -1
+        }
 
-            var xorMask: ByteArray? = null
-
-            val scriptPath = HLS_SCRIPT_REGEX.find(html)?.groupValues?.get(1)
-            if (scriptPath != null) {
-                val scriptUrl = if (scriptPath.startsWith("http")) scriptPath else "$flixCloudUrl$scriptPath"
-                try {
-                    val jsContent = client.get(scriptUrl, flixHeaders).body.string()
-                    xorMask = XOR_MASK_REGEX.find(jsContent)?.groupValues?.get(1)
-                        ?.split(",")
-                        ?.map { it.trim().toInt().toByte() }
-                        ?.toByteArray()
-                        ?.takeIf { it.size == 16 }
-                } catch (_: Exception) {
-                    // Ignore fetch/parse errors
-                }
-            }
-
-            if (xorMask != null) {
-                // Save the newly fetched mask to preferences
-                saveXorMask(xorMask)
-            } else {
-                xorMask = loadSavedXorMask() ?: hardcodedFallback
-            }
-
-            val dataMatch = EMBED_DATA_REGEX.find(html) ?: return emptyList()
-
-            val rawJson = json5ToJson(dataMatch.groupValues[1])
-
-            // Parse the embed data for subtitles + chapters (before stripping them for enc-dec)
-            val embedDataDto = try {
-                rawJson.parseAs<FlixcloudEmbedDataDto>()
-            } catch (_: Exception) {
-                FlixcloudEmbedDataDto()
-            }
-
-            val subtitleTracks = embedDataDto.subtitles
-                ?.mapNotNull { sub ->
-                    if (!sub.url.startsWith("https://")) return@mapNotNull null
-                    Track(sub.url, sub.language ?: "Unknown")
-                } ?: emptyList()
-
-            val skipTimes = embedDataDto.toSkipTimes()
-
-            // HLS serves the same .ass files without the MKV's embedded fonts,
-            // which breaks positioned karaoke. Seed mpv's fonts dir in the background
-            // before playback starts.
-            CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    FlixFontCache.ensureFonts(client, flixHeaders, html, rawJson, subtitleTracks.map { it.url })
-                } catch (_: Exception) {
-                }
-            }
-
-            // Strip subtitles/chapters from the payload (enc-dec.app doesn't need them)
-            val embedData = try {
-                val obj = rawJson.parseAs<JsonObject>().toMutableMap()
-                obj.remove("subtitles")
-                obj.remove("intro_chapter")
-                obj.remove("outro_chapter")
-                JsonObject(obj).toString()
-            } catch (_: Exception) {
-                rawJson
-            }
-
-            // Step 2: Get Token
-            val tokenPayload = """{"data":$embedData}"""
-            val tokenDto = client.newCall(
-                Request.Builder()
-                    .url("$decApi/dec-flixcloud?type=token")
-                    .post(tokenPayload.toJsonBody())
-                    .headers(decHeaders)
-                    .build(),
-            ).awaitSuccess().use { it.parseAs<DecFlixCloudTokenResponseDto>() }
-
-            if (tokenDto.status != 200 || tokenDto.result == null) return emptyList()
-
-            // Step 3: Fetch encrypted stream
-            val m3u8Body = client.get("$flixCloudUrl/api/m3u8/${tokenDto.result.token}", flixHeaders).body.string()
-
-            val m3u8JsonElement = try {
-                m3u8Body.parseAs<JsonObject>()
-            } catch (_: Exception) {
-                return emptyList()
-            }
-
-            // Step 4: Decrypt Stream
-            val streamPayload = buildJsonObject {
-                putJsonObject("data") {
-                    put("context", tokenDto.result.context)
-                    put("stream_response", m3u8JsonElement.jsonObject)
-                }
-            }.toString()
-
-            val streamDto = client.newCall(
-                Request.Builder()
-                    .url("$decApi/dec-flixcloud?type=stream")
-                    .post(streamPayload.toJsonBody())
-                    .headers(decHeaders)
-                    .build(),
-            ).awaitSuccess().use { it.parseAs<DecFlixCloudStreamResponseDto>() }
-
-            if (streamDto.status != 200 || streamDto.result == null) return emptyList()
-
-            val streamUrl = streamDto.result.stream
-            val wPayload = streamDto.result.context["w_payload"]?.jsonPrimitive?.content
-                ?: return emptyList()
-
-            // Step 5: Real playlist url; AniSource plays it through the stream proxy
-            val playlistUrl = flixStream.streamUrl(streamUrl, wPayload, xorMask)
-
-            // Cache skip times for this episode
-            skipTimesCache.put(playlistUrl, skipTimes)
-
-            // Step 6: Pass to PlaylistUtils
-            // Build TimeStamps for Aniyomi's skip button
-            val skipTimeStamps = buildList {
-                skipTimes.introStart?.let { start ->
-                    skipTimes.introEnd?.let { end ->
-                        add(TimeStamp(start.toDouble(), end.toDouble(), name = "Intro", type = ChapterType.Opening))
-                    }
-                }
-                skipTimes.outroStart?.let { start ->
-                    skipTimes.outroEnd?.let { end ->
-                        add(TimeStamp(start.toDouble(), end.toDouble(), name = "Outro", type = ChapterType.Ending))
-                    }
-                }
-            }
-
-            val videos = playlistUtils.extractFromHls(
-                playlistUrl = playlistUrl,
-                referer = flixCloudUrl,
-                masterHeaders = flixHeaders,
-                videoHeaders = flixHeaders,
-                videoNameGen = { quality -> quality },
-                subtitleList = subtitleTracks,
-            ).map { video ->
-                video.copy(
-                    timestamps = skipTimeStamps.ifEmpty { video.timestamps },
-                    internalData = embedDataDto.thumbnailsVtt?.let { THUMBNAILS_PREFIX + it } ?: video.internalData,
-                )
-            }
-
-            val qualitiesList = PREF_QUALITY_VALUES.reversed()
-            val sortedVideos = videos.sortedWith(
-                compareByDescending<Video> { it.videoTitle.contains(preferredQuality) }
-                    .thenByDescending { video -> qualitiesList.indexOfLast { video.videoTitle.contains(it) } },
-            )
-
-            val isPreferredAudioHoster = label.matchesAudio(preferredAudio)
-            // "HD-1" must not also prefer "HD-1 Download", which loads first
-            val isPreferredServer = getServerKey(label) == preferredServer
-
-            val preferredIndex = if (isPreferredServer && isPreferredAudioHoster) {
-                sortedVideos.indexOfFirst { video ->
-                    video.videoTitle.contains(preferredQuality, true)
-                }.takeIf { it != -1 } ?: 0
-            } else {
-                -1
-            }
-
-            return sortedVideos.mapIndexed { index, video ->
-                video.copy(preferred = index == preferredIndex)
-            }
-        } catch (_: Exception) {
-            emptyList()
+        return sortedVideos.mapIndexed { index, video ->
+            video.copy(preferred = index == preferredIndex)
         }
     }
 
     override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
         val data = video.internalData
-        val vttUrl = when {
-            data.startsWith(THUMBNAILS_PREFIX) -> data.removePrefix(THUMBNAILS_PREFIX)
-            data.startsWith("mkv_flixcloud_res::") -> data.removePrefix("mkv_flixcloud_res::").split("|||")
-                .takeIf { it.size >= 3 }?.let { FlixCloudDdl.DdlData(it[0], it[1], it[2], null).thumbnailsVtt }
-            else -> null
-        }?.toHttpUrlOrNull() ?: return null
-        // The site's player resolves sprite paths against the vtt url as a directory
-        val imageBase = vttUrl.newBuilder().addPathSegment("").build()
-        return VideoThumbnails.fromVtt(client.get(vttUrl).body.string(), imageBase)
+        if (!data.startsWith("mkv_flixcloud_res::")) return flixCloudExtractor.videoThumbnails(video)
+        return data.removePrefix("mkv_flixcloud_res::").split("|||")
+            .takeIf { it.size >= 3 }
+            ?.let { flixCloudExtractor.thumbnailsFromVtt(FlixCloudDdl.DdlData(it[0], it[1], it[2], null).thumbnailsVtt) }
     }
 
     override suspend fun fetchResolvedVideo(video: Video): Video? {
@@ -1082,20 +901,6 @@ abstract class ReAnime :
         return video
     }
 
-    /**
-     * Converts SvelteKit JSON5-like data to valid JSON.
-     * Handles unquoted keys, trailing commas, and undefined values.
-     */
-    private fun json5ToJson(json5: String): String = json5
-        // Quote unquoted keys: identifier followed by colon, preceded by { or ,
-        .replace(JSON5_KEY_REGEX) {
-            "${it.groupValues[1]}\"${it.groupValues[2]}\"${it.groupValues[3]}"
-        }
-        // Remove trailing commas before } or ]
-        .replace(JSON5_TRAILING_COMMA_REGEX, "$1")
-        // Replace undefined with null
-        .replace(JSON5_UNDEFINED_REGEX, ": null")
-
     private fun EpisodeDto.getPreferredTitle(language: String): String {
         val preferred = when (language) {
             "native" -> titleJapanese
@@ -1108,21 +913,6 @@ abstract class ReAnime :
             ?: titleRomanji?.takeIf { it.isNotBlank() }
             ?: titleJapanese?.takeIf { it.isNotBlank() }
             ?: ""
-    }
-
-    private fun loadSavedXorMask(): ByteArray? {
-        val savedStr = preferences.getString("flixcloud_xor_mask", null) ?: return null
-        return try {
-            savedStr.split(",").map { it.trim().toInt().toByte() }.toByteArray().takeIf { it.size == 16 }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun saveXorMask(mask: ByteArray) {
-        // Save as a comma-separated string of unsigned integers
-        val maskStr = mask.joinToString(",") { (it.toInt() and 0xFF).toString() }
-        preferences.edit().putString("flixcloud_xor_mask", maskStr).apply()
     }
 
     // ============================== Settings ==============================
@@ -1252,30 +1042,6 @@ abstract class ReAnime :
         private val FORMAT_MOVIE_REGEX = Regex("""(?<!\w)"?format"?\s*:\s*"MOVIE"""", RegexOption.IGNORE_CASE)
         private val SUBBED_REGEX = Regex(""",\s*subbed:\s*(\d+)""")
         private val DUBBED_REGEX = Regex(""",\s*dubbed:\s*(\d+)""")
-        private const val THUMBNAILS_PREFIX = "thumbnails_vtt::"
-        private val EMBED_DATA_REGEX = Regex("""type:\s*"data",\s*data:\s*(\{.*?\})\s*,\s*uses:""", RegexOption.DOT_MATCHES_ALL)
-        private val JSON5_KEY_REGEX = Regex("""([{,]\s*)([\w_]+)(\s*:)""")
-        private val JSON5_TRAILING_COMMA_REGEX = Regex(""",\s*([}\]])""")
-        private val JSON5_UNDEFINED_REGEX = Regex(""":\s*undefined\b""")
-
-        /**
-         * FlixCloud segment XOR mask (16 bytes, repeating).
-         *
-         * This mask is fetched DYNAMICALLY from hls.js on every episode load.
-         * If the dynamic fetch fails, the extension falls back to the array below.
-         *
-         * How to manually update the fallback:
-         *   1. Open a Re:ANIME video in a browser.
-         *   2. In DevTools, search the loaded scripts for: `for(var f=[`
-         *   3. Copy the 16 decimal numbers and paste them into `hardcodedFallback`
-         *   in [extractFromServer].
-         *
-         * Last verified fallback: 2026-08-01
-         */
-
-        private val HLS_SCRIPT_REGEX = Regex("""href="([^"]*hls\.js[^"]*)""")
-        private val XOR_MASK_REGEX = Regex("""for\(var f=\[(\d{1,3}(?:,\d{1,3}){15})]""")
-
         private val EMBED_AID_REGEX = Regex("""/e/([a-z0-9]+)""")
 
         fun parseStatus(status: String?): Int = when (status) {

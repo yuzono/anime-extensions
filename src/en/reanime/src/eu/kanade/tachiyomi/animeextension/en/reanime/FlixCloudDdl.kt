@@ -1,6 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.en.reanime
 
-import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.flixCloudUrl
+import aniyomi.lib.flixcloudextractor.FlixCloudExtractor.Companion.FLIXCLOUD_URL
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.utils.get
 import okhttp3.Headers
@@ -46,10 +46,10 @@ object FlixCloudDdl {
                         .encodedPath("/" + pathSegments.joinToString("/"))
                         .build()
                 } catch (_: Exception) {
-                    "$flixCloudUrl/d/$aid/__data.json".toHttpUrl()
+                    "$FLIXCLOUD_URL/d/$aid/__data.json".toHttpUrl()
                 }
             } else {
-                "$flixCloudUrl/d/$aid/__data.json".toHttpUrl()
+                "$FLIXCLOUD_URL/d/$aid/__data.json".toHttpUrl()
             }
 
             val dataBody = client.get(jsonUrl, headers).use { res ->
@@ -59,7 +59,7 @@ object FlixCloudDdl {
 
             val fileId = FILE_ID_REGEX.find(dataBody)?.value ?: return null
             val token = JWT_REGEX.find(dataBody)?.value ?: return null
-            val base = FETCH_BASE_REGEX.find(dataBody)?.value ?: flixCloudUrl
+            val base = FETCH_BASE_REGEX.find(dataBody)?.value ?: FLIXCLOUD_URL
             val resolution = RESOLUTION_REGEX.find(dataBody)?.groupValues?.get(1)
 
             DdlData(base, fileId, token, resolution)
