@@ -143,21 +143,24 @@ abstract class Pandrama :
     // ============================== Episodes ==============================
 
     private fun Document.toEpisodeList(): List<SEpisode> {
+        val title = selectFirst("h1.pc-w__title")?.text()
         val seasons = select(".pc-epg__panel")
         return seasons.flatMap { season ->
             val prefix = if (seasons.size > 1) "T${season.attr("data-pc-season-panel")} - " else ""
-            season.select("a.pc-epg__tile").map { it.toSEpisode(prefix) }
+            season.select("a.pc-epg__tile").map { it.toSEpisode(prefix, title) }
         }.reversed()
     }
 
-    private fun Element.toSEpisode(prefix: String) = SEpisode.create().apply {
+    private fun Element.toSEpisode(prefix: String, seriesTitle: String?) = SEpisode.create().apply {
         setUrlWithoutDomain(absUrl("href"))
-        val number = text()
-        // The title is "Episodio 1 · <name>", where unnamed episodes repeat the number
+        // A "Nuevo" badge can follow the number
+        val number = selectFirst("span")!!.text()
+        // The title is "Episodio 1 · <name>", where unnamed episodes repeat the number or the series' title
         val episodeName = attr("title").substringAfter(" · ", "")
         name = buildString {
             append(prefix, "Episodio ", number)
-            if (episodeName.isNotBlank() && !UNNAMED_EPISODE_REGEX.matches(episodeName)) append(" - ", episodeName)
+            val isUnnamed = episodeName.isBlank() || episodeName == seriesTitle || UNNAMED_EPISODE_REGEX.matches(episodeName)
+            if (!isUnnamed) append(" - ", episodeName)
         }
         episode_number = number.toFloatOrNull() ?: -1F
     }
