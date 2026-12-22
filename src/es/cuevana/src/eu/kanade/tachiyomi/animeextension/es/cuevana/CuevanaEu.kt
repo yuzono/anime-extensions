@@ -32,6 +32,8 @@ import keiyoushi.utils.catchingFlatMapBlocking
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -181,8 +183,9 @@ abstract class CuevanaEu :
                 StreamWishExtractor(client, headers).videosFromUrl(url) { "$prefix StreamWish:$it" }
             }
 
-            embedUrl.contains("filemoon") || embedUrl.contains("moonplayer") -> {
-                FilemoonExtractor(client).videosFromUrl(url, "$prefix Filemoon:")
+            // Byse is Filemoon's platform and rotates its hosts: match any host that starts with "byse"
+            embedUrl.contains("filemoon") || embedUrl.contains("moonplayer") || embedUrl.contains("//byse") -> {
+                withContext(Dispatchers.IO) { FilemoonExtractor(client).videosFromUrl(url.toEmbedUrl(), "$prefix Filemoon:") }
             }
 
             embedUrl.contains("filelions") || embedUrl.contains("lion") -> {
@@ -193,6 +196,13 @@ abstract class CuevanaEu :
                 UniversalExtractor(client).videosFromUrl(url, headers, prefix = prefix)
             }
         } ?: emptyList()
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     override fun List<Video>.sortVideos(): List<Video> {

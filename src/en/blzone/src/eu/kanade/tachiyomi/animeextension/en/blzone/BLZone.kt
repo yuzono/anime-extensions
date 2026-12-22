@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
@@ -249,7 +250,8 @@ abstract class BLZone :
 
     private fun serverVideoResolver(url: String): List<Video> = when {
         url.contains("filemoon") -> filemoonExtractor.videosFromUrl(url, "FileMoon - ")
-        url.contains("byseqekaho") -> filemoonExtractor.videosFromUrl(url, "Byse - ")
+        // Byse is Filemoon's platform and rotates its hosts
+        url.toHttpUrlOrNull()?.host?.startsWith("byse") == true -> filemoonExtractor.videosFromUrl(url.toEmbedUrl(), "Byse - ")
         url.contains("streamtape") -> streamtapeExtractor.videosFromUrl(url, "StreamTape")
         url.contains("mixdrop") || url.contains("mxdrop") -> mixDropExtractor.videosFromUrl(url, "en")
         url.contains("vgembed") -> vidGuardExtractor.videosFromUrl(url, "VidGuard")
@@ -257,6 +259,13 @@ abstract class BLZone :
         url.contains("voe") -> voeExtractor.videosFromUrl(url, "Voe")
         url.contains("fsst.online") || url.contains("ruplay") -> resolveRuplay(url)
         else -> emptyList()
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     private fun resolveRuplay(url: String): List<Video> {
