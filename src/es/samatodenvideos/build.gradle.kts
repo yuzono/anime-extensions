@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Samato's Den: Videos"
-    versionCode = 4
+    versionCode = 5
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
