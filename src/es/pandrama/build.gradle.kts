@@ -6,17 +6,23 @@ plugins {
 
 yuzono {
     name = "Pandrama"
-    versionCode = 14
+    versionCode = 15
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "es"
-        baseUrl = "https://pandrama.com"
+        baseUrl = "https://pandrama.eu"
     }
 }
 
 dependencies {
+    implementation(project(":lib:abyssextractor"))
+    implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:luluextractor"))
     implementation(project(":lib:okruextractor"))
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:vkextractor"))
+    implementation(project(":lib:youtubeextractor"))
 }
