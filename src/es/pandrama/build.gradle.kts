@@ -18,6 +18,7 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:abyssextractor"))
+    implementation(project(":lib:dailymotionextractor"))
     implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:luluextractor"))
     implementation(project(":lib:okruextractor"))

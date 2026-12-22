@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.es.pandrama
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.abyssextractor.AbyssExtractor
+import aniyomi.lib.dailymotionextractor.DailymotionExtractor
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.luluextractor.LuluExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
@@ -96,9 +97,7 @@ abstract class Pandrama :
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
         // Entries saved from pandrama.com, whose pages don't exist on the new site
-        if (anime.url.startsWith("/detalle/")) {
-            throw Exception("Pandrama cambió de sitio. Busca este título de nuevo y migra la entrada")
-        }
+        if (anime.url.startsWith("/detalle/")) throw Exception(OLD_SITE_MESSAGE)
         val document = client.get(getAnimeUrl(anime), CacheControl.FORCE_NETWORK).useAsJsoup()
         return SAnimeUpdate(
             anime = if (fetchDetails) document.toSAnimeDetails(anime) else anime,
@@ -166,6 +165,8 @@ abstract class Pandrama :
     // ============================ Video Links =============================
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        // Episodes saved from pandrama.com hold a JSON list of its player pages
+        if (episode.url.startsWith("[")) throw Exception(OLD_SITE_MESSAGE)
         val episodeUrl = getEpisodeUrl(episode)
         val names = mutableMapOf<String, Int>()
         return client.get(episodeUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
@@ -206,6 +207,7 @@ abstract class Pandrama :
     }
 
     private val abyssExtractor by lazy { AbyssExtractor(client, headers) }
+    private val dailymotionExtractor by lazy { DailymotionExtractor(client, headers) }
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val luluExtractor by lazy { LuluExtractor(client, headers) }
     private val okruExtractor by lazy { OkruExtractor(client) }
@@ -215,8 +217,9 @@ abstract class Pandrama :
     private val youtubeExtractor by lazy { YoutubeExtractor(client, headers) }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
-        val url = getEmbedUrl(hoster.internalData.parseAs())
-        // The label comes from the page, so the embed itself decides which extractor to use
+        val embedUrl = getEmbedUrl(hoster.internalData.parseAs())
+        // The site wraps some players in a page of its own, with the real one in `source`
+        val url = embedUrl.toHttpUrl().queryParameter("source") ?: embedUrl
         when (Server.fromHost(url.toHttpUrl().host)) {
             Server.BYSE -> filemoonExtractor.videosFromUrl(url, "Byse - ")
             Server.OKRU -> okruExtractor.videosFromUrl(url)
@@ -224,15 +227,11 @@ abstract class Pandrama :
             Server.LULU -> luluExtractor.videosFromUrl(url, "")
             Server.VIDHIDE -> vidHideExtractor.videosFromUrl(url)
             Server.ABYSS -> abyssExtractor.videosFromUrl(url)
+            Server.DAILYMOTION -> dailymotionExtractor.videosFromUrl(url)
             Server.YOUTUBE -> youtubeExtractor.videosFromUrl(url)
-            else -> directVideos(url)
+            Server.DIRECT -> playlistUtils.extractFromHls(url, videoNameGen = { "Directo - $it" })
+            null -> emptyList()
         }
-    }
-
-    // The site plays these with its own page, which takes the playlist in `source`
-    private fun directVideos(url: String): List<Video> {
-        val playlist = url.toHttpUrl().queryParameter("source") ?: return emptyList()
-        return playlistUtils.extractFromHls(playlist, videoNameGen = { "Directo - $it" })
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
@@ -259,6 +258,7 @@ abstract class Pandrama :
         LULU("Lulu", "lulu"),
         VIDHIDE("VidHide", "morencius", "vidhide"),
         ABYSS("Abyss", "abyss"),
+        DAILYMOTION("Dailymotion", "dailymotion.com"),
         YOUTUBE("YouTube", "youtube.com"),
         DIRECT("Directo", "mydramawave.com", "crazymaplestudios.com", "ondemandkorea.com"),
         ;
@@ -288,6 +288,8 @@ abstract class Pandrama :
     }
 
     companion object {
+        private const val OLD_SITE_MESSAGE = "Pandrama cambió de sitio. Busca este título de nuevo y migra la entrada"
+
         private val DETAILS = listOf("Título original", "Canal", "Estudio", "País", "Días de emisión")
 
         private val UNNAMED_EPISODE_REGEX = Regex("""Episod(?:io|e) \d+""")
