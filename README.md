@@ -35,7 +35,7 @@ If you prefer to directly download the APK files, they are available via [websit
 
 ## Requests
 
-To request a new source or bug fix, [create an issue](https://github.com/yuzono/aniyomi-extensions/issues/new/choose).
+To report a broken source or request a new one, use the [Yūzōnō issue tracker](https://yuzono-tracker.7he.dev/). For project meta or source removal requests, [open an issue on GitHub](https://github.com/yuzono/anime-extensions/issues/new/choose).
 
 Please note that creating an issue does not mean that the source will be added or fixed in a timely
 fashion, because the work is volunteer-based. Some sources may also be impossible to do or prohibitively
