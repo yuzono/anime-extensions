@@ -29,6 +29,7 @@ import keiyoushi.annotation.Source
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Element
 import java.io.IOException
@@ -108,11 +109,29 @@ abstract class AsyaAnimeleri : AnimeStream() {
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val fireplayerExtractor by lazy { FireplayerExtractor(client, headers) }
     private val okruExtractor by lazy { OkruExtractor(client) }
-    private val rumbleExtractor by lazy { RumbleExtractor(client, headers) }
+    private val rumbleExtractor by lazy { RumbleExtractor(playlistClient, headers) }
     private val sibnetExtractor by lazy { SibnetExtractor(client) }
-    private val vidMolyExtractor by lazy { VidMolyExtractor(client, headers) }
+    private val vidMolyExtractor by lazy { VidMolyExtractor(playlistClient, headers) }
     private val vkExtractor by lazy { VkExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
+
+    // PlaylistUtils lists an error page as a video, as for deleted uploads. This has to be the outermost
+    // interceptor so the app's own still see the failed responses
+    private val playlistClient by lazy {
+        client.newBuilder().apply {
+            interceptors().add(
+                0,
+                Interceptor { chain ->
+                    val response = chain.proceed(chain.request())
+                    if (!response.isSuccessful) {
+                        response.close()
+                        throw IOException("HTTP ${response.code}: ${chain.request().url}")
+                    }
+                    response
+                },
+            )
+        }.build()
+    }
 
     // GoogleDriveExtractor also returns a video for deleted or blocked files, so stop at their error page
     private val googleDriveExtractor by lazy {
