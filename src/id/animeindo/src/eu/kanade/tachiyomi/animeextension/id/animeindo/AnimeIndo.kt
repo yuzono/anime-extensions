@@ -7,6 +7,7 @@ import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.megaextractor.MegaExtractor
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
+import aniyomi.lib.vidguardextractor.VidGuardExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -148,8 +149,8 @@ abstract class AnimeIndo :
         url = anime.url
         title = heading.text()
         thumbnail_url = heading.parent()?.previousElementSibling()?.selectFirst("img")?.absUrl("src") ?: anime.thumbnail_url
-        genre = getInfo("Genre")?.select("a")?.eachText()?.joinToString()?.ifEmpty { null }
-        artist = getInfo("Cast")?.select("a")?.eachText()?.joinToString()?.ifEmpty { null }
+        genre = getLinkTexts("genre")
+        artist = getLinkTexts("people")
         // The site only tells movies apart
         status = if (isMovie()) SAnime.COMPLETED else SAnime.UNKNOWN
         description = buildList {
@@ -157,14 +158,17 @@ abstract class AnimeIndo :
             add(
                 listOfNotNull(
                     selectFirst("h2:has(~ h1)")?.text()?.let { "Judul asli: $it" },
-                    getInfo("Country")?.text()?.let { "Negara: $it" },
-                    getInfo("Released")?.text()?.let { "Rilis: $it" },
+                    getLinkTexts("country")?.let { "Negara: $it" },
+                    getReleaseDate()?.let { "Rilis: $it" },
                 ).joinToString("\n"),
             )
         }.filter(String::isNotEmpty).joinToString("\n\n").ifEmpty { null }
     }
 
-    private fun Document.getInfo(label: String): Element? = select("div.text-gray-500").firstOrNull { it.ownText() == label }?.nextElementSibling()
+    // The site's language, and so its labels, can be changed in WebView
+    private fun Document.getLinkTexts(type: String): String? = select("h1 ~ div a[href*=/$type/]").eachText().joinToString().ifEmpty { null }
+
+    private fun Document.getReleaseDate(): String? = select("h1 ~ div div").firstOrNull { RELEASE_DATE_REGEX.matches(it.ownText()) }?.ownText()
 
     // Movies have their player on the page itself
     private fun Document.isMovie() = selectFirst(WATCH_SELECTOR) != null
@@ -184,7 +188,7 @@ abstract class AnimeIndo :
                 setUrlWithoutDomain(document.location())
                 name = "Movie"
                 episode_number = 1F
-                date_upload = dateFormat.tryParse(document.getInfo("Released")?.text())
+                date_upload = dateFormat.tryParse(document.getReleaseDate())
             }
             return listOf(movie)
         }
@@ -255,6 +259,7 @@ abstract class AnimeIndo :
     private val megaExtractor by lazy { MegaExtractor(client, headers) }
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
+    private val vidGuardExtractor by lazy { VidGuardExtractor(client) }
     private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
@@ -268,6 +273,7 @@ abstract class AnimeIndo :
             Server.DAILYMOTION -> dailymotionExtractor.videosFromUrl(url)
             Server.DOODSTREAM -> doodExtractor.videosFromUrl(url)
             Server.STREAMWISH -> streamWishExtractor.videosFromUrl(url)
+            Server.VIDGUARD -> vidGuardExtractor.videosFromUrl(url)
             Server.VIDHIDE -> vidHideExtractor.videosFromUrl(url)
             Server.STREAMTAPE -> streamTapeExtractor.videosFromUrl(url)
         }
@@ -307,6 +313,7 @@ abstract class AnimeIndo :
         DAILYMOTION("Dailymotion", "DM"),
         DOODSTREAM("DoodStream", "DS"),
         STREAMWISH("StreamWish", "SW"),
+        VIDGUARD("VidGuard", "LS"),
         VIDHIDE("VidHide", "FL"),
         STREAMTAPE("Streamtape", "ST"),
         ;
@@ -347,6 +354,7 @@ abstract class AnimeIndo :
         private const val WATCH_SELECTOR = "[wire:snapshot*=watch-component]"
 
         private val PATH_BREAKING_REGEX = Regex("[/%]+")
+        private val RELEASE_DATE_REGEX = Regex("""\d{1,2} \S+, \d{4}""")
         private val UNNAMED_EPISODE_REGEX = Regex("""Episode \d+""")
         private val QUALITY_REGEX = Regex("""\d{3,4}p""")
 
