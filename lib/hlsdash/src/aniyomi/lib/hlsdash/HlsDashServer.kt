@@ -24,6 +24,10 @@ import kotlin.math.roundToLong
  * reopens the segment demuxer on every seek instead. A separate audio rendition is served as an
  * adaptation set of the same manifest rather than as an external audio track.
  *
+ * It also reads a single track per representation, and mixes up the packets of any others. A playlist
+ * that carries audio and video together is therefore served as two adaptation sets that share its
+ * segments, each with an initialization segment that declares only its own track.
+ *
  * That demuxer fetches one segment at a time, which leaves small low-quality segments dominated
  * by request latency and the buffer barely filling. The segments are therefore proxied through
  * the shared OkHttp client (reusing its connections) and the next few are read ahead.
@@ -34,8 +38,9 @@ object HlsDashServer {
      *
      * @param client client used for the playlist and segment requests
      * @param headers headers sent with every playlist and segment request
-     * @param videoUrl fMP4 HLS media playlist of the video
-     * @param audioUrl fMP4 HLS media playlist of a separate audio rendition, if any
+     * @param videoUrl fMP4 HLS media playlist of the video, which may also carry its audio
+     * @param audioUrl fMP4 HLS media playlist of a separate audio rendition, if any. It is played
+     * instead of any audio in [videoUrl].
      */
     fun register(client: OkHttpClient, headers: Headers, videoUrl: String, audioUrl: String?): String = DashServer.register(client, headers, videoUrl, audioUrl)
 }
@@ -50,13 +55,13 @@ private object DashServer : NanoHTTPD("127.0.0.1", 0) {
 
     private class Stream(val client: OkHttpClient, val headers: Headers, val videoUrl: String, val audioUrl: String?) {
         @Volatile
-        var playlists: Map<String, Playlist> = emptyMap()
+        var tracks: Map<String, Track> = emptyMap()
     }
 
     /** Inclusive byte range. */
-    private class ByteRange(val first: Long, val last: Long)
+    private data class ByteRange(val first: Long, val last: Long)
 
-    private class Resource(val url: String, val range: ByteRange?)
+    private data class Resource(val url: String, val range: ByteRange?)
 
     private class Segment(val resource: Resource, val durationMs: Long)
 
@@ -64,14 +69,17 @@ private object DashServer : NanoHTTPD("127.0.0.1", 0) {
         val totalMs = segments.sumOf { it.durationMs }
     }
 
+    /** One track of a playlist: the audio and the video of a combined playlist share its segments. */
+    private class Track(val init: ByteArray, val playlist: Playlist)
+
     // Only registered streams are served, so the port can't be used to fetch arbitrary URLs.
     private val streams = object : LinkedHashMap<String, Stream>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Stream>?) = size > 64
     }
 
-    // Segments shared by all streams, keyed by `streamId/track/index`; guarded by its own lock.
-    private val cache = object : LinkedHashMap<String, FutureTask<ByteArray>>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FutureTask<ByteArray>>?) = size > MAX_CACHED_SEGMENTS
+    // Downloads of all streams, keyed by stream ID and resource; guarded by its own lock.
+    private val cache = object : LinkedHashMap<Pair<String, Resource>, FutureTask<ByteArray>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, Resource>, FutureTask<ByteArray>>?) = size > MAX_CACHED_SEGMENTS
     }
 
     private val prefetcher = Executors.newFixedThreadPool(PREFETCH_THREADS) { Thread(it, "HlsDashServer").apply { isDaemon = true } }
@@ -80,7 +88,7 @@ private object DashServer : NanoHTTPD("127.0.0.1", 0) {
     fun register(client: OkHttpClient, headers: Headers, videoUrl: String, audioUrl: String?): String {
         if (!isAlive) start()
         val id = UUID.nameUUIDFromBytes("$videoUrl|$audioUrl".toByteArray()).toString()
-        // Keep an existing stream so a re-registration can't drop the playlists of a playing video.
+        // Keep an existing stream so a re-registration can't drop the tracks of a playing video.
         streams.getOrPut(id) { Stream(client, headers, videoUrl, audioUrl) }
         return "http://127.0.0.1:$listeningPort/$id.mpd"
     }
@@ -101,45 +109,36 @@ private object DashServer : NanoHTTPD("127.0.0.1", 0) {
     }
 
     private fun manifest(stream: Stream, id: String, rangeHeader: String?): Response {
-        val playlists = stream.loadPlaylists()
-        val video = playlists.getValue(VIDEO)
+        val tracks = stream.loadTracks(id)
         val baseUrl = "http://127.0.0.1:$listeningPort/$id"
         val mpd = buildString {
             append("""<?xml version="1.0" encoding="UTF-8"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" """)
-            append("""profiles="urn:mpeg:dash:profile:full:2011" minBufferTime="PT2S" mediaPresentationDuration="PT${video.totalMs / 1000.0}S"><Period>""")
-            appendAdaptationSet(VIDEO, video, baseUrl)
-            playlists[AUDIO]?.let { appendAdaptationSet(AUDIO, it, baseUrl) }
+            append("""profiles="urn:mpeg:dash:profile:full:2011" minBufferTime="PT2S" mediaPresentationDuration="PT${tracks.getValue(VIDEO).playlist.totalMs / 1000.0}S"><Period>""")
+            tracks.forEach { (type, track) -> appendAdaptationSet(type, track.playlist, baseUrl) }
             append("</Period></MPD>")
         }
         // Served with range support so the player sees a seekable input and can start at a resume position.
         return respond(mpd.toByteArray(), "application/dash+xml", rangeHeader)
     }
 
-    private fun segment(stream: Stream, id: String, track: String, name: String, rangeHeader: String?): Response {
-        val playlist = (stream.playlists.ifEmpty { stream.loadPlaylists() })[track] ?: return notFound()
+    private fun segment(stream: Stream, id: String, type: String, name: String, rangeHeader: String?): Response {
+        val track = stream.tracks.ifEmpty { stream.loadTracks(id) }[type] ?: return notFound()
+        val segments = track.playlist.segments
         val index = if (name == "init") -1 else name.toIntOrNull() ?: return notFound()
-        if (index !in -1 until playlist.segments.size) return notFound()
+        if (index !in -1 until segments.size) return notFound()
 
-        val current = cached(stream, id, track, playlist, index)
-        for (next in index + 1..minOf(index + PREFETCH_AHEAD, playlist.segments.size - 1)) {
-            cached(stream, id, track, playlist, next)
+        val current = if (index < 0) null else cached(stream, id, segments[index].resource)
+        for (next in index + 1..minOf(index + PREFETCH_AHEAD, segments.size - 1)) {
+            cached(stream, id, segments[next].resource)
         }
-        // Runs the download here if no pool thread has picked it up yet, so a seek isn't queued behind old read-aheads.
-        current.run()
-        val data = try {
-            current.get()
-        } catch (e: ExecutionException) {
-            synchronized(cache) { if (cache["$id/$track/$index"] === current) cache.remove("$id/$track/$index") }
-            throw e.cause ?: e
-        }
-        return respond(data, "$track/mp4", rangeHeader)
+        return respond(current?.await() ?: track.init, "$type/mp4", rangeHeader)
     }
 
-    private fun cached(stream: Stream, id: String, track: String, playlist: Playlist, index: Int): FutureTask<ByteArray> {
-        val resource = if (index < 0) playlist.init else playlist.segments[index].resource
+    /** Returns the download of [resource], queueing it if it isn't cached or has failed before. */
+    private fun cached(stream: Stream, id: String, resource: Resource): FutureTask<ByteArray> {
         var created: FutureTask<ByteArray>? = null
         val task = synchronized(cache) {
-            val key = "$id/$track/$index"
+            val key = id to resource
             val existing = cache[key]
             val failed = existing != null && existing.isDone && runCatching { existing.get() }.isFailure
             if (existing != null && !failed) {
@@ -153,6 +152,16 @@ private object DashServer : NanoHTTPD("127.0.0.1", 0) {
         }
         created?.let { prefetcher.execute(it) }
         return task
+    }
+
+    // Runs the download here if no pool thread has picked it up yet, so a seek isn't queued behind old read-aheads.
+    private fun FutureTask<ByteArray>.await(): ByteArray {
+        run()
+        return try {
+            get()
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        }
     }
 
     private fun Stream.download(resource: Resource): ByteArray {
@@ -197,10 +206,20 @@ private object DashServer : NanoHTTPD("127.0.0.1", 0) {
 
     private fun notFound() = newFixedLengthResponse(Status.NOT_FOUND, MIME_PLAINTEXT, "Not Found")
 
-    private fun Stream.loadPlaylists(): Map<String, Playlist> = buildMap {
-        put(VIDEO, fetch(videoUrl))
-        audioUrl?.let { put(AUDIO, fetch(it)) }
-    }.also { playlists = it }
+    private fun Stream.loadTracks(id: String): Map<String, Track> = buildMap {
+        val video = fetch(videoUrl)
+        val videoInit = loadInit(id, video)
+        put(VIDEO, Track(videoInit.withOnly(InitSegment.VIDEO_HANDLER), video))
+
+        if (audioUrl != null && audioUrl != videoUrl) {
+            val audio = fetch(audioUrl)
+            put(AUDIO, Track(loadInit(id, audio).withOnly(InitSegment.AUDIO_HANDLER), audio))
+        } else if (videoInit.hasTrack(InitSegment.VIDEO_HANDLER) && videoInit.hasTrack(InitSegment.AUDIO_HANDLER)) {
+            put(AUDIO, Track(videoInit.withOnly(InitSegment.AUDIO_HANDLER), video))
+        }
+    }.also { tracks = it }
+
+    private fun Stream.loadInit(id: String, playlist: Playlist) = InitSegment(cached(this, id, playlist.init).await())
 
     private fun Stream.fetch(url: String): Playlist {
         val playlistUrl = url.toHttpUrl()
