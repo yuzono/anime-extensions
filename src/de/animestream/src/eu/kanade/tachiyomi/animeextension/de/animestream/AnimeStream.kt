@@ -242,7 +242,7 @@ abstract class AnimeStream : AniSource() {
     // Every episode link opens the site's own Turnstile check, required again for each episode,
     // and leads to Eclipo, which decrypts the video in the browser.
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = throw Exception(
-        "Anime-Stream verlangt vor jeder Folge eine Verifizierung. Bitte die Folge im WebView öffnen.",
+        "Wiedergabe nicht möglich: Anime-Stream verlangt vor jeder Folge eine Verifizierung und nutzt einen verschlüsselten Player.",
     )
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = throw UnsupportedOperationException()
