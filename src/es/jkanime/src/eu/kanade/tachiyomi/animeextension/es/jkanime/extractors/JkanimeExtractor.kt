@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.es.jkanime.extractors
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
 import keiyoushi.network.post
+import keiyoushi.utils.bodyString
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
@@ -32,18 +33,10 @@ class JkanimeExtractor(
         return video(streamUrl, title)
     }
 
-    suspend fun desuVideos(url: String, title: String): List<Video> = dPlayerVideos(page(url, headers), title)
-
-    suspend fun desukaVideos(url: String, title: String): List<Video> = client.get(url, headers, CacheControl.FORCE_NETWORK).use { response ->
-        if (response.header("Content-Type").orEmpty().startsWith("video/")) {
-            video(response.request.url.toString(), title)
-        } else {
-            dPlayerVideos(response.useAsJsoup(), title)
-        }
-    }
-
-    suspend fun magiVideos(url: String, title: String): List<Video> {
-        val streamUrl = page(url, headers).selectFirst("source[src*=.m3u8]")?.absUrl("src") ?: return emptyList()
+    /** The Desu, Magi, Tengu and Desuka players. Tengu's page has no url when the episode isn't there. */
+    suspend fun playerVideos(url: String, title: String): List<Video> {
+        val page = client.get(url, headers, CacheControl.FORCE_NETWORK).bodyString()
+        val streamUrl = (STREAM_REGEX.find(page) ?: D_PLAYER_REGEX.find(page))?.groupValues?.get(1) ?: return emptyList()
         return video(streamUrl, title)
     }
 
@@ -54,14 +47,13 @@ class JkanimeExtractor(
 
     private suspend fun page(url: String, headers: Headers): Document = client.get(url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
 
-    private fun dPlayerVideos(document: Document, title: String): List<Video> {
-        val script = document.selectFirst("script:containsData(new DPlayer\\({)")?.data() ?: return emptyList()
-        val streamUrl = script.substringAfter("url: '", "").substringBefore("'").ifEmpty { return emptyList() }
-        return video(streamUrl, title)
-    }
-
     private fun video(streamUrl: String, title: String) = listOf(Video(videoUrl = streamUrl, videoTitle = title, headers = headers, initialized = true))
 
     @Serializable
     private class NozomiResponse(val file: String? = null)
+
+    companion object {
+        private val STREAM_REGEX = Regex("""['"](https?://[^'"\s]+\.(?:m3u8|mp4)(?:\?[^'"\s]*)?)['"]""")
+        private val D_PLAYER_REGEX = Regex("""url:\s*'(https?://[^']+)'""")
+    }
 }

@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.es.jkanime
 
+import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
@@ -36,36 +37,31 @@ class EpisodesPageDto(
 )
 
 @Serializable
-data class AnimeDto(
-    val title: String,
-    val synopsis: String?,
-    @SerialName("image")
-    val thumbnailUrl: String,
-    val studios: String?,
-    @SerialName("estado")
-    val status: String?,
-    @SerialName("status")
-    val statusEn: String?,
+class AnimeDto(
+    private val title: String,
     val url: String,
-    @SerialName("slug")
-    val slug: String?,
-    @SerialName("tipo")
-    val type: String?, // ONA, Serie
-    @SerialName("type")
-    val typeEn: String?, // ONA, TV
-    @SerialName("base64_id")
-    val base64Id: String?,
-    @SerialName("short_title")
-    val shortTitle: String?,
-)
+    private val synopsis: String? = null,
+    private val image: String? = null,
+    private val studios: String? = null,
+    private val estado: String? = null,
+) {
+    fun toSAnime() = SAnime.create().apply {
+        title = this@AnimeDto.title
+        description = synopsis
+        thumbnail_url = image
+        author = studios
+        status = parseStatus(estado)
+    }
+}
 
 @Serializable
-data class AnimePageDto(
-    @SerialName("current_page")
-    val currentPage: Int?,
-    @SerialName("last_page")
-    val lastPage: Int?,
-    @SerialName("next_page_url")
-    val nextPageUrl: String?,
+class AnimePageDto(
     val data: List<AnimeDto>,
+    @SerialName("next_page_url") val nextPageUrl: String? = null,
 )
+
+internal fun parseStatus(status: String?): Int = when (status?.trim()) {
+    "Por estrenar", "En emision" -> SAnime.ONGOING
+    "Concluido" -> SAnime.COMPLETED
+    else -> SAnime.UNKNOWN
+}

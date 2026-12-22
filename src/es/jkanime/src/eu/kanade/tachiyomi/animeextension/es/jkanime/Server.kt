@@ -8,6 +8,13 @@ internal enum class Server(
     private val hosts: List<String> = emptyList(),
     private val paths: List<String> = emptyList(),
 ) {
+    // The site's own players
+    DESU("Desu", paths = listOf("/jkplayer/um", "/um.php")),
+    MAGI("Magi", paths = listOf("/jkplayer/umv")),
+    TENGU("Tengu", paths = listOf("/jkplayer/tengu")),
+    DESUKA("Desuka", paths = listOf("/jkplayer/jk")), // Named "Xtreme S" on some episodes
+    NOZOMI("Nozomi", paths = listOf("/jkplayer/um2", "/um2.php")),
+
     OKRU("Okru", hosts = listOf("ok.ru", "okru")),
     VOE("Voe", hosts = listOf("voe", "tubelessceliolymph", "simpulumlamerop", "urochsunloath", "nathanfromsubject", "yip.", "metagnathtuggers", "donaldlineelse")),
     FILEMOON("Filemoon", hosts = listOf("filemoon", "moonplayer", "moviesm4u", "files.im", "byse")),
@@ -19,18 +26,13 @@ internal enum class Server(
     VIDHIDE("VidHide", hosts = listOf("vidhide")),
     MEDIAFIRE("Mediafire", hosts = listOf("mediafire")),
     MEGA("Mega", hosts = listOf("mega.nz")),
-
-    // The site's own players
-    DESUKA("Desuka", paths = listOf("/stream/jkmedia")),
-    NOZOMI("Nozomi", paths = listOf("/jkplayer/um2", "/um2.php")),
-    DESU("Desu", paths = listOf("/jkplayer/um", "/um.php")),
-    MAGI("Magi", paths = listOf("/jkplayer/umv")),
     ;
+
+    val isPlayer get() = paths.isNotEmpty()
 
     companion object {
         fun find(url: HttpUrl, name: String): Server? = entries.firstOrNull { server ->
-            server.hosts.any { it in url.host } ||
-                server.paths.any { url.encodedPath.endsWith(it) || "$it/" in url.encodedPath }
+            server.hosts.any { it in url.host } || url.encodedPath.trimEnd('/') in server.paths
         } ?: entries.firstOrNull { it.label.equals(name, ignoreCase = true) }
     }
 }

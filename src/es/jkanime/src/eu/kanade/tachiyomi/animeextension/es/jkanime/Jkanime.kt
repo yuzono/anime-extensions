@@ -30,6 +30,7 @@ import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.delegate
@@ -40,12 +41,10 @@ import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import okhttp3.CacheControl
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okio.ByteString.Companion.decodeBase64
@@ -62,51 +61,10 @@ abstract class Jkanime :
 
     override val supportsLatest = true
 
-    private val noRedirectClient = network.client.newBuilder()
-        .followRedirects(false)
-        .addInterceptor { chain ->
-            val request = chain.request()
-            val response = chain.proceed(request)
-            if (response.isRedirect) {
-                val location = response.header("Location")
-                    ?: return@addInterceptor response
-
-                val originalParams = request.url.queryParameterNames
-                    .associateWith { request.url.queryParameter(it) }
-
-                val redirectUrl = location.toHttpUrl().newBuilder().apply {
-                    originalParams.forEach { (key, value) ->
-                        if (value != null) addQueryParameter(key, value)
-                    }
-                }.build()
-
-                val newRequest = request.newBuilder()
-                    .url(redirectUrl)
-                    .build()
-
-                response.close()
-
-                return@addInterceptor chain.proceed(newRequest)
-            }
-            response
-        }.build()
-
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
-        val request = chain.request()
-        if (request.url.pathSegments.first() == "buscar") {
-            return@addInterceptor noRedirectClient.newCall(request).execute()
-        }
-        chain.proceed(request)
-    }
+    override val streamInterceptors: List<StreamInterceptor> = listOf(TenguStream)
 
     private val preferences by getPreferencesLazy {
         clearOldPrefs()
-    }
-
-    private val json = Json {
-        isLenient = true
-        ignoreUnknownKeys = true
-        explicitNulls = false
     }
 
     companion object {
@@ -120,7 +78,7 @@ abstract class Jkanime :
 
         private const val PREF_SERVER_KEY = "preferred_server"
         private val SERVER_LIST = Server.entries.map { it.label }
-        private val PREF_SERVER_DEFAULT = SERVER_LIST.first()
+        private val PREF_SERVER_DEFAULT = Server.DESU.label
 
         private const val PREF_EPISODES_INFO = "pref_episodes_info"
         private val EPISODES_INFO = mapOf(
@@ -129,6 +87,14 @@ abstract class Jkanime :
         )
 
         private const val EAGER_HOSTERS = 3
+
+        // Up to the first closing brace and semicolon that aren't inside a string
+        private val ANIMES_REGEX = Regex(
+            """var\s+animes\s*=\s*(\{(?:[^"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*?\})\s*;""",
+            RegexOption.DOT_MATCHES_ALL,
+        )
+        private val PLAYER_REGEX = Regex("""video\[(\d+)\]\s*=\s*'<iframe[^>]*?\ssrc="([^"]+)"""")
+        private val SERVERS_REGEX = Regex("""var servers\s*=\s*(\[.*\]);""")
         private val QUALITY_REGEX = Regex("""(\d+)p""")
     }
 
@@ -172,6 +138,8 @@ abstract class Jkanime :
     private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val dayFilter = filterList.firstInstance<DayFilter>()
+        // The site answers 404 to an encoded slash
+        val text = query.replace('/', ' ').trim()
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             when {
                 dayFilter.state != 0 -> {
@@ -180,9 +148,9 @@ abstract class Jkanime :
                     fragment(dayFilter.toValue())
                 }
 
-                query.isNotBlank() -> {
+                text.isNotEmpty() -> {
                     addPathSegment("buscar")
-                    addPathSegment(query.replace(" ", "_"))
+                    addPathSegment(text)
                 }
 
                 else -> {
@@ -210,33 +178,13 @@ abstract class Jkanime :
     }
 
     private fun searchAnimeParseDirectory(document: Document): AnimesPage {
-        val animePageJson = document.selectFirst("script:containsData(var animes = )")?.data()
-            ?.let { script -> pattern.find(script)?.groups[1]?.value }
-            ?.takeIf { it.isNotBlank() }
-            ?.let { jsonStr -> json.decodeFromString<AnimePageDto>(jsonStr) }
+        val animePage = document.selectFirst("script:containsData(var animes = )")?.data()
+            ?.let { ANIMES_REGEX.find(it)?.groupValues?.get(1) }
+            ?.parseAs<AnimePageDto>()
             ?: return AnimesPage(emptyList(), false)
 
-        val animeList = animePageJson.data.map { animeDto ->
-            SAnime.create().apply {
-                setUrlWithoutDomain(animeDto.url)
-                title = animeDto.title
-                description = animeDto.synopsis
-                thumbnail_url = animeDto.thumbnailUrl
-                author = animeDto.studios
-                status = animeDto.status?.let(::parseStatus) ?: SAnime.UNKNOWN
-            }
-        }
-        return AnimesPage(animeList, !animePageJson.nextPageUrl.isNullOrBlank())
-    }
-
-    // Try to capture a JSON object assigned to `var animes = {...};` using a DOTALL regex.
-    // Use non-greedy matching to get until the first closing brace followed by a semicolon.
-    // Exclude possible closing braces followed by semicolons inside strings quoted by " or '.
-    val pattern by lazy {
-        Regex(
-            """var\s+animes\s*=\s*(\{(?:[^"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*?\})\s*;""",
-            RegexOption.DOT_MATCHES_ALL,
-        )
+        val animes = animePage.data.map { it.toSAnime().apply { setUrlWithoutDomain(it.url) } }
+        return AnimesPage(animes, !animePage.nextPageUrl.isNullOrBlank())
     }
 
     private fun searchAnimeParseSearch(document: Document): AnimesPage {
@@ -246,7 +194,7 @@ abstract class Jkanime :
                 SAnime.create().apply {
                     title = itemText.text()
                     thumbnail_url = element.selectFirst("div.g-0")?.attr("abs:data-setbg")
-                    setUrlWithoutDomain(itemText.attr("href"))
+                    setUrlWithoutDomain(itemText.absUrl("href"))
                 }
             }
         return AnimesPage(animes, false)
@@ -346,36 +294,30 @@ abstract class Jkanime :
     private fun Int?.getLang() = languages.firstOrNull { it.first == this }?.second ?: ""
 
     private suspend fun getVideoLinks(document: Document): List<Triple<String, String, String>> {
-        val scriptServers = document.selectFirst("script:containsData(var video = [];)")?.data() ?: return emptyList()
-        val isRemote = scriptServers.contains("= remote+'", true)
-        val jsServer = scriptServers.substringAfter("var remote = '").substringBefore("'")
-        val jsPath = scriptServers.substringAfter("= remote+'").substringBefore("'")
+        val script = document.selectFirst("script:containsData(var video = [];)")?.data() ?: return emptyList()
 
-        val jsLinks = if (isRemote && jsServer.isNotEmpty()) {
-            client.get(jsServer + jsPath).bodyString()
+        // The players, as iframes in `video[<id>]`, named by their buttons
+        val players = PLAYER_REGEX.findAll(script).associate { it.groupValues[1] to it.groupValues[2] }
+        val playerLinks = document.select("div.bg-servers a[data-id]").mapNotNull { button ->
+            val url = players[button.attr("data-id")] ?: return@mapNotNull null
+            val lang = button.classNames().firstOrNull { it.startsWith("lg_") }?.removePrefix("lg_")?.toIntOrNull()
+            Triple(url.replace("/jkokru.php?u=", "https://ok.ru/videoembed/"), lang.getLang(), button.text())
+        }
+
+        // The external hosts, listed in the page or in a file it points to
+        val remotePath = script.substringAfter("= remote+'", "").substringBefore("'")
+        val remoteServer = script.substringAfter("var remote = '", "").substringBefore("'")
+        val servers = if (remotePath.isNotEmpty() && remoteServer.isNotEmpty()) {
+            client.get(remoteServer + remotePath).bodyString()
         } else {
-            val regex = Regex("""var servers\s*=\s*(\[.*]);""", RegexOption.UNIX_LINES)
-            regex.find(scriptServers)?.groupValues?.get(1)
-        }?.parseAs<List<JsLinks>>().orEmpty().mapNotNull {
+            SERVERS_REGEX.find(script)?.groupValues?.get(1)
+        }
+        val serverLinks = servers?.parseAs<List<JsLinks>>().orEmpty().mapNotNull {
             val url = it.remote?.decodeBase64()?.utf8()?.trim() ?: return@mapNotNull null
             Triple(url, it.lang.getLang(), it.server.orEmpty())
         }
 
-        val htmlLinks = document.select("div.bg-servers a").map {
-            val serverId = it.attr("data-id")
-            val lang = it.attr("class").substringAfter("lg_").substringBefore(" ").toIntOrNull()?.getLang() ?: ""
-            val name = it.text()
-            val url = scriptServers
-                .substringAfter("video[$serverId] = '<iframe class=\"player_conte\" src=\"")
-                .substringBefore("\"")
-                .replace("/jkokru.php?u=", "http://ok.ru/videoembed/")
-                .replace("/jkvmixdrop.php?u=", "https://mixdrop.ag/e/")
-                .replace("/jksw.php?u=", "https://sfastwish.com/e/")
-                .replace("/jk.php?u=", "$baseUrl/")
-            Triple(url, lang, name)
-        }
-
-        return jsLinks + htmlLinks
+        return playerLinks + serverLinks
     }
 
     /*--------------------------------Video extractors------------------------------------*/
@@ -399,7 +341,7 @@ abstract class Jkanime :
             val server = Server.find(url, name)
             Hoster(
                 hosterUrl = url.toString(),
-                hosterName = "${server?.label ?: name.ifEmpty { url.host }} $lang".trim(),
+                hosterName = "${server?.label?.takeUnless { server.isPlayer } ?: name.ifEmpty { url.host }} $lang".trim(),
                 internalData = server?.name.orEmpty(),
             )
         }
@@ -422,10 +364,8 @@ abstract class Jkanime :
         val prefix = if (lang.isEmpty()) "" else "$lang "
         val server = Server.entries.firstOrNull { it.name == hoster.internalData }
         return when (server) {
-            Server.DESUKA -> jkanimeExtractor.desukaVideos(url, name)
+            Server.DESU, Server.MAGI, Server.TENGU, Server.DESUKA -> jkanimeExtractor.playerVideos(url, name)
             Server.NOZOMI -> jkanimeExtractor.nozomiVideos(url, name)
-            Server.DESU -> jkanimeExtractor.desuVideos(url, name)
-            Server.MAGI -> jkanimeExtractor.magiVideos(url, name)
             Server.MEDIAFIRE -> jkanimeExtractor.mediafireVideos(url, name)
             Server.OKRU -> okruExtractor.videosFromUrl(url, lang)
             Server.STREAMWISH -> streamWishExtractor.videosFromUrl(url) { "${prefix}StreamWish - $it" }
@@ -461,13 +401,6 @@ abstract class Jkanime :
             compareByDescending<Video> { quality in it.videoTitle }
                 .thenByDescending { QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
         )
-    }
-
-    private fun parseStatus(statusString: String): Int = when {
-        statusString.contains("Por estrenar") -> SAnime.ONGOING
-        statusString.contains("En emision") -> SAnime.ONGOING
-        statusString.contains("Concluido") -> SAnime.COMPLETED
-        else -> SAnime.UNKNOWN
     }
 
     override fun getFilterList() = AnimeFilterList(
