@@ -51,7 +51,7 @@ suspend fun Video.toSeekable(
 
 // The server passes the segments on as they are, so the player couldn't decrypt them
 private fun String.isUnencryptedFmp4() = "#EXT-X-MAP:" in this &&
-    lineSequence().none { it.startsWith("#EXT-X-KEY:") && "METHOD=NONE" !in it }
+    lineSequence().none { it.startsWith("#EXT-X-KEY:") && !it.startsWith("#EXT-X-KEY:METHOD=NONE") }
 
 // Callers may use short timeouts to give up on a dead host, but a slow segment mustn't stop playback
 private fun OkHttpClient.forStreaming() = newBuilder()
