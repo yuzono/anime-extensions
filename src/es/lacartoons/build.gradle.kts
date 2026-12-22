@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "LACartoons"
-    versionCode = 33
+    versionCode = 34
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -18,10 +18,7 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:okruextractor"))
-    implementation(project(":lib:streamwishextractor"))
     implementation(project(":lib:vidhideextractor"))
-    implementation(project(":lib:voeextractor"))
     implementation(project(":lib:youruploadextractor"))
     implementation(project(":lib:sendvidextractor"))
-    implementation(project(":lib:universalextractor"))
 }
