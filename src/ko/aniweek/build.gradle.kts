@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Aniweek"
-    versionCode = 22
+    versionCode = 23
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -17,5 +17,5 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:fireplayerextractor"))
 }

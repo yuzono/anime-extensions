@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Wiflix"
-    versionCode = 33
+    versionCode = 35
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "datalifeengine"

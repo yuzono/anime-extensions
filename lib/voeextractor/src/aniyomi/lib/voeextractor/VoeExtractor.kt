@@ -12,6 +12,7 @@ import keiyoushi.utils.UrlUtils
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Headers
 import okhttp3.OkHttpClient
@@ -62,8 +63,15 @@ class VoeExtractor(private val client: OkHttpClient, private val headers: Header
             ?.trim()?.substringAfter("[\"")?.substringBeforeLast("\"]") ?: return emptyList()
 
         val decryptedJson = decryptF7(encodedString) ?: return emptyList()
-        val m3u8 = decryptedJson["source"]?.jsonPrimitive?.content
-        val mp4 = decryptedJson["direct_access_url"]?.jsonPrimitive?.content
+        val m3u8 = decryptedJson["source"]?.jsonPrimitive?.contentOrNull
+        val mp4 = decryptedJson["direct_access_url"]?.jsonPrimitive?.contentOrNull
+        // Progressive MP4 copies of the stream, e.g. {"file": ".../engine/mp4/...", "type": "mp4", "label": "720"}.
+        val fallbackMp4s = (decryptedJson["fallback"] as? JsonArray).orEmpty().mapNotNull { fallback ->
+            val obj = fallback as? JsonObject ?: return@mapNotNull null
+            val file = obj["file"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            if (obj["type"]?.jsonPrimitive?.contentOrNull?.equals("mp4", ignoreCase = true) != true) return@mapNotNull null
+            file to obj["label"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        }
 
         var cleanPrefix = prefix.trim()
         if (cleanPrefix.startsWith("(") && cleanPrefix.endsWith(")")) {
@@ -87,6 +95,25 @@ class VoeExtractor(private val client: OkHttpClient, private val headers: Header
         }.getOrDefault(emptyList())
         val subHint = if (tracks.isNotEmpty()) " [CC ${tracks.size}]" else ""
 
+        val videoHeaders = headers.newBuilder().set("Referer", baseUrl).build()
+        fun mp4Title(resolution: String): String {
+            val base = if (displayPrefix == "VOE") "VOE:MP4 - $resolution" else "$displayPrefix - VOE MP4 - $resolution"
+            return base + subHint
+        }
+
+        // The HLS streams are fragmented MP4 that mpv cannot seek in ("Invalid NAL unit size" up to the end
+        // of the file), so the progressive MP4 copies come first; the HLS variants stay for other qualities
+        // and audio languages.
+        fallbackMp4s.mapTo(videoList) { (file, height) ->
+            Video(
+                videoUrl = file,
+                videoTitle = mp4Title(height?.let { playlistUtils.standardQuality(it.toString()) } ?: "Unknown quality"),
+                resolution = height,
+                headers = videoHeaders,
+                subtitleTracks = tracks,
+            )
+        }
+
         if (m3u8 != null) {
             try {
                 hlsPlaylistUtils.extractFromHls(
@@ -97,23 +124,22 @@ class VoeExtractor(private val client: OkHttpClient, private val headers: Header
                     },
                     subtitleList = tracks,
                 ).let { videoList.addAll(it) }
-            } catch (e: IOException) {
-                if (mp4.isNullOrBlank()) throw e
+            } catch (e: Exception) {
+                // Keep the MP4s found so far rather than failing the whole hoster.
+                if (videoList.isEmpty() && mp4.isNullOrBlank()) throw e
             }
         }
-        // The MP4 duplicates the top HLS variant, so it is only offered when HLS is unavailable.
+        // The direct download duplicates the top HLS variant, so it is only offered when nothing else is available.
         if (videoList.isNotEmpty()) return videoList
-        if (mp4 != null) {
-            val videoHeaders = headers.newBuilder().set("Referer", baseUrl).build()
+        if (!mp4.isNullOrBlank()) {
             val dimensions = mp4Dimensions(mp4, videoHeaders)
             val resolution = dimensions?.let { (width, height) -> "${playlistUtils.standardQuality(height.toString())} (${width}x$height)" }
                 ?: "Unknown quality"
-            val mp4Quality = if (displayPrefix == "VOE") "VOE:MP4 - $resolution" else "$displayPrefix - VOE MP4 - $resolution"
             videoList.add(
                 Video(
-                    url = mp4,
-                    quality = mp4Quality + subHint,
                     videoUrl = mp4,
+                    videoTitle = mp4Title(resolution),
+                    resolution = dimensions?.second,
                     headers = videoHeaders,
                     subtitleTracks = tracks,
                 ),

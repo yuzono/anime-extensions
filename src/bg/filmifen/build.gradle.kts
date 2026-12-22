@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "FilmiFen"
-    versionCode = 5
+    versionCode = 7
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

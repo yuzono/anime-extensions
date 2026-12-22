@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Anizm"
-    versionCode = 50
+    versionCode = 53
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
