@@ -192,24 +192,21 @@ abstract class AnimeIndo :
         }
 
         // The page only holds the first season
-        val seasons = document.select("button[wire:click^=updateSeason]")
-        if (seasons.size <= 1) return document.toEpisodeList().reversed()
+        if (document.select(SEASON_SELECTOR).size <= 1) return document.toEpisodeList().reversed()
 
-        val pages = try {
-            getSeasonPages(document)
+        return try {
+            getSeasonEpisodes(document)
         } catch (e: HttpException) {
             // The page's token expired: another request started a new session in the meantime
             if (e.code != 419) throw e
-            getSeasonPages(client.get(document.location(), CacheControl.FORCE_NETWORK).useAsJsoup())
-        }
-        return seasons.zip(pages)
-            .flatMap { (season, page) -> page.toEpisodeList("${season.text()} - ") }
-            .reversed()
+            getSeasonEpisodes(client.get(document.location(), CacheControl.FORCE_NETWORK).useAsJsoup())
+        }.reversed()
     }
 
-    private suspend fun getSeasonPages(document: Document): List<Document> {
+    private suspend fun getSeasonEpisodes(document: Document): List<SEpisode> {
+        val seasons = document.select(SEASON_SELECTOR)
         val snapshot = document.selectFirst("[wire:snapshot*=season-component]")!!.attr("wire:snapshot")
-        val components = document.select("button[wire:click^=updateSeason]").map { season ->
+        val components = seasons.map { season ->
             val id = season.attr("wire:click").substringAfter("'").substringBefore("'")
             LivewireComponentDto(
                 snapshot = snapshot,
@@ -219,10 +216,13 @@ abstract class AnimeIndo :
         }
         val token = document.selectFirst("meta[name=csrf-token]")!!.attr("content")
         val livewireHeaders = headers.newBuilder().set("X-Livewire", "").build()
-        return client.post("$baseUrl/livewire/update", livewireHeaders, LivewireRequestDto(token, components).toJsonRequestBody())
+        val results = client.post("$baseUrl/livewire/update", livewireHeaders, LivewireRequestDto(token, components).toJsonRequestBody())
             .parseAs<LivewireResponseDto>()
             .components
-            .map { Jsoup.parseBodyFragment(it.effects.html, baseUrl) }
+        check(results.size == seasons.size) { "Tidak semua season dimuat. Coba lagi" }
+        return seasons.zip(results).flatMap { (season, result) ->
+            Jsoup.parseBodyFragment(result.effects.html, baseUrl).toEpisodeList("${season.text()} - ")
+        }
     }
 
     private fun Document.toEpisodeList(prefix: String = ""): List<SEpisode> = select("div.relative.group:has(h3) > a[href*=/episode/]").map { link ->
@@ -266,13 +266,13 @@ abstract class AnimeIndo :
         val url = player.absUrl("src")
         if (player.normalName() == "source") return@withContext getDirectVideo(url, hoster.hosterName)
 
-        val httpUrl = url.toHttpUrlOrNull()
-        // Embeds that only have a fragment are redirect pages without a stream
-        if (httpUrl == null || httpUrl.encodedPath == "/") return@withContext emptyList()
+        val httpUrl = url.toHttpUrlOrNull() ?: return@withContext emptyList()
         // The site often files a player under another one's label
         val server = Server.fromHost(httpUrl.host) ?: Server.entries.first { it.title == hoster.hosterName }
+            // Unknown players that only have a fragment are redirect pages without a stream
+            .takeIf { httpUrl.encodedPath != "/" }
         when (server) {
-            Server.KURAMANIME, Server.ARCHIVE -> emptyList()
+            null, Server.KURAMANIME, Server.ARCHIVE -> emptyList()
             // The site also uses the /embed/<id>!<key> form
             Server.MEGA -> megaExtractor.videosFromUrl(if ('#' in url) url else url.replace('!', '#'))
             Server.BYSE -> filemoonExtractor.videosFromUrl(url, "Byse - ")
@@ -287,13 +287,19 @@ abstract class AnimeIndo :
 
     /** Many of the site's direct links are dead or play a short Kuramanime logo, so check the file before offering it. */
     private suspend fun getDirectVideo(url: String, name: String): List<Video> {
+        val fileName = url.toHttpUrl().pathSegments.last()
         val rangeHeaders = headers.newBuilder().set("Range", "bytes=0-0").build()
         val isAvailable = client.get(url, rangeHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { response ->
-            val size = response.header("Content-Range")?.substringAfter("/")?.toLongOrNull()
-            response.isSuccessful && (size == null || size > MAX_LOGO_SIZE)
+            val size = if (response.code == 206) {
+                response.header("Content-Range")?.substringAfter("/")?.toLongOrNull()
+            } else {
+                response.header("Content-Length")?.toLongOrNull()
+            }
+            val isFile = response.body.contentType()?.type != "text" && (size == null || size > MAX_LOGO_SIZE)
+            response.isSuccessful && (isFile || fileName.endsWith(".m3u8"))
         }
         if (!isAvailable) return emptyList()
-        val quality = QUALITY_REGEX.find(url.toHttpUrl().pathSegments.last())?.value
+        val quality = QUALITY_REGEX.find(fileName)?.value
         return listOf(Video(videoUrl = url, videoTitle = listOfNotNull(name, quality).joinToString(" - "), headers = headers))
     }
 
@@ -362,6 +368,7 @@ abstract class AnimeIndo :
 
     companion object {
         private val CURRENT_PATHS = listOf("/tv-show/", "/movie/")
+        private const val SEASON_SELECTOR = "button[wire:click^=updateSeason]"
         private const val WATCH_SELECTOR = "[wire:snapshot*=watch-component]"
 
         private val PATH_BREAKING_REGEX = Regex("[/%]+")
