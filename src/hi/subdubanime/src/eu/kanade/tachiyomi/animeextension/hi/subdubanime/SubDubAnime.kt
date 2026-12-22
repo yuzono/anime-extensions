@@ -19,6 +19,7 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
@@ -30,6 +31,7 @@ import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 
 @Source
 abstract class SubDubAnime :
@@ -59,6 +61,8 @@ abstract class SubDubAnime :
     }
 
     private val catalogMutex = Mutex()
+
+    @Volatile
     private var catalog: List<Title> = emptyList()
     private var catalogTime = 0L
 
@@ -71,6 +75,14 @@ abstract class SubDubAnime :
             catalogTime = now
         }
         catalog
+    }
+
+    private val listingCatalogs = ConcurrentHashMap<String, List<Title>>()
+
+    // Later pages keep the catalog the listing's first page used, so a refresh can't shift entries between pages.
+    private suspend fun getCatalog(listing: String, page: Int): List<Title> {
+        if (page > 1) listingCatalogs[listing]?.let { return it }
+        return getCatalog().also { listingCatalogs[listing] = it }
     }
 
     private fun Map<String, CatalogEntry>.toTitles(type: String): List<Title> = flatMap { (id, entry) ->
@@ -109,20 +121,20 @@ abstract class SubDubAnime :
 
     // =============================== Popular ==============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = getCatalog()
+    override suspend fun getPopularAnime(page: Int): AnimesPage = getCatalog("popular", page)
         .sortedWith(compareByDescending<Title> { it.rating }.thenByDescending { it.updated })
         .toPage(page)
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = getCatalog()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getCatalog("latest", page)
         .sortedByDescending { it.updated }
         .toPage(page)
 
     // =============================== Search ===============================
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        var titles = getCatalog()
+        var titles = getCatalog("search", page)
 
         val normalizedQuery = query.normalize()
         if (normalizedQuery.isNotEmpty()) {
@@ -196,7 +208,7 @@ abstract class SubDubAnime :
     // ============================== Episodes ==============================
 
     private fun Title.toEpisodes(): List<SEpisode> {
-        val date = dateFormat.tryParse(updated.takeIf { it.isNotEmpty() })
+        val date = synchronized(dateFormat) { dateFormat.tryParse(updated.takeIf { it.isNotEmpty() }) }
         if (season == null || info == null) {
             return listOf(
                 SEpisode.create().apply {
@@ -244,7 +256,15 @@ abstract class SubDubAnime :
         val season = parts.getOrNull(2)
         val number = parts.getOrNull(3)
 
-        val title = findTitle(if (season == null) "/$type/$id" else "/$type/$id/$season")
+        // The Rumble id is optional: a catalog failure must not hide the Blakite hoster.
+        val path = if (season == null) "/$type/$id" else "/$type/$id/$season"
+        val title = try {
+            findTitle(path)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            catalog.firstOrNull { it.path == path }
+        }
         val rid = if (number == null) title?.entry?.rid else title?.info?.rid?.get(number)
 
         val streamQuery = if (season == null || number == null) "tmdbId=$id" else "tmdbId=$id&id=$season-$number"
