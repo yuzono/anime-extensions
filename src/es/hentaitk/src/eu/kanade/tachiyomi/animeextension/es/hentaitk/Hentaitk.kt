@@ -149,7 +149,7 @@ abstract class Hentaitk :
             val server = Server.find(url)
             Hoster(
                 hosterUrl = url,
-                hosterName = server?.label ?: url.toHttpUrl().host.removePrefix("www.").substringBefore('.').replaceFirstChar { it.uppercase() },
+                hosterName = server?.label ?: hostName(url),
                 internalData = server?.name.orEmpty(),
             )
         }
@@ -167,6 +167,8 @@ abstract class Hentaitk :
 
     private fun Document.embedUrl(): String? = selectFirst(".embed-responsive-item iframe[src]")?.absUrl("src")?.takeIf { it.toHttpUrlOrNull() != null }
 
+    private fun hostName(url: String): String = url.toHttpUrlOrNull()?.host?.removePrefix("www.")?.substringBefore('.')?.replaceFirstChar { it.uppercase() } ?: "Servidor"
+
     private val okruExtractor by lazy { OkruExtractor(client) }
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
@@ -181,25 +183,36 @@ abstract class Hentaitk :
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val url = hoster.hosterUrl
-        return when (Server.entries.firstOrNull { it.name == hoster.internalData }) {
-            Server.OKRU -> okruExtractor.videosFromUrl(url)
-            Server.STREAMWISH -> streamWishExtractor.videosFromUrl(url) { "StreamWish - $it" }
-            Server.FILELIONS -> streamWishExtractor.videosFromUrl(url) { "FileLions - $it" }
-            Server.VIDHIDE -> vidHideExtractor.videosFromUrl(url) { "VidHide - $it" }
-            Server.VIDARA -> vidaraExtractor.videosFromUrl(url) { "Vidara - $it" }
-            Server.VOE -> withContext(Dispatchers.IO) { voeExtractor.videosFromUrl(url) }
-            Server.BYSE -> withContext(Dispatchers.IO) { filemoonExtractor.videosFromUrl(byseEmbedUrl(url), "Byse - ", headers) }
-            Server.LULU -> withContext(Dispatchers.IO) { luluExtractor.videosFromUrl(url, "") }
-            Server.DOOD -> withContext(Dispatchers.IO) { doodExtractor.videosFromUrl(url, "DoodStream") }
-            Server.YOURUPLOAD -> withContext(Dispatchers.IO) { yourUploadExtractor.videoFromUrl(url, headers) }
-            Server.STREAMTAPE -> withContext(Dispatchers.IO) { streamTapeExtractor.videosFromUrl(url, "StreamTape") }
-            null -> withContext(Dispatchers.IO) { universalExtractor.videosFromUrl(url, headers, prefix = "${hoster.hosterName} - ") }
-        }
+        return resolveVideos(url, hoster.internalData, hoster.hosterName).map { it.copy(internalData = url) }
+    }
+
+    // Re-resolve an expired stream URL by re-running the extractor on the stored embed URL
+    override suspend fun fetchResolvedVideo(video: Video): Video? {
+        val embedUrl = video.internalData.takeIf { it.isNotBlank() } ?: return null
+        val server = Server.find(embedUrl)
+        val fresh = resolveVideos(embedUrl, server?.name.orEmpty(), server?.label ?: hostName(embedUrl))
+        return (fresh.firstOrNull { it.videoTitle == video.videoTitle } ?: fresh.firstOrNull())
+            ?.copy(internalData = embedUrl)
+    }
+
+    private suspend fun resolveVideos(url: String, serverName: String, hosterName: String): List<Video> = when (Server.entries.firstOrNull { it.name == serverName }) {
+        Server.OKRU -> okruExtractor.videosFromUrl(url)
+        Server.STREAMWISH -> streamWishExtractor.videosFromUrl(url) { "StreamWish - $it" }
+        Server.FILELIONS -> streamWishExtractor.videosFromUrl(url) { "FileLions - $it" }
+        Server.VIDHIDE -> vidHideExtractor.videosFromUrl(url) { "VidHide - $it" }
+        Server.VIDARA -> vidaraExtractor.videosFromUrl(url) { "Vidara - $it" }
+        Server.VOE -> withContext(Dispatchers.IO) { voeExtractor.videosFromUrl(url) }
+        Server.BYSE -> withContext(Dispatchers.IO) { filemoonExtractor.videosFromUrl(byseEmbedUrl(url), "Byse - ", headers) }
+        Server.LULU -> withContext(Dispatchers.IO) { luluExtractor.videosFromUrl(url, "") }
+        Server.DOOD -> withContext(Dispatchers.IO) { doodExtractor.videosFromUrl(url, "DoodStream") }
+        Server.YOURUPLOAD -> withContext(Dispatchers.IO) { yourUploadExtractor.videoFromUrl(url, headers) }
+        Server.STREAMTAPE -> withContext(Dispatchers.IO) { streamTapeExtractor.videosFromUrl(url, "StreamTape") }
+        null -> withContext(Dispatchers.IO) { universalExtractor.videosFromUrl(url, headers, prefix = "$hosterName - ") }
     }
 
     // Byse only plays from its embed page (/e/<id>)
     private fun byseEmbedUrl(url: String): String {
-        val httpUrl = url.toHttpUrl()
+        val httpUrl = url.toHttpUrlOrNull() ?: return url
         val id = httpUrl.pathSegments.lastOrNull { it.isNotEmpty() } ?: return url
         return httpUrl.newBuilder().encodedPath("/e/$id").query(null).build().toString()
     }
@@ -351,7 +364,6 @@ abstract class Hentaitk :
     private open class UriPartFilter(displayName: String, val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
         fun toUriPart() = vals[state].second
     }
-
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addListPreference(
