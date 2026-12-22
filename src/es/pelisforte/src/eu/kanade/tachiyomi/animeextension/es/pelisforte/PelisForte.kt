@@ -209,7 +209,7 @@ abstract class PelisForte :
         val animes = client.get(getAnimeUrl(anime)).useAsJsoup()
             .select(".owl-carousel article.movies")
             .toSAnimeList()
-        return if (animes.isEmpty()) emptyList() else listOf(Related("Películas recomendadas", animes))
+        return if (animes.isEmpty()) emptyList() else listOf(Related("Recomendadas", animes))
     }
 
     // ============================== Hosters ===============================
