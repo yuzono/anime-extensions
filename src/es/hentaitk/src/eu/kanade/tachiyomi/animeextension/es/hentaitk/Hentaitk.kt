@@ -81,15 +81,17 @@ abstract class Hentaitk :
 
     // Thumbnails are lazy-loaded: src is a placeholder and the real image is in data-srcset/data-src
     private fun imageUrl(element: Element): String? {
-        val largest = element.attr("data-srcset").split(",").mapNotNull { candidate ->
-            val parts = candidate.trim().split(" ")
-            val width = parts.getOrNull(1)?.removeSuffix("w")?.toIntOrNull() ?: return@mapNotNull null
-            parts[0] to width
-        }.maxByOrNull { it.second }?.first
+        val largest = srcsetUrl(element.attr("data-srcset")) ?: srcsetUrl(element.attr("srcset"))
         return largest
             ?: element.absUrl("data-src").ifEmpty { null }
             ?: element.absUrl("src").takeUnless { it.isEmpty() || it.startsWith("data:") }
     }
+
+    private fun srcsetUrl(srcset: String): String? = srcset.split(",").mapNotNull { candidate ->
+        val parts = candidate.trim().split(WHITESPACE_REGEX)
+        val width = parts.getOrNull(1)?.removeSuffix("w")?.toIntOrNull() ?: return@mapNotNull null
+        parts[0] to width
+    }.maxByOrNull { it.second }?.first
 
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
@@ -130,19 +132,19 @@ abstract class Hentaitk :
         val tapes = document.select(".post-tape a.page-link")
         // Each tape (player tab) is its own page holding one embed
         val embeds = if (tapes.isEmpty()) {
-            listOfNotNull(document.embedUrl())
+            document.embedUrls()
         } else {
             coroutineScope {
                 tapes.map { tape ->
                     async {
                         if (tape.hasClass("current")) {
-                            document.embedUrl()
+                            document.embedUrls()
                         } else {
-                            runCatching { client.get(tape.absUrl("href")).useAsJsoup().embedUrl() }.getOrNull()
+                            runCatching { client.get(tape.absUrl("href")).useAsJsoup().embedUrls() }.getOrDefault(emptyList())
                         }
                     }
-                }.awaitAll()
-            }.filterNotNull().distinct()
+                }.awaitAll().flatten()
+            }.distinct()
         }
 
         val hosters = embeds.map { url ->
@@ -165,7 +167,9 @@ abstract class Hentaitk :
         }
     }
 
-    private fun Document.embedUrl(): String? = selectFirst(".embed-responsive-item iframe[src]")?.absUrl("src")?.takeIf { it.toHttpUrlOrNull() != null }
+    private fun Document.embedUrls(): List<String> = select(".embed-responsive-item iframe[src]")
+        .mapNotNull { it.absUrl("src").takeIf { url -> url.toHttpUrlOrNull() != null } }
+        .distinct()
 
     private fun hostName(url: String): String = url.toHttpUrlOrNull()?.host?.removePrefix("www.")?.substringBefore('.')?.replaceFirstChar { it.uppercase() } ?: "Servidor"
 
@@ -192,7 +196,7 @@ abstract class Hentaitk :
         val server = Server.find(embedUrl)
         val fresh = resolveVideos(embedUrl, server?.name.orEmpty(), server?.label ?: hostName(embedUrl))
         return (fresh.firstOrNull { it.videoTitle == video.videoTitle } ?: fresh.firstOrNull())
-            ?.copy(internalData = embedUrl)
+            ?.copy(internalData = embedUrl, initialized = true)
     }
 
     private suspend fun resolveVideos(url: String, serverName: String, hosterName: String): List<Video> = when (Server.entries.firstOrNull { it.name == serverName }) {
@@ -384,7 +388,7 @@ abstract class Hentaitk :
         )
     }
 
-    private enum class Server(val label: String, val hosts: List<String>) {
+    private enum class Server(val label: String, val hosts: List<String>, val urlMarkers: List<String> = emptyList()) {
         VIDARA("Vidara", listOf("vidara")),
         BYSE("Byse", listOf("byse", "filemoon")),
         LULU("Lulu", listOf("lulu", "luplaylu", "lplaygo")),
@@ -394,14 +398,17 @@ abstract class Hentaitk :
         STREAMWISH("StreamWish", listOf("wish")),
         VOE("Voe", listOf("voe.sx", "voe")),
         OKRU("Okru", listOf("ok.ru", "okru")),
-        YOURUPLOAD("YourUpload", listOf("yourupload")),
+        YOURUPLOAD("YourUpload", listOf("yourupload"), listOf("upload")),
         STREAMTAPE("StreamTape", listOf("streamtape", "stape")),
         ;
 
         companion object {
             fun find(url: String): Server? {
                 val host = url.toHttpUrlOrNull()?.host ?: return null
-                return entries.firstOrNull { server -> server.hosts.any { it in host } }
+                val lowerUrl = url.lowercase()
+                return entries.firstOrNull { server ->
+                    server.hosts.any { it in host } || server.urlMarkers.any { it in lowerUrl }
+                }
             }
         }
     }
@@ -418,5 +425,6 @@ abstract class Hentaitk :
         private val QUALITY_LIST = listOf("1080", "720", "480", "360")
 
         private val QUALITY_REGEX = Regex("""(\d+)p""")
+        private val WHITESPACE_REGEX = Regex("""\s+""")
     }
 }
