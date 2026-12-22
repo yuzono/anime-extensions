@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Animejl"
-    versionCode = 27
+    versionCode = 30
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 

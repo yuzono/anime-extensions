@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "ChineseAnime"
-    versionCode = 31
+    versionCode = 32
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "animestream"

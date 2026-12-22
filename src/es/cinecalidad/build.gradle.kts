@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "CineCalidad"
-    versionCode = 44
+    versionCode = 47
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

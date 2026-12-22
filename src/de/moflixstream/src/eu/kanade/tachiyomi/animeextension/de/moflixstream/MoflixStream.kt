@@ -141,7 +141,13 @@ abstract class MoflixStream :
         )
     }
 
-    private suspend fun fetchTitle(id: String) = client.get("$apiUrl/titles/$id?load=genres,seasons,primaryVideo").parseAs<TitlePageDto>()
+    private suspend fun fetchTitle(id: String): TitlePageDto {
+        val url = "$apiUrl/titles".toHttpUrl().newBuilder()
+            .addPathSegment(id)
+            .addQueryParameter("load", "genres,seasons,primaryVideo")
+            .build()
+        return client.get(url).parseAs<TitlePageDto>()
+    }
 
     // ============================== Episodes ==============================
     override fun getEpisodeUrl(episode: SEpisode): String {
@@ -276,13 +282,19 @@ abstract class MoflixStream :
         UQLOAD("uqload", "Uqload"),
     }
 
-    // The API names every embed "Mirror <n>", so the server is told apart by its host.
-    private fun serverOf(host: String): Server? = when {
-        "vidara" in host -> Server.VIDARA
-        host == "moflix-stream.link" || "byse" in host || "filemoon" in host -> Server.BYSE
-        "streamtape" in host -> Server.STREAMTAPE
-        "uqload" in host -> Server.UQLOAD
-        else -> null
+    // The API names every embed "Mirror <n>", so the server is told apart by its host. Match the
+    // start of the domain name (the label before the TLD): Byse and Streamtape rotate hosts such as
+    // bysezejataos.com, while a lookalike subdomain such as vidara.example.com must not count.
+    private fun serverOf(host: String): Server? {
+        if (host == "moflix-stream.link") return Server.BYSE
+        val domain = host.substringBeforeLast('.').substringAfterLast('.')
+        return when {
+            domain.startsWith("vidara") -> Server.VIDARA
+            domain.startsWith("byse") || domain.startsWith("filemoon") -> Server.BYSE
+            domain.startsWith("streamtape") -> Server.STREAMTAPE
+            domain.startsWith("uqload") -> Server.UQLOAD
+            else -> null
+        }
     }
 
     // ============================== Settings ==============================

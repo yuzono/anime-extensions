@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "BLZone"
-    versionCode = 16
+    versionCode = 18
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
