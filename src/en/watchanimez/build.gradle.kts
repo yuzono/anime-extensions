@@ -6,22 +6,22 @@ plugins {
 
 yuzono {
     name = "WatchAnimeZ"
-    versionCode = 11
-    contentWarning = ContentWarning.SAFE
+    versionCode = 1
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "en"
         baseUrl = "https://watchanimez.me"
     }
+
+    deeplink {
+        path("/anime/..*")
+        path("/watch/..*")
+    }
 }
 
 dependencies {
-    implementation(project(":lib:episodemetadatafetcher"))
-    implementation(project(":lib:unpacker"))
-    implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:byseextractor"))
-    implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:megaplayextractor"))
     implementation(project(":lib:voeextractor"))
-    implementation(project(":lib:vidmolyextractor"))
 }
