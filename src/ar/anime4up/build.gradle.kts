@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Anime4up"
-    versionCode = 83
+    versionCode = 84
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

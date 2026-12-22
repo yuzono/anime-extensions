@@ -26,6 +26,6 @@ dependencies {
 }
 
 yuzono {
-    baseVersionCode = 15
+    baseVersionCode = 16
     libVersion = "16"
 }
