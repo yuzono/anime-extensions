@@ -6,21 +6,28 @@ plugins {
 
 yuzono {
     name = "AnimeIndo"
-    versionCode = 26
+    versionCode = 37
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
-    theme = "animestream"
 
     source {
         lang = "id"
         baseUrl = "https://animeindo.skin"
     }
+
+    deeplink {
+        path("/tv-show/..*")
+        path("/movie/..*")
+        path("/episode/..*")
+    }
 }
 
 dependencies {
-    implementation(project(":lib:mp4uploadextractor"))
-    implementation(project(":lib:gdriveplayerextractor"))
+    implementation(project(":lib:dailymotionextractor"))
+    implementation(project(":lib:doodextractor"))
+    implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:megaextractor"))
     implementation(project(":lib:streamtapeextractor"))
-    implementation(project(":lib:youruploadextractor"))
-    implementation(project(":lib:okruextractor"))
+    implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:vidhideextractor"))
 }
