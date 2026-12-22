@@ -262,11 +262,19 @@ abstract class AnimeIndo :
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val document = client.get(hoster.hosterUrl).useAsJsoup()
-        val url = document.selectFirst("iframe[src], source[src]")?.absUrl("src").orEmpty()
-        if (url.isEmpty()) return@withContext emptyList()
-        when (Server.entries.first { it.title == hoster.hosterName }) {
-            Server.KURAMANIME, Server.ARCHIVE -> getDirectVideo(url, hoster.hosterName)
-            Server.MEGA -> megaExtractor.videosFromUrl(url)
+        val player = document.selectFirst("iframe[src], source[src]") ?: return@withContext emptyList()
+        val url = player.absUrl("src")
+        if (player.normalName() == "source") return@withContext getDirectVideo(url, hoster.hosterName)
+
+        val httpUrl = url.toHttpUrlOrNull()
+        // Embeds that only have a fragment are redirect pages without a stream
+        if (httpUrl == null || httpUrl.encodedPath == "/") return@withContext emptyList()
+        // The site often files a player under another one's label
+        val server = Server.fromHost(httpUrl.host) ?: Server.entries.first { it.title == hoster.hosterName }
+        when (server) {
+            Server.KURAMANIME, Server.ARCHIVE -> emptyList()
+            // The site also uses the /embed/<id>!<key> form
+            Server.MEGA -> megaExtractor.videosFromUrl(if ('#' in url) url else url.replace('!', '#'))
             Server.BYSE -> filemoonExtractor.videosFromUrl(url, "Byse - ")
             Server.DAILYMOTION -> dailymotionExtractor.videosFromUrl(url)
             Server.DOODSTREAM -> doodExtractor.videosFromUrl(url)
@@ -277,10 +285,13 @@ abstract class AnimeIndo :
         }
     }
 
-    /** Many of the site's direct links are dead or cut short, so ask for the first byte before offering one. */
+    /** Many of the site's direct links are dead or play a short Kuramanime logo, so check the file before offering it. */
     private suspend fun getDirectVideo(url: String, name: String): List<Video> {
         val rangeHeaders = headers.newBuilder().set("Range", "bytes=0-0").build()
-        val isAvailable = client.get(url, rangeHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { it.isSuccessful }
+        val isAvailable = client.get(url, rangeHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { response ->
+            val size = response.header("Content-Range")?.substringAfter("/")?.toLongOrNull()
+            response.isSuccessful && (size == null || size > MAX_LOGO_SIZE)
+        }
         if (!isAvailable) return emptyList()
         val quality = QUALITY_REGEX.find(url.toHttpUrl().pathSegments.last())?.value
         return listOf(Video(videoUrl = url, videoTitle = listOfNotNull(name, quality).joinToString(" - "), headers = headers))
@@ -303,21 +314,23 @@ abstract class AnimeIndo :
     }
 
     // In the order they are offered. The labels are the site's own names for its players
-    private enum class Server(val title: String, private vararg val labels: String) {
-        KURAMANIME("Kuramanime", "KUMA"),
-        ARCHIVE("Archive", "ARC"),
-        BYSE("Byse", "FM"),
-        MEGA("Mega", "MEGA", "MG"),
-        DAILYMOTION("Dailymotion", "DM"),
-        DOODSTREAM("DoodStream", "DS"),
-        STREAMWISH("StreamWish", "SW"),
-        VIDGUARD("VidGuard", "LS"),
-        VIDHIDE("VidHide", "FL"),
-        STREAMTAPE("Streamtape", "ST"),
+    private enum class Server(val title: String, private val labels: List<String>, private val hosts: List<String> = emptyList()) {
+        KURAMANIME("Kuramanime", listOf("KUMA")),
+        ARCHIVE("Archive", listOf("ARC")),
+        BYSE("Byse", listOf("FM"), listOf("byse", "filemoon", "sunrong")),
+        MEGA("Mega", listOf("MEGA", "MG"), listOf("mega.nz")),
+        DAILYMOTION("Dailymotion", listOf("DM"), listOf("dailymotion")),
+        DOODSTREAM("DoodStream", listOf("DS"), listOf("dood", "d0o0d", "myvidplay", "playmogo")),
+        STREAMWISH("StreamWish", listOf("SW"), listOf("streamwish", "obeywish", "ghbrisk")),
+        VIDGUARD("VidGuard", listOf("LS"), listOf("vidguard", "listeamed")),
+        VIDHIDE("VidHide", listOf("FL"), listOf("vidhide")),
+        STREAMTAPE("Streamtape", listOf("ST"), listOf("streamtape")),
         ;
 
         companion object {
             fun fromLabel(label: String): Server? = entries.firstOrNull { label in it.labels }
+
+            fun fromHost(host: String): Server? = entries.firstOrNull { server -> server.hosts.any { it in host } }
         }
     }
 
@@ -355,6 +368,9 @@ abstract class AnimeIndo :
         private val RELEASE_DATE_REGEX = Regex("""\d{1,2} \S+, \d{4}""")
         private val UNNAMED_EPISODE_REGEX = Regex("""Episode \d+""")
         private val QUALITY_REGEX = Regex("""\d{3,4}p""")
+
+        // The logo is 3.9 MB, and episodes are over 100 MB
+        private const val MAX_LOGO_SIZE = 5_000_000L
 
         private const val PREF_SERVER_KEY = "preferred_server"
         private val PREF_SERVER_DEFAULT = Server.KURAMANIME.title
