@@ -6,7 +6,8 @@ plugins {
 
 yuzono {
     name = "ANIMOTVSLASH"
-    versionCode = 12
+    theme = "animestream"
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -19,9 +20,14 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:abyssextractor"))
+    implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:hlsdash"))
+    implementation(project(":lib:megaplayextractor"))
+    implementation(project(":lib:mp4uploadextractor"))
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:filemoonextractor"))
-    implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:vidaraextractor"))
+    implementation(project(":lib:vidhideextractor"))
+    implementation(project(":lib:vidmolyextractor"))
 }

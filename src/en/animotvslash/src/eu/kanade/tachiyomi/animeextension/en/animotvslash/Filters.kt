@@ -1,102 +1,123 @@
 package eu.kanade.tachiyomi.animeextension.en.animotvslash
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
-import java.util.Calendar
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.parseAs
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl
+import org.jsoup.nodes.Document
 
-object Filters {
+/** The choices only the site's own filter form lists. */
+class SiteFilters(
+    private val genres: List<Option>,
+    private val seasons: List<Option>,
+    private val studios: List<Option>,
+) {
+    class Option(val name: String, val slug: String)
 
-    class TypeFilter :
-        UriPartFilter(
-            "Type",
-            arrayOf(
-                Pair("All", ""),
-                Pair("TV Series", "series"),
-                Pair("Movie", "movies"),
-                Pair("OVA", "ova"),
-                Pair("ONA", "ona"),
-                Pair("Special", "special"),
-            ),
-        )
+    fun toFilters(): List<AnimeFilter<*>> = listOf(
+        GenreFilter(genres),
+        SeasonFilter(listOf(Option("Any", "")) + seasons),
+        StudioFilter(studios),
+    )
 
-    class StatusFilter :
-        UriPartFilter(
-            "Status",
-            arrayOf(
-                Pair("All", ""),
-                Pair("Ongoing", "ongoing"),
-                Pair("Completed", "completed"),
-            ),
-        )
-
-    class OrderFilter :
-        UriPartFilter(
-            "Order By",
-            arrayOf(
-                Pair("Latest Update", "update"),
-                Pair("Popularity", "popular"),
-                Pair("Title", "title"),
-                Pair("Recently Added", "latest"),
-            ),
-        )
-
-    class YearFilter :
-        UriPartFilter(
-            "Year",
-            YEARS,
-        ) {
-        companion object {
-            private val CURRENT_YEAR by lazy {
-                Calendar.getInstance().get(Calendar.YEAR)
+    companion object {
+        fun from(document: Document): SiteFilters? {
+            val form = document.selectFirst("form.abf") ?: return null
+            val genres = form.select("input[name=\"genre[]\"]").mapNotNull { input ->
+                val name = input.parent()?.selectFirst("span")?.text() ?: return@mapNotNull null
+                Option(name, input.attr("value"))
             }
 
-            private val YEARS = buildList {
-                add(Pair("All", ""))
-                addAll((CURRENT_YEAR downTo 1970).map { Pair(it.toString(), it.toString()) })
-            }.toTypedArray()
+            // [["fall-2026","FALL 2026",60],...]
+            fun options(field: String) = form.selectFirst("div[data-name=\"$field\"]")
+                ?.parent()?.selectFirst("script.abf-data")?.data()
+                ?.parseAs<List<JsonArray>>().orEmpty()
+                .map { (slug, name) -> Option((name as JsonPrimitive).content, (slug as JsonPrimitive).content) }
+
+            val seasons = options("season[]")
+                .map { Option(it.name.lowercase().replaceFirstChar(Char::uppercase), it.slug) }
+                .sortedWith(
+                    compareByDescending<Option> { it.slug.substringAfterLast('-').toIntOrNull() ?: 0 }
+                        .thenByDescending { SEASONS.indexOf(it.slug.substringBefore('-')) },
+                )
+            return SiteFilters(genres, seasons, options("studio[]"))
         }
+
+        private val SEASONS = listOf("winter", "spring", "summer", "fall")
     }
+}
 
-    class GenreCheckBox(name: String, val id: String) : AnimeFilter.CheckBox(name, false)
+private class Genre(name: String, val slug: String) : AnimeFilter.CheckBox(name)
 
-    class GenreFilter :
-        AnimeFilter.Group<AnimeFilter.CheckBox>(
-            "Genres",
-            GENRES.map { GenreCheckBox(it.first, it.second) },
-        ) {
-        fun selectedGenres(): List<String> = state.filter { it.state }.map { (it as GenreCheckBox).id }
+private class GenreFilter(genres: List<SiteFilters.Option>) : AnimeFilter.Group<Genre>("Genres", genres.map { Genre(it.name, it.slug) })
 
-        companion object {
-            private val GENRES = listOf(
-                Pair("Action", "action"),
-                Pair("Adventure", "adventure"),
-                Pair("Comedy", "comedy"),
-                Pair("Drama", "drama"),
-                Pair("Fantasy", "fantasy"),
-                Pair("Horror", "horror"),
-                Pair("Music", "music"),
-                Pair("Mystery", "mystery"),
-                Pair("Psychological", "psychological"),
-                Pair("Romance", "romance"),
-                Pair("Sci-Fi", "sci-fi"),
-                Pair("Seinen", "seinen"),
-                Pair("Shojo", "shojo"),
-                Pair("Shonen", "shonen"),
-                Pair("Slice of Life", "slice-of-life"),
-                Pair("Sports", "sports"),
-                Pair("Supernatural", "supernatural"),
-                Pair("Thriller", "thriller"),
-            )
+private class SeasonFilter(private val seasons: List<SiteFilters.Option>) : AnimeFilter.Select<String>("Season", seasons.map { it.name }.toTypedArray()) {
+    val slug get() = seasons[state].slug
+}
+
+// They all go in the url
+private const val MAX_STUDIOS = 30
+
+/** There are over 1600 studios, too many for a list. */
+private class StudioFilter(private val studios: List<SiteFilters.Option>) : AnimeFilter.Text("Studio") {
+    val slugs: List<String>
+        get() {
+            val name = state.trim().ifEmpty { return emptyList() }
+            val matches = studios.filter { it.name.equals(name, ignoreCase = true) }
+                .ifEmpty { studios.filter { it.name.contains(name, ignoreCase = true) } }
+            if (matches.isEmpty()) throw Exception("No studio named \"$name\"")
+            return matches.take(MAX_STUDIOS).map { it.slug }
         }
-    }
+}
 
-    open class UriPartFilter(
-        displayName: String,
-        private val vals: Array<Pair<String, String>>,
-    ) : AnimeFilter.Select<String>(
-        displayName,
-        vals.map { it.first }.toTypedArray(),
-    ) {
-        fun toUriPart() = vals[state].second
-        fun isDefault() = state == 0
-    }
+private open class QueryFilter(
+    name: String,
+    val parameter: String,
+    private val options: List<Pair<String, String>>,
+) : AnimeFilter.Select<String>(name, options.map { it.first }.toTypedArray()) {
+    val value get() = options[state].second
+}
+
+private class StatusFilter : QueryFilter("Status", "status", anyOf("Ongoing", "Completed", "Upcoming", "Hiatus"))
+
+private class TypeFilter : QueryFilter("Type", "type", anyOf("TV", "Movie", "OVA", "ONA", "Special", "Live Action", "Music"))
+
+private class LanguageFilter : QueryFilter("Language", "sub", anyOf("Sub", "Dub", "RAW"))
+
+private class OrderFilter :
+    QueryFilter(
+        "Order by",
+        "order",
+        listOf(
+            "Popular" to "popular",
+            "Latest update" to "update",
+            "Latest added" to "latest",
+            "Rating" to "rating",
+            "A-Z" to "",
+            "Z-A" to "titlereverse",
+        ),
+    )
+
+private fun anyOf(vararg values: String) = listOf("Any" to "") + values.map { it to it }
+
+internal fun filterList(siteFilters: SiteFilters?) = AnimeFilterList(
+    listOf(OrderFilter(), StatusFilter(), TypeFilter(), LanguageFilter()) +
+        (siteFilters?.toFilters() ?: listOf(AnimeFilter.Header("Press 'Reset' for genres, seasons and studios"))),
+)
+
+internal fun HttpUrl.Builder.addFilters(filters: AnimeFilterList) = apply {
+    filters.firstInstanceOrNull<GenreFilter>()?.state
+        ?.filter { it.state }
+        ?.forEach { addQueryParameter("genre[]", it.slug) }
+    filters.firstInstanceOrNull<SeasonFilter>()?.slug
+        ?.takeIf(String::isNotEmpty)
+        ?.let { addQueryParameter("season[]", it) }
+    filters.firstInstanceOrNull<StudioFilter>()?.slugs
+        ?.forEach { addQueryParameter("studio[]", it) }
+    filters.filterIsInstance<QueryFilter>()
+        .filter { it.value.isNotEmpty() }
+        .forEach { addQueryParameter(it.parameter, it.value) }
 }
