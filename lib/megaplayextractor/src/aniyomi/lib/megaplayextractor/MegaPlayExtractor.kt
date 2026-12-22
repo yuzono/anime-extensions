@@ -81,7 +81,10 @@ class MegaPlayExtractor(private val client: OkHttpClient) {
             ?: throw Exception("Failed to decrypt/find MegaPlay source")
 
         val tracks = sourcesDto.tracks
-            ?.filter { it.label.isNotBlank() }
+            ?.filter { it.label.isNotBlank() && it.kind != THUMBNAILS_KIND }
+            // Styled ASS over VTT for the same language; a language in one format only stays
+            ?.sortedByDescending { it.file.substringBefore('?').endsWith(".ass", ignoreCase = true) }
+            ?.distinctBy { it.label.lowercase() }
             ?.map { Track(it.file, it.label) }
             .orEmpty()
 
@@ -139,6 +142,8 @@ class MegaPlayExtractor(private val client: OkHttpClient) {
 
         val urlBuilder = base.toHttpUrl().newBuilder()
             .addQueryParameter("id", id)
+            // Adds the ASS tracks to the subtitle list
+            .addQueryParameter("st", "other")
 
         try {
             val original = embedUrl.toHttpUrl()
@@ -240,6 +245,7 @@ class MegaPlayExtractor(private val client: OkHttpClient) {
     private class MegaPlayTrackDto(
         val file: String,
         val label: String = "",
+        val kind: String = "",
     )
 
     @Serializable
@@ -270,6 +276,7 @@ class MegaPlayExtractor(private val client: OkHttpClient) {
     companion object {
         private const val TAG = "MegaPlayExtractor"
         private const val DEFAULT_HOST = "megaplay.buzz"
+        private const val THUMBNAILS_KIND = "thumbnails"
 
         private const val AES_KEY = "i?LMTAx0Q6,:}50U"
         private const val AES_IV = "W0;27ToaUpl_P%'c"
