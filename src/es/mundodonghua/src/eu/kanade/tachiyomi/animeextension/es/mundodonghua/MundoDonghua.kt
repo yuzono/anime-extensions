@@ -245,8 +245,10 @@ abstract class MundoDonghua :
     override suspend fun fetchResolvedVideo(video: Video): Video? {
         if (video.initialized || video.internalData != Server.DMPRO.name) return video
         val videoHeaders = video.headers ?: headers
-        val isFmp4 = "#EXT-X-MAP:" in client.get(video.videoUrl, videoHeaders).bodyString()
-        if (!isFmp4) return video.copy(initialized = true)
+        val playlist = client.get(video.videoUrl, videoHeaders).bodyString()
+        // The proxy's error page is listed as a video too
+        if (!playlist.startsWith("#EXTM3U")) return null
+        if ("#EXT-X-MAP:" !in playlist) return video.copy(initialized = true)
         return video.copy(
             videoUrl = HlsDashServer.register(client, videoHeaders, video.videoUrl, video.audioTracks.firstOrNull()?.url),
             audioTracks = emptyList(),
@@ -267,18 +269,20 @@ abstract class MundoDonghua :
     private val preferredServer get() = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
     private val preferredQuality get() = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
 
-    /** The quality setting used to hold both, as in "Filemoon:1080p" or "VoeCDN". */
+    /** The quality setting used to hold both, as in "Filemoon:1080p", or "VoeCDN" by default. */
     private fun SharedPreferences.migrateOldQuality() {
         val old = getString(PREF_QUALITY_KEY, null) ?: return
         if (old in QUALITIES) return
         val quality = old.substringAfter(':').removeSuffix("p")
         edit().apply {
             putString(PREF_QUALITY_KEY, quality.takeIf { it in QUALITIES } ?: PREF_QUALITY_DEFAULT)
-            SERVERS.firstOrNull { old.startsWith(it) }?.let { putString(PREF_SERVER_KEY, it) }
+            SERVERS.firstOrNull { old.startsWith("$it:") }?.let { putString(PREF_SERVER_KEY, it) }
         }.apply()
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        // The settings can be opened before anything else reads them
+        preferences.migrateOldQuality()
         screen.addListPreference(
             key = PREF_SERVER_KEY,
             default = PREF_SERVER_DEFAULT,
