@@ -6,7 +6,6 @@ dependencies {
     api(project(":lib:abyssextractor"))
     api(project(":lib:filemoonextractor"))
     api(project(":lib:fireplayerextractor"))
-    api(project(":lib:playlistutils"))
     api(project(":lib:vidmolyextractor"))
 }
 
