@@ -16,6 +16,7 @@ import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -27,7 +28,15 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-class VidHideExtractor(private val client: OkHttpClient, private val headers: Headers) {
+/**
+ * @param streamInterceptor adds the EarnVids player's `tiktok` streams, which only play through it.
+ * They are much faster than its plain ones. The source must also list it in `streamInterceptors`.
+ */
+class VidHideExtractor(
+    private val client: OkHttpClient,
+    private val headers: Headers,
+    private val streamInterceptor: VidHideStreamInterceptor? = null,
+) {
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private val json = Json {
@@ -106,11 +115,16 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
             return emptyList()
         }
 
-        // The `tiktok` and `tiktok_alt` playlists serve MPEG-TS segments behind an image header,
-        // which the app's player can't read, so only the plain sources are kept
+        // The `tiktok` playlists serve MPEG-TS segments behind an image header, which the app's player
+        // can't read without the interceptor. `tiktok_alt` lists the same segments.
+        val tiktokUrls = if (streamInterceptor == null) {
+            emptyList()
+        } else {
+            listOfNotNull(stream.tiktok, stream.tiktokAlt).mapNotNull { it.toHttpUrlOrNull() }
+        }
         val hlsUrl = stream.hls?.takeIf(String::isNotBlank)
         val directUrl = stream.direct?.takeIf { it.toHttpUrlOrNull() != null && it != hlsUrl }
-        if (hlsUrl == null && directUrl == null) return emptyList()
+        if (tiktokUrls.isEmpty() && hlsUrl == null && directUrl == null) return emptyList()
 
         val subtitleList = try {
             client.newCall(GET("$origin/api/stream?s=$slug", apiHeaders)).await()
@@ -128,22 +142,15 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
         }
 
         val referer = "$origin/"
+        val tiktokVideos = tiktokUrls.firstNotNullOfOrNull { url ->
+            extractHls(url.toString(), referer, subtitleList) { quality -> videoNameGen("$quality (tiktok)") }
+                // Not a master playlist, so an error page
+                .filter { it.videoUrl != url.toString() }
+                .ifEmpty { null }
+        }.orEmpty()
+        streamInterceptor?.addPlaylists(tiktokVideos)
         val hlsVideos = hlsUrl?.let { url ->
-            try {
-                // The playlist is fetched with blocking calls
-                withContext(Dispatchers.IO) {
-                    playlistUtils.extractFromHls(
-                        url,
-                        referer = referer,
-                        videoNameGen = { quality -> videoNameGen("$quality (hls)") },
-                        subtitleList = subtitleList,
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
+            extractHls(url, referer, subtitleList) { quality -> videoNameGen("$quality (hls)") }
         }.orEmpty()
         // A direct file is played as is: fetching it here, as for a playlist, would download the video
         val directVideos = directUrl?.let { url ->
@@ -156,7 +163,28 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
                 ),
             )
         }.orEmpty()
-        return hlsVideos + directVideos
+        return tiktokVideos + hlsVideos + directVideos
+    }
+
+    private suspend fun extractHls(
+        url: String,
+        referer: String,
+        subtitleList: List<Track>,
+        videoNameGen: (String) -> String,
+    ): List<Video> = try {
+        // The playlist is fetched with blocking calls
+        withContext(Dispatchers.IO) {
+            playlistUtils.extractFromHls(
+                url,
+                referer = referer,
+                videoNameGen = videoNameGen,
+                subtitleList = subtitleList,
+            )
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
     }
 
     // The player derives the key from fixed code points, which fill the whole key, and the IV
@@ -193,6 +221,8 @@ class VidHideExtractor(private val client: OkHttpClient, private val headers: He
 
     @Serializable
     private class StreamDto(
+        val tiktok: String? = null,
+        @SerialName("tiktok_alt") val tiktokAlt: String? = null,
         val hls: String? = null,
         val direct: String? = null,
     )
