@@ -96,14 +96,20 @@ abstract class TRAnimeCI :
         return getDetails(animePath(animeSlug)).toSAnime(baseUrl).apply { initialized = true }
     }
 
-    private fun Document.animeList(): List<SAnime> = extractNextJs<List<AnimeDto>>(::isAnimeList)
+    private fun Document.animeList(): List<SAnime> = extractNextJs<List<JsonElement>>(::isCardList)
         .orEmpty()
-        .map { it.toSAnime(baseUrl) }
+        .mapNotNull { it.cardAnime()?.parseAs<AnimeDto>()?.toSAnime(baseUrl) }
         .distinctBy { it.url }
 
-    private fun isAnimeList(element: JsonElement): Boolean {
-        val first = (element as? JsonArray)?.firstOrNull() as? JsonObject ?: return false
-        return "id" in first && "title" in first && "image" in first && "createdAt" in first
+    private fun isCardList(element: JsonElement): Boolean {
+        val anime = (element as? JsonArray)?.firstOrNull()?.cardAnime() ?: return false
+        return "id" in anime && "title" in anime && "image" in anime
+    }
+
+    // A card is a React element: ["$", type, key, {"anime": {...}}]
+    private fun JsonElement.cardAnime(): JsonObject? {
+        val props = (this as? JsonArray)?.getOrNull(3) as? JsonObject
+        return props?.get("anime") as? JsonObject
     }
 
     override fun getFilterList(): AnimeFilterList = buildFilterList(catalogFilters)
