@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "MhdFlix"
-    versionCode = 32
+    versionCode = 33
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -17,14 +17,19 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:doodextractor"))
-    implementation(project(":lib:voeextractor"))
-    implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:streamtapeextractor"))
-    implementation(project(":lib:uqloadextractor"))
-    implementation(project(":lib:mixdropextractor"))
     implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:luluextractor"))
-    implementation(project(":lib:universalextractor"))
+    implementation(project(":lib:mixdropextractor"))
+    implementation(project(":lib:mp4uploadextractor"))
+    implementation(project(":lib:okruextractor"))
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:streamtapeextractor"))
+    implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:unpacker"))
+    implementation(project(":lib:uqloadextractor"))
+    implementation(project(":lib:vidaraextractor"))
+    implementation(project(":lib:vidhideextractor"))
+    implementation(project(":lib:voeextractor"))
+    implementation(project(":lib:youruploadextractor"))
 }
