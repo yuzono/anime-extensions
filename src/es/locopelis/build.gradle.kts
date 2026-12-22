@@ -6,8 +6,8 @@ plugins {
 
 yuzono {
     name = "LocoPelis"
-    versionCode = 44
-    contentWarning = ContentWarning.SAFE
+    versionCode = 47
+    contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
     source {
@@ -17,8 +17,9 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:streamtapeextractor"))
-    implementation(project(":lib:okruextractor"))
     implementation(project(":lib:doodextractor"))
+    implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:okruextractor"))
+    implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:vidhideextractor"))
 }

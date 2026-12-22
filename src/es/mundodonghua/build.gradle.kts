@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "MundoDonghua"
-    versionCode = 51
+    versionCode = 55
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -18,10 +18,10 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:filemoonextractor"))
-    implementation(project(":lib:voeextractor"))
-    implementation(project(":lib:dailymotionextractor"))
+    implementation(project(":lib:hlsdash"))
     implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:unpacker"))
     implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:unpacker"))
     implementation(project(":lib:vidhideextractor"))
+    implementation(project(":lib:voeextractor"))
 }
