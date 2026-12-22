@@ -37,7 +37,8 @@ class JkanimeExtractor(
     suspend fun playerVideos(url: String, title: String): List<Video> {
         val page = client.get(url, headers, CacheControl.FORCE_NETWORK).bodyString()
         val streamUrl = (STREAM_REGEX.find(page) ?: D_PLAYER_REGEX.find(page))?.groupValues?.get(1) ?: return emptyList()
-        return video(streamUrl, title)
+        // Magi has it in an html attribute
+        return video(streamUrl.replace("&amp;", "&"), title)
     }
 
     suspend fun mediafireVideos(url: String, title: String): List<Video> {

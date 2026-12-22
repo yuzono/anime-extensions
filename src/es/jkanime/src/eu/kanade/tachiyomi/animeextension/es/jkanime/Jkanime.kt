@@ -95,6 +95,11 @@ abstract class Jkanime :
         )
         private val PLAYER_REGEX = Regex("""video\[(\d+)\]\s*=\s*'<iframe[^>]*?\ssrc="([^"]+)"""")
         private val SERVERS_REGEX = Regex("""var servers\s*=\s*(\[.*\]);""")
+        private val WRAPPER_PAGES = mapOf(
+            "/jkokru.php?u=" to "https://ok.ru/videoembed/",
+            "/jkvmixdrop.php?u=" to "https://mixdrop.ag/e/",
+            "/jksw.php?u=" to "https://sfastwish.com/e/",
+        )
         private val QUALITY_REGEX = Regex("""(\d+)p""")
     }
 
@@ -301,7 +306,7 @@ abstract class Jkanime :
         val playerLinks = document.select("div.bg-servers a[data-id]").mapNotNull { button ->
             val url = players[button.attr("data-id")] ?: return@mapNotNull null
             val lang = button.classNames().firstOrNull { it.startsWith("lg_") }?.removePrefix("lg_")?.toIntOrNull()
-            Triple(url.replace("/jkokru.php?u=", "https://ok.ru/videoembed/"), lang.getLang(), button.text())
+            Triple(url.unwrapped(), lang.getLang(), button.text())
         }
 
         // The external hosts, listed in the page or in a file it points to
@@ -318,6 +323,12 @@ abstract class Jkanime :
         }
 
         return playerLinks + serverLinks
+    }
+
+    /** The host's own embed url, if the site wraps it in one of its pages. */
+    private fun String.unwrapped(): String {
+        val (page, embed) = WRAPPER_PAGES.entries.firstOrNull { it.key in this } ?: return this
+        return embed + substringAfter(page)
     }
 
     /*--------------------------------Video extractors------------------------------------*/
