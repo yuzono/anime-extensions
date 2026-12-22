@@ -76,7 +76,7 @@ abstract class LegionAnime :
         query = query.trim(),
         genres = filters.firstInstanceOrNull<GenreFilter>()?.toUriPart().orEmpty(),
         excludedGenres = filters.firstInstanceOrNull<ExcludeGenreFilter>()?.toUriPart().orEmpty(),
-        studios = filters.firstInstanceOrNull<StudioFilter>()?.toUriPart().orEmpty(),
+        studio = filters.firstInstanceOrNull<StudioFilter>()?.toUriPart() ?: "0",
     )
 
     override fun getFilterList(): AnimeFilterList = getFilters()
@@ -88,10 +88,10 @@ abstract class LegionAnime :
         query: String = "",
         genres: String = "",
         excludedGenres: String = "",
-        studios: String = "",
+        studio: String = "0",
     ): AnimesPage {
         val url = "$baseUrl/v2/directories".toHttpUrl().newBuilder()
-            .addQueryParameter("studio", studios.ifEmpty { "0" })
+            .addQueryParameter("studio", studio)
             .addQueryParameter("not_genre", excludedGenres)
             .addQueryParameter("year", "")
             .addQueryParameter("orderBy", orderBy)
@@ -197,7 +197,12 @@ abstract class LegionAnime :
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val preferred = preferredVideo()
         return sortedByDescending {
-            if (preferred.startsWith("Okru:")) it.hosterUrl.contains("ok.ru") else it.hosterName.contains(preferred, true)
+            when {
+                preferred.startsWith("Okru:") -> it.hosterUrl.contains("ok.ru")
+                // Its videos are always titled "Desu", whatever the API calls the server
+                preferred == "Desu" && it.hosterUrl.contains("jkanime") -> true
+                else -> it.hosterName.contains(preferred, true)
+            }
         }
     }
 

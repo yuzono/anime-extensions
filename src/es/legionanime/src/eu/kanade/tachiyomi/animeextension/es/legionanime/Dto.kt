@@ -66,10 +66,10 @@ class DetailsDto(
                 if (isNotEmpty()) append("\n\n")
                 append("Otros nombres: ", otherNames.joinToString(" / "))
             }
-        }
-        genre = genres
+        }.ifEmpty { null }
+        genre = genres?.ifBlank { null }
         val studioIds = studios?.content.orEmpty().split(",").mapNotNull { it.trim().toIntOrNull() }
-        author = STUDIOS.filterValues { it in studioIds }.keys.joinToString()
+        author = STUDIOS.filterValues { it in studioIds }.keys.joinToString().ifEmpty { null }
         status = when (this@DetailsDto.status) {
             "En emisión" -> SAnime.ONGOING
             "Finalizado" -> SAnime.COMPLETED

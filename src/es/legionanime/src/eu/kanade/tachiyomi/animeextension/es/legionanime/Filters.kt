@@ -19,11 +19,17 @@ open class IdGroupFilter(name: String, ids: Map<String, Int>) : AnimeFilter.Grou
 
 class GenreFilter : IdGroupFilter("Géneros", GENRES)
 class ExcludeGenreFilter : IdGroupFilter("Excluir géneros", GENRES)
-class StudioFilter : IdGroupFilter("Estudio", STUDIOS)
 
 open class UriPartFilter(name: String, private val options: Array<Pair<String, String>>) : AnimeFilter.Select<String>(name, options.map { it.first }.toTypedArray()) {
     fun toUriPart() = options[state].second
 }
+
+// The API only uses the first studio of a list
+class StudioFilter :
+    UriPartFilter(
+        "Estudio",
+        arrayOf("<Seleccionar>" to "0") + STUDIOS.map { it.key to it.value.toString() },
+    )
 
 class StatusFilter :
     UriPartFilter(
