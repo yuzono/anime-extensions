@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.network.HttpException
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.post
@@ -160,22 +161,42 @@ abstract class PelisForte :
     /** The page only has the episodes of its newest season, the others are loaded when picked. */
     private suspend fun Document.fetchSeriesEpisodes(seriesUrl: String): List<SEpisode> {
         val shownSeason = selectFirst(".choose-season .n_s")?.text()
-        val nonce = select("script").firstNotNullOfOrNull { NONCE_REGEX.find(it.data()) }?.groupValues?.get(1).orEmpty()
+        val (shown, others) = select(".sel-temp a[data-season]")
+            .map { it.attr("data-season") to it.attr("data-post") }
+            .partition { (season) -> season == shownSeason }
 
-        return select(".sel-temp a[data-season]")
-            .sortedBy { it.attr("data-season").toIntOrNull() ?: 0 }
-            .parallelMap { season ->
-                val number = season.attr("data-season")
-                if (number == shownSeason) {
-                    select("#episode_by_temp article")
-                } else {
-                    fetchSeason(seriesUrl, season.attr("data-post"), number, nonce).select("article")
-                }
-            }
-            .flatMap { it.toEpisodes() }
+        val seasons = shown.map { (season) -> season to select("#episode_by_temp article") } +
+            if (others.isEmpty()) emptyList() else fetchSeasons(seriesUrl, others)
+
+        return seasons.sortedBy { (season) -> season.toIntOrNull() ?: 0 }
+            .flatMap { (_, elements) -> elements.toEpisodes() }
             .onEachIndexed { index, episode -> episode.episode_number = (index + 1).toFloat() }
             .reversed()
     }
+
+    private suspend fun Document.fetchSeasons(
+        seriesUrl: String,
+        seasons: List<Pair<String, String>>,
+    ): List<Pair<String, Elements>> {
+        suspend fun fetchAll(nonce: String) = seasons.parallelMap { (season, post) ->
+            season to fetchSeason(seriesUrl, post, season, nonce).select("article")
+        }
+
+        return try {
+            fetchAll(nonce())
+        } catch (e: HttpException) {
+            if (e.code != 403) throw e
+            // The site caches its pages for hours, so the nonce may have expired: a new query gets a new page
+            val freshUrl = seriesUrl.toHttpUrl().newBuilder()
+                .addQueryParameter("nocache", System.currentTimeMillis().toString())
+                .build()
+            fetchAll(client.get(freshUrl).useAsJsoup().nonce())
+        }
+    }
+
+    private fun Document.nonce(): String = select("script")
+        .firstNotNullOfOrNull { NONCE_REGEX.find(it.data()) }
+        ?.groupValues?.get(1).orEmpty()
 
     private suspend fun fetchSeason(seriesUrl: String, post: String, season: String, nonce: String): Document {
         val ajaxHeaders = headers.newBuilder()
