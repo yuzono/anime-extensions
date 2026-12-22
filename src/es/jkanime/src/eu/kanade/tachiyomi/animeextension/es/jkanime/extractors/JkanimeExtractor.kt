@@ -42,9 +42,18 @@ class JkanimeExtractor(
     }
 
     suspend fun mediafireVideos(url: String, title: String): List<Video> {
-        val streamUrl = page(url, headers).selectFirst("a#downloadButton[href^=http]")?.attr("href") ?: return emptyList()
+        val document = page(url, headers)
+        val streamUrl = document.mediafireFile()
+            // The button may lead to a second page, which has the file
+            ?: document.selectFirst("a#downloadButton")?.absUrl("href")?.takeIf { it.isNotEmpty() }
+                ?.let { page(it, headers).mediafireFile() }
+            ?: return emptyList()
         return video(streamUrl, title)
     }
+
+    /** The file's link, on the download button or in a script. */
+    private fun Document.mediafireFile() = selectFirst("a#downloadButton")?.absUrl("href")?.takeIf(MEDIAFIRE_FILE_REGEX::matches)
+        ?: MEDIAFIRE_FILE_REGEX.find(html())?.value
 
     private suspend fun page(url: String, headers: Headers): Document = client.get(url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
 
@@ -55,6 +64,7 @@ class JkanimeExtractor(
 
     companion object {
         private val STREAM_REGEX = Regex("""['"](https?://[^'"\s]+\.(?:m3u8|mp4)(?:\?[^'"\s]*)?)['"]""")
+        private val MEDIAFIRE_FILE_REGEX = Regex("""https?://download\d*\.mediafire\.com/[^'"\s<>]+""")
         private val D_PLAYER_REGEX = Regex("""url:\s*'(https?://[^']+)'""")
     }
 }
