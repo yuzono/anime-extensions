@@ -283,14 +283,16 @@ abstract class MoflixStream :
     }
 
     // The API names every embed "Mirror <n>", so the server is told apart by its host. Match the
-    // domain name (the label before the TLD), so mirror TLDs count but lookalike subdomains don't.
+    // start of the domain name (the label before the TLD): Byse and Streamtape rotate hosts such as
+    // bysezejataos.com, while a lookalike subdomain such as vidara.example.com must not count.
     private fun serverOf(host: String): Server? {
         if (host == "moflix-stream.link") return Server.BYSE
-        return when (host.substringBeforeLast('.').substringAfterLast('.')) {
-            "vidara" -> Server.VIDARA
-            "byse", "filemoon" -> Server.BYSE
-            "streamtape" -> Server.STREAMTAPE
-            "uqload" -> Server.UQLOAD
+        val domain = host.substringBeforeLast('.').substringAfterLast('.')
+        return when {
+            domain.startsWith("vidara") -> Server.VIDARA
+            domain.startsWith("byse") || domain.startsWith("filemoon") -> Server.BYSE
+            domain.startsWith("streamtape") -> Server.STREAMTAPE
+            domain.startsWith("uqload") -> Server.UQLOAD
             else -> null
         }
     }
