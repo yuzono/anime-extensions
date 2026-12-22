@@ -166,7 +166,8 @@ abstract class LocoPelis :
             url = animeUrl
             name = "Película"
             episode_number = 1F
-            date_upload = DATE_FORMAT.tryParse(selectFirst("meta[property=video:release_date]")?.attr("content"))
+            // video:release_date is the film's premiere, not when the site added it.
+            date_upload = DATE_FORMAT.tryParse(selectFirst("meta[property=og:updated_time]")?.attr("content"))
         },
     )
 
