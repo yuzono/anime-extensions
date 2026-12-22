@@ -30,6 +30,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.io.IOException
 
 @Source
 abstract class WatchAnimeWorld : AnimeStream() {
@@ -37,7 +38,25 @@ abstract class WatchAnimeWorld : AnimeStream() {
     // The theme's /anime archive is a 404 here; the same listing is served at /?post_type=anime
     override val fetchFilters = false
 
-    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
+    // PlaylistUtils makes a video of any response, error pages included, so its responses are checked here
+    private val playlistUtils by lazy {
+        val playlistClient = client.newBuilder().addInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            val isPlaylist = try {
+                response.isSuccessful &&
+                    response.peekBody(PLAYLIST_PEEK_BYTES).string().trimStart().startsWith("#EXTM3U")
+            } catch (e: IOException) {
+                response.close()
+                throw e
+            }
+            if (!isPlaylist) {
+                response.close()
+                throw IOException("Not an HLS playlist (HTTP ${response.code}): ${chain.request().url}")
+            }
+            response
+        }.build()
+        PlaylistUtils(playlistClient, headers)
+    }
 
     private val abyssExtractor by lazy { AbyssExtractor(client, headers) }
 
@@ -158,12 +177,13 @@ abstract class WatchAnimeWorld : AnimeStream() {
 
     override suspend fun getVideoList(url: String, name: String): List<Video> {
         val httpUrl = url.toHttpUrl()
+        val siteHost = baseUrl.toHttpUrl().host
         val prefix = "$name - "
         return when {
-            httpUrl.host.endsWith("nekomux.com") -> nekomuxVideos(url, prefix)
-            httpUrl.encodedPath.startsWith("/wp-json/zpp/") -> zppVideos(url, prefix)
+            httpUrl.host == NEKOMUX_DOMAIN || httpUrl.host.endsWith(".$NEKOMUX_DOMAIN") -> nekomuxVideos(url, prefix)
+            httpUrl.host != siteHost -> if (AbyssExtractor.isAbyssHost(httpUrl.host)) abyssExtractor.videosFromUrl(url) else emptyList()
+            httpUrl.encodedPath.startsWith("/wp-json/zpp/") -> zppVideos(url, siteHost, prefix)
             httpUrl.encodedPath.endsWith("/abyss-multilang.php") -> abyssVideos(httpUrl.queryParameter("data")?.replace(' ', '+'))
-            AbyssExtractor.isAbyssHost(httpUrl.host) -> abyssExtractor.videosFromUrl(url)
             else -> emptyList()
         }
     }
@@ -184,12 +204,12 @@ abstract class WatchAnimeWorld : AnimeStream() {
     }
 
     // The site's own player, whose playlist endpoint answers with an error text when the video is gone
-    private suspend fun zppVideos(url: String, prefix: String): List<Video> {
+    private suspend fun zppVideos(url: String, siteHost: String, prefix: String): List<Video> {
         val playerHeaders = headers.newBuilder().set("Referer", url).build()
         val player = client.get(url, playerHeaders).bodyString()
-        val playlist = ZPP_SOURCE_REGEX.find(player)?.groupValues?.get(1)?.replace("\\/", "/") ?: return emptyList()
-        val body = client.get(playlist, playerHeaders, ensureSuccess = false).bodyString()
-        if (!body.startsWith("#EXTM3U")) return emptyList()
+        val playlist = ZPP_SOURCE_REGEX.find(player)?.groupValues?.get(1)?.replace("\\/", "/")
+            ?.takeIf { it.toHttpUrlOrNull()?.host == siteHost }
+            ?: return emptyList()
         return withContext(Dispatchers.IO) {
             playlistUtils.extractFromHls(playlist, referer = url, videoNameGen = { "$prefix$it" })
         }
@@ -200,7 +220,11 @@ abstract class WatchAnimeWorld : AnimeStream() {
     private suspend fun abyssVideos(data: String?): List<Video> {
         val links = data?.let { Base64.decode(it, Base64.DEFAULT).toString(Charsets.UTF_8).parseAs<List<AbyssLink>>() }.orEmpty()
         return links.parallelCatchingFlatMap { link ->
-            val embed = if (link.link.startsWith("http")) link.link else "https://$ABYSS_PLAYER_HOST/?v=${link.link}"
+            val embed = when {
+                !link.link.startsWith("http") -> "https://$ABYSS_PLAYER_HOST/?v=${link.link}"
+                link.link.toHttpUrlOrNull()?.host?.let(AbyssExtractor::isAbyssHost) == true -> link.link
+                else -> return@parallelCatchingFlatMap emptyList()
+            }
             abyssExtractor.videosFromUrl(embed, link.language?.let { "$it - " }.orEmpty())
         }
     }
@@ -250,6 +274,8 @@ abstract class WatchAnimeWorld : AnimeStream() {
         val PLACEHOLDER_TITLE_REGEX = Regex("""(?i)\bepisode\s*\d+$""")
 
         const val ABYSS_PLAYER_HOST = "player.abyssplayer.com"
+        const val NEKOMUX_DOMAIN = "nekomux.com"
+        const val PLAYLIST_PEEK_BYTES = 1024L
         const val PREF_AUDIO_KEY = "pref_audio_language"
         const val PREF_AUDIO_DEFAULT = "Hindi"
         val AUDIO_LANGUAGES = listOf("Hindi", "Tamil", "Telugu", "Bengali", "Malayalam", "Kannada", "Marathi", "English", "Japanese")
