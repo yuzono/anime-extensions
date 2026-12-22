@@ -5,7 +5,6 @@ import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
-import aniyomi.lib.hlsdash.HlsDashServer
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
@@ -23,7 +22,6 @@ import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
-import keiyoushi.utils.bodyString
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
@@ -308,22 +306,6 @@ abstract class Serieskao :
         } else {
             videos
         }
-    }
-
-    /**
-     * VidHide's newer player serves fMP4 HLS with separate audio, which the app's FFmpeg can't resume
-     * after a seek, so it is played as DASH.
-     */
-    override suspend fun fetchResolvedVideo(video: Video): Video? {
-        val audioUrl = video.audioTracks.firstOrNull()?.url
-        if (video.initialized || audioUrl == null) return video
-        val videoHeaders = video.headers ?: headers
-        if ("#EXT-X-MAP:" !in client.get(video.videoUrl, videoHeaders).bodyString()) return video
-        return video.copy(
-            videoUrl = HlsDashServer.register(client, videoHeaders, video.videoUrl, audioUrl),
-            audioTracks = emptyList(),
-            initialized = true,
-        )
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {

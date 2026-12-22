@@ -19,7 +19,6 @@ yuzono {
 dependencies {
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:filemoonextractor"))
-    implementation(project(":lib:hlsdash"))
     implementation(project(":lib:luluextractor"))
     implementation(project(":lib:mixdropextractor"))
     implementation(project(":lib:mp4uploadextractor"))
