@@ -46,6 +46,7 @@ import kotlinx.serialization.json.JsonObject
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 @Source
@@ -103,11 +104,15 @@ abstract class MhdFlix :
             .parseAs<ListResponse<LatestEpisodeDto>>().data
             .distinctBy { it.idSerie }
             .parallelMap { episode ->
-                val response = client.get("$API_URL/media/${episode.idSerie}", ensureSuccess = false)
-                if (response.isSuccessful) {
-                    response.parseAs<DataResponse<MediaDto>>().data.toSAnime()
-                } else {
-                    response.close()
+                try {
+                    val response = client.get("$API_URL/media/${episode.idSerie}", ensureSuccess = false)
+                    if (response.isSuccessful) {
+                        response.parseAs<DataResponse<MediaDto>>().data.toSAnime()
+                    } else {
+                        response.close()
+                        episode.toSAnime()
+                    }
+                } catch (_: IOException) {
                     episode.toSAnime()
                 }
             }
