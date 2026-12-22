@@ -166,6 +166,10 @@ data class VideoDto(
     val description: String? = null,
     val overview: String? = null,
     val thumbnail: String? = null,
+    val runtime: String? = null,
+    val isFiller: Boolean? = null,
+    val isMixedFiller: Boolean? = null,
+    val isRecap: Boolean? = null,
 ) {
     fun toSEpisode(
         episodeTemplate: String,
@@ -183,11 +187,28 @@ data class VideoDto(
         url = mediaUrl(MediaUrl(normalizeCatalogMediaType(type) ?: type, type, id))
         name = sub.replace(episodeTemplate).trim()
         scanlator = sub.replace(scanlatorTemplate).trim().takeNotBlank()
-        summary = overview?.takeNotBlank() ?: description
+        summary = episodeSummary(this@VideoDto)
         preview_url = thumbnail
         episode_number = episode?.toFloat() ?: 1F
         date_upload = parseReleaseDateMillis(released) ?: 0L
     }
+}
+
+/** Builds the episode summary from the provider's overview plus available episode metadata. */
+internal fun episodeSummary(video: VideoDto): String? {
+    val description = video.overview?.takeNotBlank() ?: video.description?.takeNotBlank()
+    val metadata = buildList {
+        video.runtime?.takeNotBlank()?.let { add("Runtime: $it") }
+        val tags = buildList {
+            if (video.isFiller == true) add("Filler")
+            if (video.isMixedFiller == true) add("Mixed filler")
+            if (video.isRecap == true) add("Recap")
+        }
+        if (tags.isNotEmpty()) add("Tags: ${tags.joinToString()}")
+    }.joinToString("\n")
+    return listOfNotNull(description, metadata.takeIf(String::isNotBlank))
+        .joinToString("\n\n")
+        .takeIf(String::isNotBlank)
 }
 
 /** Parses Stremio/TMDB release timestamps (UTC) into epoch millis. */

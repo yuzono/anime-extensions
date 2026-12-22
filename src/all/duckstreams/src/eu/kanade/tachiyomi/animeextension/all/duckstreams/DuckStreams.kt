@@ -745,7 +745,7 @@ abstract class DuckStreams :
                 "No episodes found for ${episodeMedia.describeIdentity()}. " +
                     "Refusing to guess an episode mapping.",
             )
-        }.reversed()
+        }
     }
 
     private suspend fun seriesMeta(type: String, baseId: String): MetaDto? = getMeta(metadataManifestUrl(), type, baseId)

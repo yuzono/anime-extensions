@@ -334,7 +334,7 @@ internal fun buildEpisodeList(
         this.scanlator = scanlatorLabel
         url = episodeMediaUrl(media, displaySeason, displayEpisode, videoId, absoluteEpisode)
         episode_number = number.toFloat()
-        summary = video.overview ?: video.description
+        summary = episodeSummary(video)
         preview_url = video.thumbnail
         date_upload = parseReleaseDateMillis(video.released) ?: 0L
     }
