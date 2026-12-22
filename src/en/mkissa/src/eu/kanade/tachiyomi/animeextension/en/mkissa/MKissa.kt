@@ -29,8 +29,11 @@ import keiyoushi.utils.graphQLBody
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
@@ -357,7 +360,7 @@ abstract class MKissa :
             "okru" -> okruExtractor.videosFromUrl(url)
             "mp4upload" -> mp4uploadExtractor.videosFromUrl(url, headers)
             "streamlare" -> streamlareExtractor.videosFromUrl(url)
-            "Fm-Hls" -> filemoonExtractor.videosFromUrl(url, prefix = "")
+            "Fm-Hls" -> withContext(Dispatchers.IO) { filemoonExtractor.videosFromUrl(url.toEmbedUrl(), prefix = "") }
             "streamwish" -> streamwishExtractor.videosFromUrl(url, videoNameGen = { it })
             "uni" -> uniExtractor.videosFromUrl(url, preferences.siteUrl.toHttpUrl().host)
             "vidnest" -> vidnestExtractor.videosFromUrl(url, "${preferences.siteUrl}/")
@@ -448,6 +451,13 @@ abstract class MKissa :
         THUMBNAIL_PROXY_SUB.format(url)
     }
 
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
+    }
+
     private fun String.containsAny(keywords: List<String>): Boolean = keywords.any { this.contains(it) }
 
     override fun popularAnimeRequest(page: Int): Request = throw UnsupportedOperationException()
@@ -482,7 +492,8 @@ abstract class MKissa :
             "okru" to listOf("ok.ru", "okru"),
             "mp4upload" to listOf("mp4upload.com"),
             "streamlare" to listOf("streamlare.com"),
-            "Fm-Hls" to listOf("bysekoze.com", "fastmoon", "filemoon", "moonplayer"),
+            // Byse is Filemoon's platform and rotates its hosts: match any host that starts with "byse"
+            "Fm-Hls" to listOf("//byse", "fastmoon", "filemoon", "moonplayer"),
             "streamwish" to listOf("wish"),
             "uni" to listOf("uns.bio"),
             "vidnest" to listOf("vidnest"),
