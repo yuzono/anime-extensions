@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "LaMovie"
-    versionCode = 6
+    versionCode = 10
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "dopeflix"

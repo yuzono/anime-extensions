@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "LuciferDonghua"
-    versionCode = 21
+    versionCode = 22
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "animestream"

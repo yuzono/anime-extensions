@@ -11,16 +11,18 @@ import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
-import okhttp3.Request
-import okhttp3.Response
-import org.jsoup.nodes.Document
+import keiyoushi.utils.useAsJsoup
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import org.jsoup.nodes.Element
 
 @Source
@@ -32,111 +34,114 @@ abstract class Xvideos :
 
     private val preferences by getPreferencesLazy()
 
-    // ============================== Popular ===============================
+    // With the site's session cookie, search results link to /search-video/<token>/<hash> instead of the video page
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder {
+        val appCookieJar = network.client.cookieJar
+        return cookieJar(
+            object : CookieJar {
+                override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) = appCookieJar.saveFromResponse(url, cookies.filterNot { it.name == SESSION_COOKIE })
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { it.asJsoup().toAnimesPage() }
-
-    private fun popularRequest(page: Int): Request = GET("$baseUrl/new/$page")
-
-    private fun popularAnimeSelector(): String = "div#main div#content div.mozaique.cust-nb-cols > div"
-
-    private fun popularAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(
-            "$baseUrl${element.select("div.thumb-inside div.thumb a").attr("href")}",
+                override fun loadForRequest(url: HttpUrl) = appCookieJar.loadForRequest(url).filterNot { it.name == SESSION_COOKIE }
+            },
         )
-        anime.title = element.select("div.thumb-under p.title").text()
-        anime.thumbnail_url = element.select("div.thumb-inside div.thumb a img").attr("data-src")
-        return anime
     }
 
-    private fun popularAnimeNextPageSelector(): String = "a.no-page.next-page"
+    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage(newVideosUrl(page))
 
-    private fun Document.toAnimesPage(): AnimesPage = AnimesPage(
-        select(popularAnimeSelector()).map(::popularAnimeFromElement),
-        selectFirst(popularAnimeNextPageSelector()) != null,
-    )
+    // The site's pages count from 0, and the first one has no number in the path
+    private fun newVideosUrl(page: Int): HttpUrl = (if (page == 1) "$baseUrl/" else "$baseUrl/new/${page - 1}").toHttpUrl()
 
-    // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val tagFilter = filters.firstInstanceOrNull<Tags>()
+        val url = when {
+            query.isNotBlank() -> baseUrl.toHttpUrl().newBuilder()
+                .addQueryParameter("k", query)
+                .addQueryParameter("p", (page - 1).toString())
+                .build()
+            tagFilter != null && tagFilter.state.isNotBlank() -> baseUrl.toHttpUrl().newBuilder()
+                .addPathSegment("tags")
+                .addPathSegment(tagFilter.state)
+                .apply { if (page > 1) addPathSegment((page - 1).toString()) }
+                .build()
+            else -> newVideosUrl(page)
+        }
+        return fetchAnimesPage(url)
+    }
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { it.asJsoup().toAnimesPage() }
+    private suspend fun fetchAnimesPage(url: HttpUrl): AnimesPage {
+        val document = client.get(url).useAsJsoup()
+        val animes = document.select(ANIME_SELECTOR).mapNotNull(::animeFromElement)
+        return AnimesPage(animes, document.selectFirst(NEXT_PAGE_SELECTOR) != null)
+    }
 
-    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val tagFilter = filters.find { it is Tags } as Tags
-        return when {
-            query.isNotBlank() -> GET("$baseUrl/?k=$query&p=$page", headers)
-            tagFilter.state.isNotBlank() -> GET("$baseUrl/tags/${tagFilter.state}/$page ")
-            else -> GET("$baseUrl/new/$page", headers)
+    // Search results also hold pornstar and channel profiles, which have no title link
+    private fun animeFromElement(element: Element): SAnime? {
+        val titleLink = element.selectFirst("div.thumb-under p.title a") ?: return null
+        return SAnime.create().apply {
+            // Listings may add segments (a listing id, the THUMBNUM placeholder) between the video id and its slug.
+            // Other links, such as /search-video/<token>/<hash>, are kept whole: the site redirects them to the video.
+            val segments = element.selectFirst("div.thumb-inside div.thumb a")!!.absUrl("href")
+                .toHttpUrl().encodedPathSegments.filter(String::isNotEmpty)
+            url = (if (segments.size > 2 && segments.first().startsWith("video.")) listOf(segments.first(), segments.last()) else segments)
+                .joinToString("/", prefix = "/")
+            title = titleLink.ownText()
+            thumbnail_url = element.select("div.thumb-inside div.thumb a img").attr("data-src")
         }
     }
-
-    // =========================== Anime Details ============================
 
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
         episodes: List<SEpisode>,
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
-    ): SAnimeUpdate = SAnimeUpdate(
-        anime = if (fetchDetails) detailsParse(anime) else anime,
-        episodes = if (fetchEpisodes) episodeList(anime) else episodes,
-    )
-
-    private suspend fun detailsParse(anime: SAnime): SAnime {
-        val document = client.newCall(GET(getAnimeUrl(anime))).awaitSuccess().use { it.asJsoup() }
-        return SAnime.create().apply {
-            title = document.select("h2.page-title").text()
-            description = ""
-            genre = document.select("div.video-metadata ul li a span").joinToString { it.text() }
-            status = SAnime.COMPLETED
-            url = anime.url
-        }
-    }
-
-    private fun episodeList(anime: SAnime): List<SEpisode> = listOf(
-        SEpisode.create().apply {
-            name = "Video"
-            setUrlWithoutDomain(getAnimeUrl(anime))
-            date_upload = System.currentTimeMillis()
+    ) = SAnimeUpdate(
+        anime = if (fetchDetails) fetchAnimeDetails(anime) else anime,
+        episodes = if (fetchEpisodes) {
+            listOf(
+                SEpisode.create().apply {
+                    name = "Video"
+                    url = anime.url
+                    date_upload = System.currentTimeMillis()
+                },
+            )
+        } else {
+            episodes
         },
     )
 
-    // ============================ Video Links =============================
+    private suspend fun fetchAnimeDetails(anime: SAnime): SAnime {
+        val document = client.get(getAnimeUrl(anime)).useAsJsoup()
+        return SAnime.create().apply {
+            url = anime.url
+            thumbnail_url = anime.thumbnail_url
+            title = document.selectFirst("h2.page-title")!!.ownText()
+            description = ""
+            author = document.selectFirst("div.video-metadata li.main-uploader span.name")?.text()
+            artist = document.select("div.video-metadata li.model span.name").joinToString { it.text() }
+            genre = document.select("div.video-metadata a.is-keyword").joinToString { it.text() }
+            status = SAnime.COMPLETED
+        }
+    }
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(getEpisodeUrl(episode))).awaitSuccess().use(::videoParse).toHosterList()
-
-    private fun videoParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        val sourcesJson = document.select("script:containsData(html5player.setVideoUrl)").toString()
-        val lowQuality = sourcesJson.substringAfter("VideoUrlLow('").substringBefore("')")
-        val hlsQuality = sourcesJson.substringAfter("setVideoHLS('").substringBefore("')")
-        val highQuality = sourcesJson.substringAfter("VideoUrlHigh('").substringBefore("')")
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(getEpisodeUrl(episode)).useAsJsoup()
+        val script = document.selectFirst("script:containsData(html5player.setVideoUrl)")?.data()
+            ?: return emptyList()
         return listOf(
-            Video(videoUrl = lowQuality, videoTitle = "Low"),
-            Video(videoUrl = hlsQuality, videoTitle = "HLS"),
-            Video(videoUrl = highQuality, videoTitle = "High"),
-        )
+            "Low" to "setVideoUrlLow",
+            "HLS" to "setVideoHLS",
+            "High" to "setVideoUrlHigh",
+        ).mapNotNull { (quality, setter) ->
+            val videoUrl = script.substringAfter("html5player.$setter('", "").substringBefore("')")
+            if (videoUrl.isEmpty()) return@mapNotNull null
+            Video(videoUrl = videoUrl, videoTitle = quality, headers = headers)
+        }.toHosterList()
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString("preferred_quality", "HLS")
-        if (quality != null) {
-            val newList = mutableListOf<Video>()
-            var preferred = 0
-            for (video in this) {
-                if (video.videoTitle == quality) {
-                    newList.add(preferred, video)
-                    preferred++
-                } else {
-                    newList.add(video)
-                }
-            }
-            return newList
-        }
-        return this
+        return sortedByDescending { it.videoTitle == quality }
     }
-
-    // ============================== Filters ===============================
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("Search by text does not affect the filter"),
@@ -153,14 +158,13 @@ abstract class Xvideos :
             entryValues = arrayOf("High", "Low", "HLS")
             setDefaultValue("HLS")
             summary = "%s"
-
-            setOnPreferenceChangeListener { _, newValue ->
-                val selected = newValue as String
-                val index = findIndexOfValue(selected)
-                val entry = entryValues[index] as String
-                preferences.edit().putString(key, entry).commit()
-            }
         }
         screen.addPreference(videoQualityPref)
+    }
+
+    companion object {
+        private const val SESSION_COOKIE = "session_token"
+        private const val ANIME_SELECTOR = "div#main div#content div.mozaique.cust-nb-cols > div.thumb-block"
+        private const val NEXT_PAGE_SELECTOR = "a.no-page.next-page"
     }
 }
