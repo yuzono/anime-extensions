@@ -20,5 +20,7 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:vidaraextractor"))
     implementation(project(":lib:voeextractor"))
 }
