@@ -10,7 +10,9 @@ import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.playlistutils.PlaylistUtils
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
+import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
+import aniyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
@@ -85,6 +87,8 @@ abstract class WitAnime :
     private val okruExtractor by lazy { OkruExtractor(client) }
     private val dailymotionExtractor by lazy { DailymotionExtractor(client, headers) }
     private val streamtapeExtractor by lazy { StreamTapeExtractor(client) }
+    private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
+    private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val fourSharedExtractor by lazy { FourSharedExtractor(client) }
     private val mediaFireExtractor by lazy { MediaFireExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
@@ -319,12 +323,19 @@ abstract class WitAnime :
         }
     }
 
+    private suspend fun hgcloudVideos(url: String, title: String): List<Video> {
+        val vidHide = runCatching { vidHideExtractor.videosFromUrl(url) { quality -> "$title - $quality" } }.getOrNull()
+        if (!vidHide.isNullOrEmpty()) return vidHide
+        return streamWishExtractor.videosFromUrl(url) { quality -> "$title - $quality" }
+    }
+
     private suspend fun extractVideos(url: String, title: String): List<Video> {
         val host = url.toHttpUrl().host
         return when {
             "mega.nz" in host || "mega.co.nz" in host -> megaExtractor.videosFromUrl(url, "$title - ")
             "mp4upload" in host -> mp4uploadExtractor.videosFromUrl(url, headers)
             "4shared" in host -> fourSharedExtractor.videosFromUrl(url, headers, title)
+            "hgcloud" in host || "hglink" in host -> hgcloudVideos(url, title)
             "mediafire" in host -> mediaFireExtractor.videosFromUrl(url, title)
                 .filterNot { it.videoUrl.contains(".zip", ignoreCase = true) }
             DOOD_REGEX.containsMatchIn(host) -> doodExtractor.videosFromUrl(url)

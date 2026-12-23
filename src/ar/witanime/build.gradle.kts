@@ -27,5 +27,7 @@ dependencies {
     implementation(project(":lib:okruextractor"))
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:streamtapeextractor"))
+    implementation(project(":lib:streamwishextractor"))
     implementation(project(":lib:universalextractor"))
+    implementation(project(":lib:vidhideextractor"))
 }
