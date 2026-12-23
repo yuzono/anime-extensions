@@ -3,12 +3,12 @@ package eu.kanade.tachiyomi.animeextension.ar.witanime
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.dailymotionextractor.DailymotionExtractor
 import aniyomi.lib.doodextractor.DoodExtractor
+import aniyomi.lib.foursharedextractor.FourSharedExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.playlistutils.PlaylistUtils
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
-import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.SharedExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
@@ -82,7 +82,7 @@ abstract class WitAnime :
     private val okruExtractor by lazy { OkruExtractor(client) }
     private val dailymotionExtractor by lazy { DailymotionExtractor(client, headers) }
     private val streamtapeExtractor by lazy { StreamTapeExtractor(client) }
-    private val sharedExtractor by lazy { SharedExtractor(client) }
+    private val fourSharedExtractor by lazy { FourSharedExtractor(client) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -319,7 +319,7 @@ abstract class WitAnime :
         val host = url.toHttpUrl().host
         return when {
             "mp4upload" in host -> mp4uploadExtractor.videosFromUrl(url, headers)
-            "4shared" in host -> sharedExtractor.videosFromUrl(url, headers, title)
+            "4shared" in host -> fourSharedExtractor.videosFromUrl(url, headers, title)
             "mediafire" in host -> {
                 val document = client.get(url).asJsoup()
                 document.selectFirst("a#downloadButton")?.absUrl("href")?.takeIf { it.isNotEmpty() }

@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.ar.animerco
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
+import aniyomi.lib.foursharedextractor.FourSharedExtractor
 import aniyomi.lib.gdriveplayerextractor.GdrivePlayerExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
@@ -11,7 +12,6 @@ import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.vidbomextractor.VidBomExtractor
 import aniyomi.lib.youruploadextractor.YourUploadExtractor
-import eu.kanade.tachiyomi.animeextension.ar.animerco.extractors.SharedExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -257,7 +257,7 @@ abstract class Animerco :
                     gdrivePlayerExtractor.videosFromUrl(newUrl, "GdrivePlayer", headers)
                 }
                 Server.STREAMTAPE -> streamTapeExtractor.videoFromUrl(url)?.let(::listOf).orEmpty()
-                Server.SHARED -> sharedExtractor.videoFromUrl(url)?.let(::listOf).orEmpty()
+                Server.SHARED -> sharedExtractor.videosFromUrl(url, headers)
                 Server.UQLOAD -> uqloadExtractor.videosFromUrl(url)
                 Server.VIDBOM -> vidBomExtractor.videosFromUrl(url)
                 null -> emptyList()
@@ -268,7 +268,7 @@ abstract class Animerco :
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val gdrivePlayerExtractor by lazy { GdrivePlayerExtractor(client) }
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
-    private val sharedExtractor by lazy { SharedExtractor(client, headers) }
+    private val sharedExtractor by lazy { FourSharedExtractor(client) }
     private val uqloadExtractor by lazy { UqloadExtractor(client) }
     private val vidBomExtractor by lazy { VidBomExtractor(client) }
     private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
