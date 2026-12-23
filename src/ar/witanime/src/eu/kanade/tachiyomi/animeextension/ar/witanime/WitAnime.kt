@@ -313,13 +313,17 @@ abstract class WitAnime :
     private fun serverName(source: SourceDto, download: Boolean) = buildString {
         if (download) append("تحميل: ")
         append(source.label.replaceFirstChar { it.uppercase() })
-        if (source.version == "dub") append(" (مدبلج)")
+        if (source.version == "dub") append(DUB_SUFFIX)
         if (source.lang != "jp") append(" [${source.lang.uppercase()}]")
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
-        return sortedByDescending { it.hosterName.contains(server, true) }
+        // The preferred server must not win with a dub while another server has subtitles
+        return sortedWith(
+            compareBy<Hoster> { DUB_SUFFIX in it.hosterName }
+                .thenByDescending { it.hosterName.contains(server, true) },
+        )
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
@@ -342,24 +346,22 @@ abstract class WitAnime :
         val hosterUrl = if (data.webView) webView() else withFallback(direct = { directHosterUrl(data, kind) }, webView = webView)
 
         val videos = if ("yonaplay" in hosterUrl.toHttpUrl().host) {
-            yonaplayVideos(hosterUrl, video.videoTitle)
+            // Yonaplay is a server picker
+            yonaplayExtractor.videosFromUrl(hosterUrl, video.resolution) { extractVideos(it, video.videoTitle) }
         } else {
             extractVideos(hosterUrl, video.videoTitle)
         }
-        return videos.maxByOrNull { it.resolution ?: RESOLUTION_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toInt() ?: 0 }?.copy(
+        return videos.bestUpTo(video.resolution ?: Int.MAX_VALUE)?.copy(
             videoTitle = video.videoTitle,
             resolution = video.resolution,
             initialized = true,
         )
     }
 
-    // Yonaplay is a server picker: try its embeds in order until one plays.
-    private suspend fun yonaplayVideos(url: String, title: String): List<Video> {
-        for (embed in yonaplayExtractor.embedsFromUrl(url)) {
-            val videos = catching { extractVideos(embed, title) }
-            if (!videos.isNullOrEmpty()) return videos
-        }
-        return emptyList()
+    /** The best video that isn't above the quality tier the user picked, or else the closest one above it. */
+    private fun List<Video>.bestUpTo(limit: Int): Video? {
+        fun Video.height() = resolution ?: RESOLUTION_REGEX.find(videoTitle)?.groupValues?.get(1)?.toInt() ?: 0
+        return filter { it.height() <= limit }.maxByOrNull { it.height() } ?: minByOrNull { it.height() }
     }
 
     private suspend fun directHosterUrl(data: TokenData, kind: String): String {
@@ -404,9 +406,8 @@ abstract class WitAnime :
             "4shared" in host -> fourSharedExtractor.videosFromUrl(url, headers, title)
             "hgcloud" in host || "hglink" in host -> hgcloudVideos(url, title)
             "mediafire" in host -> mediaFireExtractor.videosFromUrl(url, title)
-                .filterNot { it.videoUrl.contains(".zip", ignoreCase = true) }
+                .filterNot { ARCHIVE_REGEX.containsMatchIn(it.videoUrl) }
             "workupload" in host -> workuploadExtractor.videosFromUrl(url, title)
-                .filterNot { it.videoUrl.contains(".zip", ignoreCase = true) }
             "gofile.io" in host -> gofileExtractor.videosFromUrl(url, title)
             DOOD_REGEX.containsMatchIn(host) -> doodExtractor.videosFromUrl(url)
             "ok.ru" in host || "odnoklassniki" in host -> okruExtractor.videosFromUrl(url)
@@ -418,7 +419,7 @@ abstract class WitAnime :
             "soraplay" in host -> pageVideos(url, title)
             "streamtape" in host -> streamtapeExtractor.videosFromUrl(url)
             ".m3u8" in url -> playlistUtils.extractFromHls(url, "$baseUrl/", videoNameGen = { "$title - $it" })
-            ".zip" in url -> emptyList()
+            ARCHIVE_REGEX.containsMatchIn(url) -> emptyList()
             ".mp4" in url || ".mkv" in url -> listOf(Video(videoUrl = url, videoTitle = title, headers = headers))
             else -> universalExtractor.videosFromUrl(url, headers, prefix = "$title - ")
         }
@@ -478,8 +479,11 @@ abstract class WitAnime :
         private val TOKEN_REGEX = Regex("""[a-f0-9]{64}""")
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""")
         private val DOOD_REGEX = Regex("""dood|ds2play|d000d""")
+        private val ARCHIVE_REGEX = Regex("""\.(?:zip|rar|7z)\b""", RegexOption.IGNORE_CASE)
         private val MP4_REGEX = Regex("""https?://[^\s"'<>]+\.mp4[^\s"'<>]*""")
         private val GOOGLE_DRIVE_ID_REGEX = Regex("""(?:/d/|[?&]id=)([\w-]+)""")
+
+        private const val DUB_SUFFIX = " (مدبلج)"
 
         // Download hosts without an extractor
         private val UNSUPPORTED_SERVERS = setOf("linkbox", "transfer")

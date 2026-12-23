@@ -9,12 +9,18 @@ import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import org.jsoup.Jsoup
 import java.security.MessageDigest
 
 /** Workupload gates file pages behind a SHA-256 puzzle, then serves the file from its API. */
 class WorkuploadExtractor(private val client: OkHttpClient, private val headers: Headers) {
 
     suspend fun videosFromUrl(url: String, title: String): List<Video> {
+        val httpUrl = url.toHttpUrl()
+        // An archive link downloads its files as one .zip
+        if (httpUrl.pathSegments.first() == "archive") return emptyList()
+        val id = httpUrl.pathSegments.getOrNull(1) ?: return emptyList()
+
         var document = client.get(url, headers).use { it.body.string() }
         if (isChallenge(document)) {
             if (!solveChallenge()) return emptyList()
@@ -22,11 +28,10 @@ class WorkuploadExtractor(private val client: OkHttpClient, private val headers:
             if (isChallenge(document)) return emptyList()
         }
 
-        val httpUrl = url.toHttpUrl()
-        val type = httpUrl.pathSegments.firstOrNull().orEmpty()
-        val id = httpUrl.pathSegments.getOrNull(1) ?: return emptyList()
-        val apiType = if (type == "archive") "archive" else "file"
-        val download = client.get("$BASE_URL/api/$apiType/getDownloadServer/$id", headers)
+        // The download link has no file name, so the page has to tell what it is
+        if (ARCHIVE_REGEX.containsMatchIn(Jsoup.parse(document).title())) return emptyList()
+
+        val download = client.get("$BASE_URL/api/file/getDownloadServer/$id", headers)
             .parseAs<DownloadDto>()
             .data
             ?.url
@@ -87,5 +92,6 @@ class WorkuploadExtractor(private val client: OkHttpClient, private val headers:
     companion object {
         private const val BASE_URL = "https://workupload.com"
         private const val MAX_RANGE = 100_000
+        private val ARCHIVE_REGEX = Regex("""\.(?:zip|rar|7z)\b""", RegexOption.IGNORE_CASE)
     }
 }

@@ -1,11 +1,13 @@
 package eu.kanade.tachiyomi.animeextension.ar.witanime.extractors
 
 import android.util.Base64
+import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonBody
 import keiyoushi.utils.toJsonRequestBody
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.Headers
@@ -19,7 +21,11 @@ import javax.crypto.spec.SecretKeySpec
 /** Yonaplay is a server picker: its embed page lists hosters behind a signed JSON API. */
 class YonaplayExtractor(private val client: OkHttpClient, private val headers: Headers) {
 
-    suspend fun embedsFromUrl(url: String): List<String> {
+    /**
+     * Returns the videos of the first server that [videosFromEmbed] finds any for, starting with the best
+     * quality up to [resolution]. A server that fails is skipped.
+     */
+    suspend fun videosFromUrl(url: String, resolution: Int?, videosFromEmbed: suspend (String) -> List<Video>): List<Video> {
         val embedUrl = url.toHttpUrl()
         val origin = "${embedUrl.scheme}://${embedUrl.host}"
         val api = "$origin/api"
@@ -42,15 +48,26 @@ class YonaplayExtractor(private val client: OkHttpClient, private val headers: H
             .parseAs<SourcesDto>()
         if (!sources.success) return emptyList()
 
-        val embeds = mutableListOf<String>()
-        for (quality in QUALITY_ORDER + sources.qualities.keys.filterNot { it in QUALITY_ORDER }) {
-            val servers = sources.qualities[quality]?.servers.orEmpty()
-            for (server in servers) {
+        for (server in sources.qualities.bestFirst(resolution ?: Int.MAX_VALUE).flatMap { it.servers }) {
+            try {
                 val embed = resolve(api, ajaxHeaders, session, server.token) ?: continue
-                embeds += embed
+                videosFromEmbed(embed).ifEmpty { null }?.let { return it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Try the next server
             }
         }
-        return embeds
+        return emptyList()
+    }
+
+    /** The qualities up to [limit] from high to low, then the ones above it from low to high, then unknown ones. */
+    private fun Map<String, QualityDto>.bestFirst(limit: Int): List<QualityDto> {
+        val (known, unknown) = entries.partition { it.key.lowercase() in QUALITY_RESOLUTION }
+        val (within, above) = known.map { QUALITY_RESOLUTION.getValue(it.key.lowercase()) to it.value }.partition { it.first <= limit }
+        return within.sortedByDescending { it.first }.map { it.second } +
+            above.sortedBy { it.first }.map { it.second } +
+            unknown.map { it.value }
     }
 
     private suspend fun resolve(
@@ -121,7 +138,7 @@ class YonaplayExtractor(private val client: OkHttpClient, private val headers: H
     )
 
     companion object {
-        private val QUALITY_ORDER = listOf("4k", "fhd", "hd", "sd")
+        private val QUALITY_RESOLUTION = mapOf("4k" to 2160, "fhd" to 1080, "hd" to 720, "sd" to 480)
         private const val IV_SIZE = 12
         private const val TAG_SIZE = 16
     }

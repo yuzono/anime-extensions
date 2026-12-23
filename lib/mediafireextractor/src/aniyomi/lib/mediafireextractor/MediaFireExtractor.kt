@@ -31,10 +31,12 @@ class MediaFireExtractor(
 
     private suspend fun page(url: String): Document = client.get(url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
 
-    private fun Document.directUrl(): String? = selectFirst("a#downloadButton")?.absUrl("href")?.takeIf(FILE_REGEX::matches)
+    private fun Document.directUrl(): String? = selectFirst("a#downloadButton")?.absUrl("href")
+        ?.takeIf { it.toHttpUrlOrNull()?.host?.let(FILE_HOST_REGEX::matches) == true }
         ?: FILE_REGEX.find(html())?.value
 
     companion object {
+        private val FILE_HOST_REGEX = Regex("""download\d*\.mediafire\.com""")
         private val FILE_REGEX = Regex("""https?://download\d*\.mediafire\.com/[^'"\s<>]+""")
     }
 }
