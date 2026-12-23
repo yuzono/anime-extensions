@@ -157,8 +157,12 @@ class ChicorySignatureProvider(
             }
         }
 
-        return withTimeoutOrNull(WASM_TIMEOUT_MS) {
-            withContext(Dispatchers.Default) {
+        return withTimeoutOrNull(WASM_TIMEOUT_MS) { generateSignatureWithRetry() }
+            ?: throw SignatureException("WASM signature generation timed out after ${WASM_TIMEOUT_MS}ms")
+    }
+
+    private suspend fun generateSignatureWithRetry(): Signature {
+        return withContext(Dispatchers.Default) {
             val currentInstance = instance ?: throw SignatureException("WASM instance unavailable — provider may have been closed")
             val currentGlue = glue ?: throw SignatureException("WASM glue unavailable — provider may have been closed")
             Log.d(TAG, "getSignature() — generating signature")
@@ -189,8 +193,7 @@ class ChicorySignatureProvider(
                     )
                 }
             }
-            }
-        } ?: throw SignatureException("WASM signature generation timed out after ${WASM_TIMEOUT_MS}ms")
+        }
     }
 
     /**
