@@ -28,4 +28,5 @@ dependencies {
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:universalextractor"))
     implementation(project(":lib:luluextractor"))
+    implementation(project(":lib:megaextractor"))
 }
