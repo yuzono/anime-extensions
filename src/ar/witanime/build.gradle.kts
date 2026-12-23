@@ -32,6 +32,7 @@ dependencies {
     implementation(project(":lib:universalextractor"))
     implementation(project(":lib:uqloadextractor"))
     implementation(project(":lib:vidhideextractor"))
+    implementation(project(":lib:youruploadextractor"))
     implementation("androidx.webkit:webkit:1.12.1") {
         // The app provides Kotlin. Bundled, R8 renames it, and the app no longer finds the source's suspend methods.
         isTransitive = false

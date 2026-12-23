@@ -15,6 +15,7 @@ import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
+import aniyomi.lib.youruploadextractor.YourUploadExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.DotplayExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.GofileExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.VideaExtractor
@@ -113,6 +114,7 @@ abstract class WitAnime :
     private val gofileExtractor by lazy { GofileExtractor(client, headers) }
     private val workuploadExtractor by lazy { WorkuploadExtractor(client, headers) }
     private val uqloadExtractor by lazy { UqloadExtractor(client) }
+    private val yourUploadExtractor by lazy { YourUploadExtractor(client) }
     private val googleDriveExtractor by lazy { GoogleDriveExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
@@ -186,15 +188,23 @@ abstract class WitAnime :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        val document = client.get(baseUrl + anime.url, CacheControl.FORCE_NETWORK).useAsJsoup()
+        val document = animePage(anime.url)
         return SAnimeUpdate(
             anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
             episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
         )
     }
 
+    private suspend fun animePage(path: String): Document = try {
+        client.get(baseUrl + path, CacheControl.FORCE_NETWORK).useAsJsoup()
+    } catch (e: HttpException) {
+        if (e.code != 404 || !path.startsWith("/anime/")) throw e
+        // The old site had its movies under /anime/ too
+        client.get(baseUrl + path.replaceFirst("/anime/", "/movie/"), CacheControl.FORCE_NETWORK).useAsJsoup()
+    }
+
     private fun animeDetailsParse(document: Document, anime: SAnime): SAnime {
-        val isMovie = anime.url.startsWith("/movie/")
+        val isMovie = document.location().toHttpUrl().pathSegments.first() == "movie"
         val info = document.select("div.grid > div:has(> span.text-neutral-400 + p)").associate {
             it.selectFirst("> span")!!.text() to it.selectFirst("> p")!!.text()
         }
@@ -208,7 +218,8 @@ abstract class WitAnime :
                 isMovie -> SAnime.COMPLETED
                 else -> parseStatus(document.selectFirst("h1 ~ div > span.bg-neutral-800")?.text())
             }
-            if (isMovie) update_strategy = AnimeUpdateStrategy.ONLY_FETCH_ONCE
+            // Unless its video isn't up yet
+            if (isMovie && document.selectFirst(MOVIE_SELECTOR) != null) update_strategy = AnimeUpdateStrategy.ONLY_FETCH_ONCE
             description = buildString {
                 document.selectFirst("p.leading-relaxed")?.text()?.let { append(it) }
                 document.selectFirst("h1 + p:not(.leading-relaxed)")?.text()?.let { append("\n\n").append("الاسم البديل: ").append(it) }
@@ -238,7 +249,7 @@ abstract class WitAnime :
         }
         if (!episodes.isNullOrEmpty()) return episodes.reversed()
 
-        val movie = document.selectFirst("a[href*=/watch/movie/]") ?: return emptyList()
+        val movie = document.selectFirst(MOVIE_SELECTOR) ?: return emptyList()
         return listOf(
             SEpisode.create().apply {
                 setUrlWithoutDomain(movie.absUrl("href"))
@@ -319,9 +330,10 @@ abstract class WitAnime :
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
-        // The preferred server must not win with a dub while another server has subtitles
+        // The preferred server must not win with a dub or another audio language while another server has the original
         return sortedWith(
             compareBy<Hoster> { DUB_SUFFIX in it.hosterName }
+                .thenBy { LANGUAGE_REGEX.containsMatchIn(it.hosterName) }
                 .thenByDescending { it.hosterName.contains(server, true) },
         )
     }
@@ -329,11 +341,10 @@ abstract class WitAnime :
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
     override fun List<Video>.sortVideos(): List<Video> {
-        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
-        return sortedWith(
-            compareByDescending<Video> { it.videoTitle.endsWith(" - $quality") }
-                .thenByDescending { it.resolution ?: 0 },
-        )
+        val limit = QUALITY_RESOLUTION[preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)] ?: Int.MAX_VALUE
+        // The preferred quality, then the ones below it from high to low, then the ones above it from low to high
+        val (within, above) = partition { (it.resolution ?: 0) <= limit }
+        return within.sortedByDescending { it.resolution ?: 0 } + above.sortedBy { it.resolution }
     }
 
     override suspend fun fetchResolvedVideo(video: Video): Video? {
@@ -413,6 +424,8 @@ abstract class WitAnime :
             "ok.ru" in host || "odnoklassniki" in host -> okruExtractor.videosFromUrl(url)
             "dailymotion" in host || "dai.ly" in host -> dailymotionExtractor.videosFromUrl(url)
             "uqload" in host -> uqloadExtractor.videosFromUrl(url)
+            // The extractor adds YourUpload's own Referer
+            "yourupload" in host -> yourUploadExtractor.videoFromUrl(url, headers.newBuilder().removeAll("Referer").build())
             "drive.google" in host -> GOOGLE_DRIVE_ID_REGEX.find(url)?.groupValues?.get(1)?.let { googleDriveExtractor.videosFromUrl(it, title) }.orEmpty()
             // Downloads link to the file page, which has the same id as the player page.
             "rakufy" in host -> pageVideos(url.replace("/f/", "/e/"), title)
@@ -473,6 +486,7 @@ abstract class WitAnime :
     }
 
     companion object {
+        private const val MOVIE_SELECTOR = "a[href*=/watch/movie/]"
         private val CHROME_VERSION_REGEX = Regex("""Chrome/(\d+)""")
         private val EMPTY_BODY = ByteArray(0).toRequestBody()
         private val SOURCES_REGEX = Regex("""sourcesUrl:\s*'([^']+)'""")
@@ -484,6 +498,7 @@ abstract class WitAnime :
         private val GOOGLE_DRIVE_ID_REGEX = Regex("""(?:/d/|[?&]id=)([\w-]+)""")
 
         private const val DUB_SUFFIX = " (مدبلج)"
+        private val LANGUAGE_REGEX = Regex("""\[[A-Z]+\]$""")
 
         // Download hosts without an extractor
         private val UNSUPPORTED_SERVERS = setOf("linkbox", "transfer")
