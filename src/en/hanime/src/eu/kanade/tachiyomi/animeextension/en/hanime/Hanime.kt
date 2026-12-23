@@ -166,23 +166,21 @@ abstract class Hanime :
                 }.build()
 
                 val response = client.newCall(GET(SEARCH_URL, searchHeaders)).await()
-                val result: List<HitsModel>? = response.use { resp ->
+                // Failures propagate instead of looking like an empty catalog
+                // (which episode listing would misread as a missing series),
+                // and nothing is cached, so the next call retries.
+                val result = response.use { resp ->
                     if (!resp.isSuccessful) {
                         Log.w(TAG, "fetchSearchHits() — search API HTTP ${resp.code}")
-                        null
-                    } else {
-                        val jsonLine = resp.body.string()
-                        if (jsonLine.isBlank()) {
-                            Log.w(TAG, "fetchSearchHits() — search API returned empty body")
-                            null
-                        } else {
-                            jsonLine.parseAs<SearchResponse>().data
-                        }
+                        throw Exception("Search failed: HTTP ${resp.code}")
                     }
+                    val jsonLine = resp.body.string()
+                    if (jsonLine.isBlank()) {
+                        Log.w(TAG, "fetchSearchHits() — search API returned empty body")
+                        throw Exception("Search failed: empty body")
+                    }
+                    jsonLine.parseAs<SearchResponse>().data
                 }
-                // Failed or empty replies are not cached: the next call retries
-                // instead of serving an empty catalog until the TTL expires.
-                if (result == null) return@withLock emptyList()
                 val mapped = result.map { it.copy(cleanedTitle = getTitle(it.name)) }
                 cachedSearchHits = mapped
                 cachedSearchHitsTimestamp = System.currentTimeMillis()
@@ -426,7 +424,12 @@ abstract class Hanime :
     /** Relay resolver first (no Cloudflare), handshake as fallback. */
     private suspend fun fetchVideos(slug: String): List<Video> {
         val relayVideos = fetchRelayVideos(slug)
-        if (relayVideos.firstOrNull()?.let { isPlayableRelayPlaylist(it) } == true) return relayVideos
+        // Keep only qualities whose playlist actually loads; if none do,
+        // the handshake below supplies the streams instead.
+        val playableRelayVideos = relayVideos.parallelFlatMap { video ->
+            if (isPlayableRelayPlaylist(video)) listOf(video) else emptyList()
+        }
+        if (playableRelayVideos.isNotEmpty()) return playableRelayVideos
         return fetchHandshakeVideos(slug)
     }
 
