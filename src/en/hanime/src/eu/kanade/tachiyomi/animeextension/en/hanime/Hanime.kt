@@ -29,6 +29,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -432,8 +433,36 @@ abstract class Hanime :
     /** Relay resolver first (no Cloudflare), handshake as fallback. */
     private suspend fun fetchVideos(slug: String): List<Video> {
         val relayVideos = fetchRelayVideos(slug)
-        if (relayVideos.isNotEmpty()) return relayVideos
+        if (relayVideos.isNotEmpty() && relayVideos.any { isPlayableRelayPlaylist(it) }) return relayVideos
         return fetchHandshakeVideos(slug)
+    }
+
+    /**
+     * Only the relay's own hosts may supply stream URLs. Anything else is
+     * dropped, so a misconfigured or compromised relay cannot point the
+     * player (with Hanime playback headers attached) at an arbitrary host.
+     */
+    private fun isRelayStreamUrl(url: String): Boolean {
+        if (!url.startsWith("https://")) return false
+        val host = runCatching { url.toHttpUrl().host }.getOrNull() ?: return false
+        return host == RELAY_HOST || host.endsWith(".$RELAY_HOST")
+    }
+
+    /**
+     * A relay entry counts only when its playlist actually loads and looks
+     * like HLS. Unplayable relay links fall through to the handshake.
+     */
+    private suspend fun isPlayableRelayPlaylist(video: Video): Boolean {
+        try {
+            return client.newCall(GET(video.videoUrl, video.headers)).await().use { response ->
+                response.isSuccessful && response.body.string().trimStart().startsWith("#EXTM3U")
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "isPlayableRelayPlaylist() failed for '${video.videoTitle}': ${e.javaClass.simpleName}: ${e.message}")
+            return false
+        }
     }
 
     /**
@@ -446,7 +475,7 @@ abstract class Hanime :
         client.newCall(GET("$RELAY_BASE_URL/api/video/$slug", headers)).await().use { response ->
             if (!response.isSuccessful) return@use emptyList()
             response.body.string().parseAs<RelayResponse>().streams
-                .filter { it.url.isNotBlank() }
+                .filter { isRelayStreamUrl(it.url) }
                 .map { stream ->
                     Video(
                         videoUrl = stream.url,
@@ -927,6 +956,7 @@ abstract class Hanime :
 
         /** Public relay resolver that signs hanime.tv HLS URLs server-side. */
         private const val RELAY_BASE_URL = "https://hanime-scraper.sapis.workers.dev"
+        private const val RELAY_HOST = "sapis.workers.dev"
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
