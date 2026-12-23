@@ -14,7 +14,6 @@ import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
-import keiyoushi.utils.intOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.stringOrNull
 import keiyoushi.utils.toJsonString
@@ -61,7 +60,7 @@ abstract class NekoAnime : AniSource() {
         filters: AnimeFilterList,
     ): AnimesPage {
         if (query.isNotBlank()) {
-            val q = query.lowercase().replace(SLUG_REGEX, "_").trim('_')
+            val q = query.lowercase().replace(' ', '_').replace(SLUG_REGEX, "").trim('_')
             val url = buildString {
                 append(baseUrl).append("/search/").append(q).append("/")
                 if (page > 1) append("$page/")
@@ -120,12 +119,13 @@ abstract class NekoAnime : AniSource() {
         val slug = animeUrl.trimEnd('/')
         return arrayStr.parseAs<JsonArray>().mapNotNull { row ->
             val arr = row as? JsonArray ?: return@mapNotNull null
-            val num = arr.getOrNull(1)?.intOrNull ?: return@mapNotNull null
+            val numStr = arr.getOrNull(1)?.stringOrNull ?: return@mapNotNull null
+            val num = numStr.toFloatOrNull() ?: return@mapNotNull null
             val hash = arr.getOrNull(2)?.stringOrNull ?: return@mapNotNull null
             SEpisode.create().apply {
-                url = "$slug/$num/"
-                name = "Episodio $num"
-                episode_number = num.toFloat()
+                url = "$slug/$numStr/"
+                name = "Episodio $numStr"
+                episode_number = num
                 preview_url = "$CDN_BASE$hash.webp"
             }
         }.sortedByDescending { it.episode_number }
@@ -186,8 +186,9 @@ abstract class NekoAnime : AniSource() {
             append(video.session)
             append(video.slash)
         }
-        // The player doesn't use OkHttp's cookie jar, so forward the session cookies as a header
-        val cookies = client.cookieJar.loadForRequest(episodeUrl.toHttpUrl())
+        // The player doesn't use OkHttp's cookie jar; forward only the cookies
+        // scoped to the stream's own host.
+        val cookies = client.cookieJar.loadForRequest(streamUrl.toHttpUrl())
         val streamHeaders = headers.newBuilder()
             .set("Referer", "$baseUrl/")
             .set("Origin", baseUrl)
@@ -275,6 +276,6 @@ abstract class NekoAnime : AniSource() {
     companion object {
         private const val CDN_BASE = "https://cdn.nekoanime.mx/assets/images/videos/neko_"
         private val EPISODES_REGEX = Regex("""var\s+li\s*=\s*(\[.*]);""", RegexOption.DOT_MATCHES_ALL)
-        private val SLUG_REGEX = Regex("[^a-z0-9]+")
+        private val SLUG_REGEX = Regex("[^a-z0-9_-]")
     }
 }
