@@ -27,24 +27,46 @@ class GofileExtractor(private val client: OkHttpClient, private val headers: Hea
             .set("X-Website-Token", websiteToken(userAgent, DEFAULT_LANGUAGE, token))
             .set("X-BL", DEFAULT_LANGUAGE)
             .build()
-        val folder = client.get(
-            "$API_URL/contents/$contentId?page=1&pageSize=100&sortField=name&sortDirection=1",
-            apiHeaders,
-        ).parseAs<ContentsResponse>().data ?: return emptyList()
-
-        val files = when (folder.type) {
-            "file" -> listOf(folder)
-            else -> folder.children.values.toList()
-        }
         val downloadHeaders = headers.newBuilder()
             .set("Cookie", "accountToken=$token")
             .set("Referer", "https://gofile.io/")
             .build()
-        return files.mapNotNull { file ->
+        return collectFiles(contentId, apiHeaders).mapNotNull { file ->
             val link = file.link?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
             if (!file.isVideo()) return@mapNotNull null
             Video(videoUrl = link, videoTitle = title, headers = downloadHeaders)
         }
+    }
+
+    private suspend fun collectFiles(
+        contentId: String,
+        apiHeaders: Headers,
+        depth: Int = 0,
+        visited: MutableSet<String> = mutableSetOf(),
+    ): List<ContentData> {
+        if (depth > MAX_DEPTH || !visited.add(contentId)) return emptyList()
+        val files = mutableListOf<ContentData>()
+        var page = 1
+        while (page <= MAX_PAGES) {
+            val response = client.get(
+                "$API_URL/contents/$contentId?page=$page&pageSize=$PAGE_SIZE&sortField=name&sortDirection=1",
+                apiHeaders,
+            ).parseAs<ContentsResponse>()
+            if (response.status != "ok") return files
+            val folder = response.data ?: return files
+            if (folder.type == "file") return listOf(folder)
+            for (child in folder.children.values) {
+                if (child.type == "folder") {
+                    val nestedId = child.id ?: child.code ?: continue
+                    files += collectFiles(nestedId, apiHeaders, depth + 1, visited)
+                } else {
+                    files += child
+                }
+            }
+            if (response.metadata?.hasNextPage != true) break
+            page++
+        }
+        return files
     }
 
     private fun websiteToken(userAgent: String, language: String, token: String): String {
@@ -71,11 +93,20 @@ class GofileExtractor(private val client: OkHttpClient, private val headers: Hea
 
     @Serializable
     private class ContentsResponse(
+        val status: String = "",
         val data: ContentData? = null,
+        val metadata: ContentsMetadata? = null,
+    )
+
+    @Serializable
+    private class ContentsMetadata(
+        val hasNextPage: Boolean = false,
     )
 
     @Serializable
     private class ContentData(
+        val id: String? = null,
+        val code: String? = null,
         val type: String = "",
         val name: String? = null,
         val mimetype: String? = null,
@@ -88,6 +119,9 @@ class GofileExtractor(private val client: OkHttpClient, private val headers: Hea
         private const val SALT = "12af056dacea0b"
         private const val WINDOW_SECONDS = 14400
         private const val DEFAULT_LANGUAGE = "en-US"
+        private const val PAGE_SIZE = 100
+        private const val MAX_PAGES = 50
+        private const val MAX_DEPTH = 16
         private val EMPTY_BODY = ByteArray(0).toRequestBody()
         private val VIDEO_EXTENSIONS = listOf(".mp4", ".mkv", ".webm", ".m3u8")
     }

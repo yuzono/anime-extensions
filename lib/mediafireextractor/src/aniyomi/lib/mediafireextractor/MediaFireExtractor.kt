@@ -24,7 +24,7 @@ class MediaFireExtractor(
         document.directUrl()?.let { return it }
         // The button may lead to a second MediaFire page that has the file.
         val next = document.selectFirst("a#downloadButton")?.absUrl("href")?.toHttpUrlOrNull()
-            ?.takeIf { it.host == "mediafire.com" || it.host.endsWith(".mediafire.com") }
+            ?.takeIf { it.host == "mediafire.com" || it.host == "www.mediafire.com" }
             ?: return null
         return page(next.toString()).directUrl()
     }

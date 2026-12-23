@@ -40,6 +40,7 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
+import keiyoushi.utils.useAsJsoup
 import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -48,6 +49,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -112,12 +114,16 @@ abstract class WitAnime :
     // =============================== Latest ===============================
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val data = client.get("$baseUrl/new-episodes?page=$page", jsonHeaders).parseAs<NewEpisodesDto>()
-        val animes = Jsoup.parseBodyFragment(data.html, baseUrl).select("a[href*=/watch/]").map { element ->
+        val animes = Jsoup.parseBodyFragment(data.html, baseUrl).select("a[href*=/watch/]").mapNotNull { element ->
+            val segments = element.absUrl("href").toHttpUrl().pathSegments
+            val path = when {
+                segments.getOrNull(1) == "movie" -> segments.getOrNull(2)?.let { "/movie/$it" }
+                else -> segments.getOrNull(1)?.let { "/anime/$it" }
+            } ?: return@mapNotNull null
+            val title = element.selectFirst("h3")?.text() ?: return@mapNotNull null
             SAnime.create().apply {
-                url = element.absUrl("href").toHttpUrl().pathSegments.let { segments ->
-                    if (segments[1] == "movie") "/movie/${segments[2]}" else "/anime/${segments[1]}"
-                }
-                title = element.selectFirst("h3")!!.text()
+                url = path
+                this.title = title
                 thumbnail_url = element.selectFirst("img")?.absUrl("src")
             }
         }.distinctBy { it.url }
@@ -129,7 +135,7 @@ abstract class WitAnime :
         if (query.isBlank()) return browse(page, filters)
         // The search page returns its best matches at once, without pages.
         val url = "$baseUrl/search".toHttpUrl().newBuilder().addQueryParameter("q", query).build()
-        return AnimesPage(client.get(url).asJsoup().parseCards(), false)
+        return AnimesPage(client.get(url).useAsJsoup().parseCards(), false)
     }
 
     private suspend fun browse(page: Int, filters: AnimeFilterList): AnimesPage {
@@ -146,7 +152,7 @@ abstract class WitAnime :
                 }
             }
         }.build()
-        val document = client.get(url).asJsoup()
+        val document = client.get(url).useAsJsoup()
         // Unfiltered pages link to the next page; filtered ones only have a Livewire button.
         val hasNextPage = document.selectFirst("a[rel=next], button[wire:click=nextPage]:not([disabled])") != null
         return AnimesPage(document.parseCards(), hasNextPage)
@@ -154,10 +160,11 @@ abstract class WitAnime :
 
     override fun getFilterList() = getFilters()
 
-    private fun Document.parseCards(): List<SAnime> = select("div[data-preview-card] > a[href]").map { element ->
+    private fun Document.parseCards(): List<SAnime> = select("div[data-preview-card] > a[href]").mapNotNull { element ->
+        val title = element.selectFirst("h3")?.text() ?: return@mapNotNull null
         SAnime.create().apply {
             setUrlWithoutDomain(element.absUrl("href"))
-            title = element.selectFirst("h3")!!.text()
+            this.title = title
             thumbnail_url = element.selectFirst("img")?.absUrl("src")
         }
     }
@@ -170,7 +177,7 @@ abstract class WitAnime :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
-        val document = client.get(baseUrl + anime.url, CacheControl.FORCE_NETWORK).asJsoup()
+        val document = client.get(baseUrl + anime.url, CacheControl.FORCE_NETWORK).useAsJsoup()
         return SAnimeUpdate(
             anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
             episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
@@ -235,8 +242,9 @@ abstract class WitAnime :
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val watchUrl = baseUrl + episode.url
-        val document = client.get(watchUrl, CacheControl.FORCE_NETWORK).asJsoup()
-        val csrfToken = document.selectFirst("meta[name=csrf-token]")!!.attr("content")
+        val document = client.get(watchUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
+        val csrfToken = document.selectFirst("meta[name=csrf-token]")?.attr("content")
+            ?.takeIf { it.isNotEmpty() } ?: return emptyList()
         val sourcesPath = SOURCES_REGEX.find(document.html())?.groupValues?.get(1)?.replace("\\/", "/")
             ?: (episode.url.trimEnd('/') + "/sources")
 
@@ -312,7 +320,7 @@ abstract class WitAnime :
     // Yonaplay is a server picker: try its embeds in order until one plays.
     private suspend fun yonaplayVideos(url: String, title: String): List<Video> {
         for (embed in yonaplayExtractor.embedsFromUrl(url)) {
-            val videos = runCatching { extractVideos(embed, title) }.getOrNull()
+            val videos = catching { extractVideos(embed, title) }
             if (!videos.isNullOrEmpty()) return videos
         }
         return emptyList()
@@ -332,7 +340,7 @@ abstract class WitAnime :
     }
 
     private suspend fun hgcloudVideos(url: String, title: String): List<Video> {
-        val vidHide = runCatching { vidHideExtractor.videosFromUrl(url) { quality -> "$title - $quality" } }.getOrNull()
+        val vidHide = catching { vidHideExtractor.videosFromUrl(url) { quality -> "$title - $quality" } }
         if (!vidHide.isNullOrEmpty()) return vidHide
         return streamWishExtractor.videosFromUrl(url) { quality -> "$title - $quality" }
     }
@@ -361,6 +369,14 @@ abstract class WitAnime :
             ".mp4" in url || ".mkv" in url -> listOf(Video(videoUrl = url, videoTitle = title, headers = headers))
             else -> universalExtractor.videosFromUrl(url, headers, prefix = "$title - ")
         }
+    }
+
+    private suspend fun <T> catching(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     private val jsonHeaders by lazy {

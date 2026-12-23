@@ -39,7 +39,7 @@ class WorkuploadExtractor(private val client: OkHttpClient, private val headers:
 
     private suspend fun solveChallenge(): Boolean {
         val puzzle = client.get("$BASE_URL/puzzle", headers).parseAs<PuzzleDto>().data ?: return false
-        if (puzzle.puzzle.isEmpty() || puzzle.find.isEmpty() || puzzle.range <= 0) return false
+        if (puzzle.puzzle.isEmpty() || puzzle.find.isEmpty() || puzzle.range <= 0 || puzzle.range > MAX_RANGE) return false
         val remaining = puzzle.find.toMutableSet()
         val solved = mutableListOf<Int>()
         val digest = MessageDigest.getInstance("SHA-256")
@@ -80,5 +80,6 @@ class WorkuploadExtractor(private val client: OkHttpClient, private val headers:
 
     companion object {
         private const val BASE_URL = "https://workupload.com"
+        private const val MAX_RANGE = 100_000
     }
 }

@@ -16,33 +16,30 @@ class VideaExtractor(private val client: OkHttpClient, private val headers: Head
     suspend fun videosFromUrl(url: String, title: String): List<Video> {
         var currentUrl = url
         repeat(MAX_REDIRECTS) {
-            val videos = videosFromPlayer(currentUrl, title)
-            if (videos != null) return videos
-            currentUrl = redirectUrl ?: return emptyList()
+            val page = videosFromPlayer(currentUrl, title)
+            currentUrl = page.redirect ?: return page.videos
         }
         return emptyList()
     }
 
-    private var redirectUrl: String? = null
-
-    private suspend fun videosFromPlayer(url: String, title: String): List<Video>? {
-        redirectUrl = null
+    private suspend fun videosFromPlayer(url: String, title: String): PlayerPage {
         val pageHeaders = headers.newBuilder().set("Referer", url).build()
         val page = client.get(url, pageHeaders).use { it.body.string() }
         val playerUrl = when {
             "/player" in url -> url
             else -> IFRAME_REGEX.find(page)?.groupValues?.get(1)?.let { src ->
                 url.toHttpUrl().resolve(src)?.toString()
-            } ?: return emptyList()
+            } ?: return PlayerPage()
         }
         val playerPage = if (playerUrl == url) page else client.get(playerUrl, pageHeaders).use { it.body.string() }
-        val nonce = NONCE_REGEX.find(playerPage)?.groupValues?.get(1) ?: return emptyList()
+        val nonce = NONCE_REGEX.find(playerPage)?.groupValues?.get(1) ?: return PlayerPage()
+        if (nonce.length < NONCE_LENGTH) return PlayerPage()
         val token = tokenFromNonce(nonce)
         val seed = buildString(SEED_LENGTH) {
             repeat(SEED_LENGTH) { append(SEED_CHARS[Random.nextInt(SEED_CHARS.length)]) }
         }
         val playerHttpUrl = playerUrl.toHttpUrl()
-        val videoParam = playerHttpUrl.queryParameter("v") ?: playerHttpUrl.queryParameter("f") ?: return emptyList()
+        val videoParam = playerHttpUrl.queryParameter("v") ?: playerHttpUrl.queryParameter("f") ?: return PlayerPage()
         val xmlUrl = "$BASE_URL/player/xml".toHttpUrl().newBuilder()
             .addQueryParameter(if (playerHttpUrl.queryParameter("v") != null) "v" else "f", videoParam)
             .addQueryParameter("_s", seed)
@@ -54,39 +51,45 @@ class VideaExtractor(private val client: OkHttpClient, private val headers: Head
             if (raw.size >= 5 && raw[0] == '<'.code.toByte()) {
                 raw.toString(Charsets.UTF_8)
             } else {
-                val xs = response.header("X-Videa-Xs") ?: return emptyList()
+                val xs = response.header("X-Videa-Xs") ?: return PlayerPage()
                 rc4(Base64.decode(raw, Base64.DEFAULT), token.drop(16) + seed + xs)
             }
         }
 
         NOEMBED_REGEX.find(xml)?.groupValues?.get(1)?.takeIf { it.startsWith("http") && it != url }?.let {
-            redirectUrl = it
-            return null
+            return PlayerPage(redirect = it)
         }
 
         val document = Jsoup.parse(xml)
-        return document.select("video_source").mapNotNull { source ->
-            val name = source.attr("name").ifEmpty { return@mapNotNull null }
-            val exp = source.attr("exp")
-            var videoUrl = source.text().trim()
-            if (videoUrl.startsWith("//")) videoUrl = "https:$videoUrl"
-            if (videoUrl.toHttpUrlOrNull() == null) return@mapNotNull null
-            val hash = document.selectFirst("hash_value_$name")?.text()
-            if (!hash.isNullOrEmpty() && exp.isNotEmpty()) {
-                videoUrl = videoUrl.toHttpUrl().newBuilder()
-                    .addQueryParameter("md5", hash)
-                    .addQueryParameter("expires", exp)
-                    .build()
-                    .toString()
-            }
-            Video(
-                videoUrl = videoUrl,
-                videoTitle = "$title - $name",
-                resolution = RESOLUTION_REGEX.find(name)?.groupValues?.get(1)?.toIntOrNull(),
-                headers = pageHeaders,
-            )
-        }
+        return PlayerPage(
+            videos = document.select("video_source").mapNotNull { source ->
+                val name = source.attr("name").ifEmpty { return@mapNotNull null }
+                val exp = source.attr("exp")
+                var videoUrl = source.text().trim()
+                if (videoUrl.startsWith("//")) videoUrl = "https:$videoUrl"
+                if (videoUrl.toHttpUrlOrNull() == null) return@mapNotNull null
+                val hash = document.selectFirst("hash_value_$name")?.text()
+                if (!hash.isNullOrEmpty() && exp.isNotEmpty()) {
+                    videoUrl = videoUrl.toHttpUrl().newBuilder()
+                        .addQueryParameter("md5", hash)
+                        .addQueryParameter("expires", exp)
+                        .build()
+                        .toString()
+                }
+                Video(
+                    videoUrl = videoUrl,
+                    videoTitle = "$title - $name",
+                    resolution = RESOLUTION_REGEX.find(name)?.groupValues?.get(1)?.toIntOrNull(),
+                    headers = pageHeaders,
+                )
+            },
+        )
     }
+
+    private class PlayerPage(
+        val videos: List<Video> = emptyList(),
+        val redirect: String? = null,
+    )
 
     private fun tokenFromNonce(nonce: String): String {
         val left = nonce.take(32)
@@ -125,6 +128,7 @@ class VideaExtractor(private val client: OkHttpClient, private val headers: Head
         private const val SEED_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         private const val SEED_LENGTH = 8
         private const val MAX_REDIRECTS = 5
+        private const val NONCE_LENGTH = 64
         private val NONCE_REGEX = Regex("""_xt\s*=\s*"([^"]+)"""")
         private val IFRAME_REGEX = Regex("""<iframe[^>]+src="(/player\?[^"]+)"""")
         private val NOEMBED_REGEX = Regex("""<error[^>]*noembed[^>]*>([^<]+)</error>""")
