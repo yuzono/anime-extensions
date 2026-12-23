@@ -6,7 +6,9 @@ import keiyoushi.network.post
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.MessageDigest
@@ -32,11 +34,14 @@ class GofileExtractor(private val client: OkHttpClient, private val headers: Hea
             .set("Referer", "https://gofile.io/")
             .build()
         return collectFiles(contentId, apiHeaders).mapNotNull { file ->
-            val link = file.link?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+            // The player sends the account's cookie along, so only to Gofile itself
+            val link = file.link?.takeIf { it.toHttpUrlOrNull()?.isGofile() == true } ?: return@mapNotNull null
             if (!file.isVideo()) return@mapNotNull null
             Video(videoUrl = link, videoTitle = title, headers = downloadHeaders)
         }
     }
+
+    private fun HttpUrl.isGofile() = isHttps && (host == "gofile.io" || host.endsWith(".gofile.io"))
 
     private suspend fun collectFiles(
         contentId: String,

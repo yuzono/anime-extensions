@@ -93,7 +93,10 @@ abstract class WitAnime :
                 legacy == "720" -> "HD"
                 else -> "SD"
             }
-            edit().putString(PREF_QUALITY_KEY, tier).remove(LEGACY_QUALITY_KEY).apply()
+            edit().apply {
+                if (!contains(PREF_QUALITY_KEY)) putString(PREF_QUALITY_KEY, tier)
+                remove(LEGACY_QUALITY_KEY)
+            }.apply()
         }
     }
 
@@ -322,7 +325,7 @@ abstract class WitAnime :
     }
 
     private fun serverName(source: SourceDto, download: Boolean) = buildString {
-        if (download) append("تحميل: ")
+        if (download) append(DOWNLOAD_PREFIX)
         append(source.label.replaceFirstChar { it.uppercase() })
         if (source.version == "dub") append(DUB_SUFFIX)
         if (source.lang != "jp") append(" [${source.lang.uppercase()}]")
@@ -334,9 +337,12 @@ abstract class WitAnime :
         return sortedWith(
             compareBy<Hoster> { DUB_SUFFIX in it.hosterName }
                 .thenBy { LANGUAGE_REGEX.containsMatchIn(it.hosterName) }
-                .thenByDescending { it.hosterName.contains(server, true) },
+                .thenByDescending { it.hosterName.providerName().equals(server, true) },
         )
     }
+
+    /** The label that [serverName] was given, so that Videa doesn't match Videas. */
+    private fun String.providerName() = removePrefix(DOWNLOAD_PREFIX).replace(LANGUAGE_REGEX, "").trim().removeSuffix(DUB_SUFFIX)
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
@@ -353,8 +359,13 @@ abstract class WitAnime :
         val kind = if (data.download) "download" else "stream"
 
         val webView = suspend { watchSession.hosterUrl(data.watchUrl, kind, data.token, data.csrfToken) }
-        // A server list from the WebView means that the site refused the direct request, or that the user turned it off.
-        val hosterUrl = if (data.webView) webView() else withFallback(direct = { directHosterUrl(data, kind) }, webView = webView)
+        val method = preferences.getString(PREF_METHOD_KEY, PREF_METHOD_DEFAULT)!!
+        val hosterUrl = withFallback(
+            // A server list from the WebView means that the site refused the direct request, so don't try that again
+            method = if (data.webView && method != METHOD_DIRECT) METHOD_WEBVIEW else method,
+            direct = { directHosterUrl(data, kind) },
+            webView = webView,
+        )
 
         val videos = if ("yonaplay" in hosterUrl.toHttpUrl().host) {
             // Yonaplay is a server picker
@@ -362,18 +373,20 @@ abstract class WitAnime :
         } else {
             extractVideos(hosterUrl, video.videoTitle)
         }
-        return videos.bestUpTo(video.resolution ?: Int.MAX_VALUE)?.copy(
-            videoTitle = video.videoTitle,
-            resolution = video.resolution,
-            initialized = true,
-        )
+        return videos.bestUpTo(video.resolution ?: Int.MAX_VALUE)?.let {
+            it.copy(
+                videoTitle = video.videoTitle,
+                resolution = it.height() ?: video.resolution,
+                initialized = true,
+            )
+        }
     }
 
+    private fun Video.height(): Int? = resolution ?: RESOLUTION_REGEX.find(videoTitle)?.groupValues?.get(1)?.toInt()
+
     /** The best video that isn't above the quality tier the user picked, or else the closest one above it. */
-    private fun List<Video>.bestUpTo(limit: Int): Video? {
-        fun Video.height() = resolution ?: RESOLUTION_REGEX.find(videoTitle)?.groupValues?.get(1)?.toInt() ?: 0
-        return filter { it.height() <= limit }.maxByOrNull { it.height() } ?: minByOrNull { it.height() }
-    }
+    private fun List<Video>.bestUpTo(limit: Int): Video? = filter { (it.height() ?: 0) <= limit }.maxByOrNull { it.height() ?: 0 }
+        ?: minByOrNull { it.height() ?: 0 }
 
     private suspend fun directHosterUrl(data: TokenData, kind: String): String {
         // Unlocks the token for this session; the gate then redirects to the hoster.
@@ -459,6 +472,8 @@ abstract class WitAnime :
 
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        // Reading them carries over the old quality, before the new setting is shown
+        preferences
         screen.addListPreference(
             key = PREF_QUALITY_KEY,
             default = PREF_QUALITY_DEFAULT,
@@ -497,6 +512,7 @@ abstract class WitAnime :
         private val MP4_REGEX = Regex("""https?://[^\s"'<>]+\.mp4[^\s"'<>]*""")
         private val GOOGLE_DRIVE_ID_REGEX = Regex("""(?:/d/|[?&]id=)([\w-]+)""")
 
+        private const val DOWNLOAD_PREFIX = "تحميل: "
         private const val DUB_SUFFIX = " (مدبلج)"
         private val LANGUAGE_REGEX = Regex("""\[[A-Z]+\]$""")
 

@@ -15,7 +15,8 @@ class MediaFireExtractor(
     private val headers: Headers,
 ) {
     suspend fun videosFromUrl(url: String, title: String = "MediaFire"): List<Video> {
-        val fileUrl = fileUrl(url) ?: return emptyList()
+        // Always over HTTPS, also when the page has an old http:// link
+        val fileUrl = fileUrl(url)?.replaceFirst("http://", "https://") ?: return emptyList()
         return listOf(Video(videoUrl = fileUrl, videoTitle = title, headers = headers))
     }
 
