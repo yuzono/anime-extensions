@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.pt.animeq
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay.UriPartFilter
+import java.util.Calendar
 
 object AnimeQFilters {
     class AudioFilter :
@@ -12,6 +13,18 @@ object AnimeQFilters {
                 Pair("Todos", ""),
                 Pair("Dublado", "tipo/dublado"),
                 Pair("Legendado", "tipo/legendado"),
+            ),
+        )
+
+    class CatalogFilter :
+        UriPartFilter(
+            "Catálogo",
+            arrayOf(
+                Pair("Todos", ""),
+                Pair("Tendências", "trending"),
+                Pair("Filmes", "filme"),
+                Pair("Donghua", "genre/donghua"),
+                Pair("Manhwa", "genre/manhwa"),
             ),
         )
 
@@ -27,32 +40,34 @@ object AnimeQFilters {
         SelectFilter(
             "Ordenar Por",
             arrayOf(
-                Pair("Data de Criação", "date"),
-                Pair("Data de Modificação", "modified"),
-                Pair("Título", "title"),
+                Pair("Mais recentes", ""),
+                Pair("A–Z", "title_asc"),
+                Pair("Z–A", "title_desc"),
+                Pair("Melhor avaliados", "rating"),
+                Pair("Mais vistos", "views"),
+                Pair("Mais antigos", "oldest"),
             ),
         )
 
-    class OrderFilter :
+    class YearFilter :
         SelectFilter(
-            "Ordem",
-            arrayOf(
-                Pair("Descendente", "desc"),
-                Pair("Ascendente", "asc"),
-            ),
+            "Ano",
+            arrayOf(Pair("Todos os anos", "")) +
+                (Calendar.getInstance().get(Calendar.YEAR) downTo 1966)
+                    .map { Pair(it.toString(), it.toString()) },
         )
 
     data class FilterSearchParams(
         val orderBy: String? = null,
-        val order: String? = null,
+        val year: String? = null,
     )
 
     internal fun getSearchParameters(filters: AnimeFilterList): FilterSearchParams {
         val orderByFilter = filters.find { it is OrderByFilter } as? OrderByFilter
-        val orderFilter = filters.find { it is OrderFilter } as? OrderFilter
+        val yearFilter = filters.find { it is YearFilter } as? YearFilter
         return FilterSearchParams(
             orderBy = orderByFilter?.selected,
-            order = orderFilter?.selected,
+            year = yearFilter?.selected,
         )
     }
 }
