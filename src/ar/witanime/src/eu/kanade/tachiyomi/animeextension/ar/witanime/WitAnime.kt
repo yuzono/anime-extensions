@@ -13,6 +13,7 @@ import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
+import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.DotplayExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
@@ -91,6 +92,7 @@ abstract class WitAnime :
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val fourSharedExtractor by lazy { FourSharedExtractor(client) }
     private val mediaFireExtractor by lazy { MediaFireExtractor(client, headers) }
+    private val dotplayExtractor by lazy { DotplayExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -333,6 +335,7 @@ abstract class WitAnime :
         val host = url.toHttpUrl().host
         return when {
             "mega.nz" in host || "mega.co.nz" in host -> megaExtractor.videosFromUrl(url, "$title - ")
+            "dotplay" in host -> dotplayExtractor.videosFromUrl(url, title)
             "mp4upload" in host -> mp4uploadExtractor.videosFromUrl(url, headers)
             "4shared" in host -> fourSharedExtractor.videosFromUrl(url, headers, title)
             "hgcloud" in host || "hglink" in host -> hgcloudVideos(url, title)
