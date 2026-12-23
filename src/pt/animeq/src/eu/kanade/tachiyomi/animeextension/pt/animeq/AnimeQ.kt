@@ -35,7 +35,7 @@ abstract class AnimeQ : DooPlay() {
     override fun latestUpdatesSelector() = "div.items:not(.featured) article.item"
 
     override fun latestUpdatesFromElement(element: Element): SAnime = popularAnimeFromElement(element).apply {
-        element.selectFirst("div.data span.serie")?.let { title = it.text() }
+        element.selectFirst("div.data span.serie")?.text()?.takeIf { it.isNotEmpty() }?.let { title = it }
     }
 
     // =============================== Search ===============================
@@ -119,6 +119,24 @@ abstract class AnimeQ : DooPlay() {
     // ============================== Episodes ==============================
     override fun episodeListSelector() = "div.episodios-grid > div.episode-card"
 
+    override fun episodeListParse(document: Document): List<SEpisode> {
+        val seasonList = document.select(seasonListSelector)
+        if (seasonList.isEmpty()) return super.episodeListParse(document)
+
+        val (regular, specials) = seasonList.partition { it.selectFirst("span.se-t")?.text()?.toIntOrNull() != null }
+        val episodes = regular.flatMap(::getSeasonEpisodes).toMutableList()
+        val specialEpisodes = specials.flatMap(::getSeasonEpisodes)
+        if (episodes.zipWithNext().all { (a, b) -> a.episode_number <= b.episode_number }) {
+            specialEpisodes.forEach { special ->
+                val previous = episodes.indexOfLast { it.episode_number <= special.episode_number }
+                episodes.add(previous + 1, special)
+            }
+        } else {
+            episodes.addAll(0, specialEpisodes)
+        }
+        return episodes.asReversed()
+    }
+
     override fun episodeFromElement(element: Element, seasonName: String): SEpisode = SEpisode.create().apply {
         val epNum = element.attr("data-episode-number").trim().replace('-', '.')
         val href = element.selectFirst("a[href]")!!
@@ -129,12 +147,13 @@ abstract class AnimeQ : DooPlay() {
     }
 
     // ============================ Video Links =============================
-    override val playerOptionSelector = "div.animeq-player__source[data-animeq-source]"
+    override val playerOptionSelector = "div.animeq-player__source[data-animeq-source], li.dooplay_player_option"
 
     override fun playerName(player: Element): String {
         val sourceIndex = player.attr("data-animeq-source")
         val quality = (
-            player.selectFirst("iframe[title]")?.attr("title")
+            player.selectFirst("span.title")?.text()
+                ?: player.selectFirst("iframe[title]")?.attr("title")
                 ?: player.closest("section.animeq-player")
                     ?.selectFirst("button[data-animeq-switch=$sourceIndex]")
                     ?.attr("data-source-name")
@@ -149,8 +168,11 @@ abstract class AnimeQ : DooPlay() {
                 }
             } ?: "Player"
 
-        return "${serverName(playerSourceUrl(player))} - $quality"
+        val server = if (player.hasAttr("data-nume")) "Player ${player.attr("data-nume")}" else serverName(playerSourceUrl(player))
+        return if (server == "Blogger") server else "$server - $quality"
     }
+
+    private fun resolutionOf(title: String) = REGEX_QUALITY.find(title)?.groupValues?.get(1)?.toIntOrNull()
 
     private fun serverName(playerUrl: String): String {
         val url = playerUrl.toHttpUrlOrNull() ?: return "Player"
@@ -175,11 +197,12 @@ abstract class AnimeQ : DooPlay() {
     private val universalExtractor by lazy { UniversalExtractor(extractorClient) }
 
     override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
-        val url = playerSourceUrl(player)
+        val url = if (player.hasAttr("data-nume")) getPlayerUrl(player).orEmpty() else playerSourceUrl(player)
         if (url.isEmpty() || !url.startsWith("http")) return emptyList()
 
         val videos = when {
             "blogger.com" in url -> bloggerExtractor.videosFromUrl(url, headers)
+                .map { it.copy(resolution = resolutionOf(it.videoTitle)) }
             "jwplayer?source=" in url -> {
                 val videoUrl = url.toHttpUrl().queryParameter("source") ?: return emptyList()
 
@@ -187,18 +210,18 @@ abstract class AnimeQ : DooPlay() {
                     .add("Accept", "*/*")
                     .add("Host", videoUrl.toHttpUrl().host)
                     .add("Origin", "https://${url.toHttpUrl().host}")
-                    .add("Referer", "https://${url.toHttpUrl().host}/")
+                    .set("Referer", "https://${url.toHttpUrl().host}/")
                     .build()
 
                 return listOf(
-                    Video(videoUrl = videoUrl, videoTitle = name, headers = videoHeaders),
+                    Video(videoUrl = videoUrl, videoTitle = name, resolution = resolutionOf(name), headers = videoHeaders),
                 )
             }
             listOf(".mp4", ".m3u8", ".mpd").any { url.contains(it, ignoreCase = true) } || "stream.php" in url -> {
                 val videoHeaders = headers.newBuilder()
                     .set("Referer", "$baseUrl/")
                     .build()
-                listOf(Video(videoTitle = name, videoUrl = url, headers = videoHeaders))
+                listOf(Video(videoTitle = name, videoUrl = url, resolution = resolutionOf(name), headers = videoHeaders))
             }
 
             else -> emptyList()
@@ -229,8 +252,8 @@ abstract class AnimeQ : DooPlay() {
     // ============================== Settings ==============================
     override val prefQualityDefault get() = QUALITY_AUTO
     override val prefQualityTitle get() = "Qualidade de vídeo preferida"
-    override val prefQualityValues get() = arrayOf(QUALITY_AUTO, "1080p", "720p", "360p")
-    override val prefQualityEntries get() = arrayOf("Automático", "1080p", "720p", "360p")
+    override val prefQualityValues get() = arrayOf(QUALITY_AUTO, "1080p", "720p", "480p", "360p")
+    override val prefQualityEntries get() = arrayOf("Automático", "1080p", "720p", "480p", "360p")
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val quality = preferences.getString(videoSortPrefKey, videoSortPrefDefault)!!
@@ -278,21 +301,22 @@ abstract class AnimeQ : DooPlay() {
 
         val genres = client.get(genresListUrl()).parseAs<List<GenreDto>>()
         if (genres.isNotEmpty()) {
-            useGenres(genres)
-            hasRefreshedGenres = true
+            useGenres(genres, refreshed = true)
             preferences.edit().putString(PREF_GENRES_KEY, genres.toJsonString()).apply()
         }
     }
 
     private fun restoreGenres() {
         val saved = preferences.getString(PREF_GENRES_KEY, null) ?: return
-        runCatching { useGenres(saved.parseAs<List<GenreDto>>()) }
+        runCatching { useGenres(saved.parseAs<List<GenreDto>>(), refreshed = false) }
             .onFailure { it.printStackTrace() }
     }
 
-    private fun useGenres(genres: List<GenreDto>) {
+    private fun useGenres(genres: List<GenreDto>, refreshed: Boolean) = synchronized(this) {
+        if (hasRefreshedGenres && !refreshed) return
         genresArray = genresListParse(genres)
         hasFetchedGenresArray = true
+        if (refreshed) hasRefreshedGenres = true
     }
 
     fun genresListParse(genres: List<GenreDto>): Array<Pair<String, String>> {
