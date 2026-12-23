@@ -6,12 +6,17 @@ plugins {
 
 yuzono {
     name = "Samato's Den: Videos"
-    versionCode = 2
+    versionCode = 5
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "es"
         baseUrl = "https://samatoden.blogspot.com"
     }
+}
+
+dependencies {
+    implementation(project(":lib:hlsdash"))
+    implementation(project(":lib:playlistutils"))
 }

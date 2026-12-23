@@ -8,7 +8,7 @@ yuzono {
     name = "JetAnime"
     versionCode = 21
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "dooplay"
 
     source {
@@ -18,6 +18,7 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:unpacker"))
     implementation(project(":lib:playlistutils"))
 }

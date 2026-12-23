@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimeTake"
-    versionCode = 23
+    versionCode = 25
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -19,4 +19,5 @@ yuzono {
 dependencies {
     implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:streamtapeextractor"))
+    implementation(project(":lib:vidaraextractor"))
 }

@@ -16,6 +16,7 @@ class SeriesDto(
     val title: String,
     val description: String? = null,
     @SerialName("cover_image") val coverImage: String? = null,
+    @SerialName("backdrop_image") val backdropImage: String? = null,
     val genre: String? = null,
     val status: String? = null,
     val category: String? = null,
@@ -30,6 +31,8 @@ class SeriesDto(
             if (category == "dublado") append(" (Dublado)")
         }
         thumbnail_url = coverImage?.takeIf { it.isNotBlank() }
+        // Every entry carries its own background: entries without one end up sharing an image cache key in some apps.
+        background_url = backdropImage?.takeIf { it.isNotBlank() } ?: thumbnail_url
         description = buildString {
             this@SeriesDto.description?.takeIf { it.isNotBlank() }?.let { append(it) }
             val extra = listOfNotNull(
@@ -69,9 +72,14 @@ class VersionDto(
     val title: String,
     @SerialName("season_label") val seasonLabel: String? = null,
     val audio: String? = null,
+    @SerialName("cover_image") val coverImage: String? = null,
+    @SerialName("backdrop_image") val backdropImage: String? = null,
 ) {
     fun toSAnime() = SAnime.create().apply {
         url = seriesId.toString()
+        // Each season has its own poster and background on the site.
+        thumbnail_url = coverImage?.takeIf { it.isNotBlank() }
+        background_url = backdropImage?.takeIf { it.isNotBlank() } ?: thumbnail_url
         title = buildString {
             append(this@VersionDto.title)
             seasonLabel?.takeIf { it.isNotBlank() }?.let { append(" - ").append(it) }

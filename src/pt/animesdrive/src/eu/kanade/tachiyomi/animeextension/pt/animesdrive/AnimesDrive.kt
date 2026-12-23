@@ -1,35 +1,34 @@
 package eu.kanade.tachiyomi.animeextension.pt.animesdrive
 
 import aniyomi.lib.bloggerextractor.BloggerExtractor
-import aniyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
-import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.utils.bodyString
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import kotlin.collections.emptyList
 
 @Source
 abstract class AnimesDrive : DooPlay() {
 
     // ============================== Popular ===============================
-    override fun popularAnimeSelector() = "[data-aqt10-panel=month] article"
+    override fun popularAnimeSelector() = ".items.full > article"
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/trending"
 
     // =============================== Latest ===============================
     override fun latestUpdatesNextPageSelector() = "div.pagination > a.arrow_pag > i.fa-caret-right"
@@ -44,7 +43,7 @@ abstract class AnimesDrive : DooPlay() {
         return super.getSearchAnime(page, query, filters)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
 
         val orderByFilter = filterList.find { it is OrderByFilter } as? OrderByFilter
@@ -69,7 +68,7 @@ abstract class AnimesDrive : DooPlay() {
             if (orderFilter != null) addQueryParameter("order", orderFilter.selected)
         }.build()
 
-        return GET(url.toString(), headers)
+        return url.toString()
     }
 
     // =========================== Anime Details ============================
@@ -79,40 +78,6 @@ abstract class AnimesDrive : DooPlay() {
         .first { !it.text().contains("Título Alternativo") }
         ?.let { it.text() + "\n" }
         ?: ""
-
-    fun Document.getAlternativeTitle(): String = select("$additionalInfoSelector p")
-        .firstOrNull { it.text().contains("Título Alternativo") }
-        ?.let { it.text() + "\n" }
-        ?: ""
-
-    override fun animeDetailsParse(document: Document): SAnime {
-        val doc = getRealAnimeDoc(document)
-        val sheader = doc.selectFirst("div.sheader")!!
-        return SAnime.create().apply {
-            setUrlWithoutDomain(doc.location())
-            sheader.selectFirst("div.poster > img")!!.let {
-                thumbnail_url = it.getImageUrl()
-                title = it.attr("alt").ifEmpty {
-                    sheader.selectFirst("div.data > h1")!!.text()
-                }.trim()
-            }
-
-            genre = sheader.select("div.data div.sgeneros > a")
-                .eachText()
-                .joinToString()
-
-            // description = doc.getDescription()
-            doc.selectFirst("div#info")?.let { info ->
-                description = buildString {
-                    append(doc.getDescription())
-                    append(doc.getAlternativeTitle())
-                    additionalInfoItems.forEach {
-                        info.getInfo(it)?.let(::append)
-                    }
-                }
-            }
-        }
-    }
 
     // ============================== Episodes ==============================
     override fun episodeListSelector(): String = ".episodios-grid > .episode-card"
@@ -126,27 +91,34 @@ abstract class AnimesDrive : DooPlay() {
     }
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.useAsJsoup()
-        val players = document.select(".animeq-player__server, ul#playeroptionsul li")
-        return players.parallelCatchingFlatMapBlocking(::getPlayerVideos)
+    override val playerOptionSelector = ".animeq-player__source, ul#playeroptionsul li"
+
+    override fun playerName(player: Element): String {
+        val sourceId = player.attr("data-animeq-source")
+        val sourceName = player.parents().selectFirst("[data-animeq-switch='$sourceId']")
+            ?.attr("data-source-name")
+            ?.takeIf { it.isNotBlank() }
+            ?: player.selectFirst("span.title")!!.text()
+
+        return sourceName.run {
+            when (this.uppercase()) {
+                "SD" -> "360p"
+                "HD" -> "720p"
+                "SD/HD", "SD / HD", "MOBILE / CELULAR" -> "720p"
+                "FHD", "FULLHD", "FULLHD / HLS" -> "1080p"
+                else -> this
+            }
+        }
     }
 
     private val bloggerExtractor by lazy { BloggerExtractor(client) }
-    private val universalExtractor by lazy { UniversalExtractor(client) }
-    private suspend fun getPlayerVideos(player: Element): List<Video> {
-        val name = player.attr("data-source-name").ifEmpty { player.selectFirst("span.title")!!.text() }
-            .run {
-                when (this.uppercase()) {
-                    "SD" -> "360p"
-                    "HD" -> "720p"
-                    "SD/HD", "SD / HD", "MOBILE / CELULAR" -> "720p"
-                    "FHD", "FULLHD", "FULLHD / HLS" -> "1080p"
-                    else -> this
-                }
-            }
 
-        val url = getPlayerUrl(player) ?: return emptyList()
+    override suspend fun hosterListParse(document: Document): List<Hoster> = document.select(playerOptionSelector).flatMapIndexed { index, player ->
+        playerVideoList(player, playerName(player).ifEmpty { "Player ${index + 1}" }, document.location())
+    }.toHosterList()
+
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
+        val url = getPlayerUrl(player) ?: fallback(player) ?: return emptyList()
 
         val videos = when {
             "blogger.com" in url -> bloggerExtractor.videosFromUrl(url, headers)
@@ -155,7 +127,10 @@ abstract class AnimesDrive : DooPlay() {
                 val videoUrl = url.toHttpUrl().queryParameter("source") ?: return emptyList()
 
                 val videoHeaders = headers.newBuilder()
-                    .set("Referer", "https://${baseUrl.toHttpUrl().host}/")
+                    .add("Accept", "*/*")
+                    .add("Host", videoUrl.toHttpUrl().host)
+                    .add("Origin", "https://${url.toHttpUrl().host}")
+                    .set("Referer", "https://${pageUrl.toHttpUrl().host}/")
                     .build()
 
                 return listOf(
@@ -163,30 +138,43 @@ abstract class AnimesDrive : DooPlay() {
                 )
             }
 
-            else -> emptyList()
-        }
+            url.contains(".mp4", ignoreCase = true) || "stream.php" in url -> {
+                val videoHeaders = headers.newBuilder()
+                    .set("Referer", "$baseUrl/")
+                    .build()
+                listOf(Video(videoTitle = name, videoUrl = url, headers = videoHeaders))
+            }
 
-        if (videos.isEmpty()) {
-            return universalExtractor.videosFromUrl(url, headers, name)
+            else -> emptyList()
         }
 
         return videos
     }
 
-    private suspend fun getPlayerUrl(player: Element): String? {
-        val id = player.parents()
-            .selectFirst("meta#dooplay-ajax-counter")
-            ?.attr("data-postid")
-            ?: return null
-        val num = player.attr("data-animeq-switch")
-            .toIntOrNull()?.plus(1)
-            ?: player.attr("data-nume")
+    override suspend fun getPlayerUrl(player: Element): String? {
+        val iframeUrl = player.selectFirst("iframe")?.attr("abs:src")
 
-        return client.newCall(GET("$baseUrl/wp-json/dooplayer/v2/$id/tv/$num"))
-            .awaitSuccess().bodyString()
+        if (!iframeUrl.isNullOrBlank()) return iframeUrl
+
+        val source = player.selectFirst("video source[src], .animeq-player__videojs-host")
+        return source?.attr("abs:src")
+            ?.ifEmpty { source.attr("data-video-src") }
+    }
+
+    private suspend fun fallback(player: Element): String? {
+        val body = FormBody.Builder()
+            .add("action", "doo_player_ajax")
+            .add("post", player.attr("data-post"))
+            .add("nume", player.attr("data-nume"))
+            .add("type", player.attr("data-type"))
+            .build()
+
+        return client.post("$baseUrl/wp-admin/admin-ajax.php", body)
+            .bodyString()
             .substringAfter("\"embed_url\":\"")
             .substringBefore("\",")
             .replace("\\", "")
+            .takeIf(String::isNotBlank)
     }
 
     // ============================== Filters ===============================
@@ -194,7 +182,7 @@ abstract class AnimesDrive : DooPlay() {
     private var hasFetchedGenresArray = false
 
     override val genreFilterHeader = "Apenas um tipo de filtro por vez"
-    override fun genresListRequest() = GET("$baseUrl/wp-json/wp/v2/genres?per_page=100&_fields[]=name&_fields[]=link")
+    override fun genresListUrl() = "$baseUrl/wp-json/wp/v2/genres?per_page=100&_fields[]=name&_fields[]=link"
 
     override fun getFilterList(): AnimeFilterList = if (hasFetchedGenresArray) {
         AnimeFilterList(
@@ -211,22 +199,16 @@ abstract class AnimesDrive : DooPlay() {
         AnimeFilterList()
     }
 
-    @Synchronized
-    override fun fetchGenresList() {
-        if (hasFetchedGenresArray || !fetchGenres) return
+    override suspend fun fetchGenresList() {
+        if (hasFetchedGenresArray) return
 
-        runCatching {
-            client.newCall(genresListRequest())
-                .execute()
-                .parseAs<List<GenreDto>>()
-                .let(::genresListParse)
-                .let { items ->
-                    if (items.isNotEmpty()) {
-                        genresArray = items
-                        hasFetchedGenresArray = true
-                    }
-                }
-        }.onFailure { it.printStackTrace() }
+        val items = client.get(genresListUrl())
+            .parseAs<List<GenreDto>>()
+            .let(::genresListParse)
+        if (items.isNotEmpty()) {
+            genresArray = items
+            hasFetchedGenresArray = true
+        }
     }
 
     fun genresListParse(genres: List<GenreDto>): Array<Pair<String, String>> {
@@ -283,12 +265,12 @@ abstract class AnimesDrive : DooPlay() {
     // ============================= Utilities ==============================
     override val animeMenuSelector = ".pag_episodes a:has(.fa-list)"
 
-    override fun getRealAnimeDoc(document: Document): Document {
+    override suspend fun getRealAnimeDoc(document: Document): Document {
         val menu = document.selectFirst(animeMenuSelector)
         return if (menu != null) {
             val originalUrl = menu.attr("href")
-            val req = client.newCall(GET(originalUrl, headers)).execute()
-            req.asJsoup()
+            val response = client.get(originalUrl, headers)
+            response.useAsJsoup()
         } else {
             document
         }
@@ -301,7 +283,7 @@ abstract class AnimesDrive : DooPlay() {
                 .thenByDescending {
                     REGEX_QUALITY.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                 },
-        )
+        ).preferFirst { it.videoTitle.contains(quality) }
     }
 
     override fun Element.getImageUrl(): String {

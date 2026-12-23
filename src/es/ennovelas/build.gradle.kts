@@ -5,14 +5,21 @@ plugins {
 }
 
 yuzono {
-    name = "EnNovelas (Dead)"
-    versionCode = 29
+    name = "EnNovelas"
+    versionCode = 32
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "EnNovelas"
         lang = "es"
         baseUrl = "https://l.ennovelas-tv.com"
     }
+}
+
+dependencies {
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:unpacker"))
+    implementation(project(":lib:uqloadextractor"))
+    implementation(project(":lib:vkextractor"))
 }

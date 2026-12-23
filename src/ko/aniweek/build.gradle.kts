@@ -6,16 +6,16 @@ plugins {
 
 yuzono {
     name = "Aniweek"
-    versionCode = 20
+    versionCode = 23
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "ko"
-        baseUrl = "https://aniweek.com"
+        baseUrl = "https://a101.aniweek.com"
     }
 }
 
 dependencies {
-    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:fireplayerextractor"))
 }

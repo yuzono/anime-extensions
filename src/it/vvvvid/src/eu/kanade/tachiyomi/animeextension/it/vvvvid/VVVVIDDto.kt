@@ -1,6 +1,27 @@
 package eu.kanade.tachiyomi.animeextension.it.vvvvid
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+
+@Serializable
+class LoginRequest(
+    val action: String,
+    val email: String,
+    val password: String,
+    val facebookParams: String,
+    val isIframe: Boolean,
+    val mobile: Boolean,
+    val hls: Boolean,
+    val dash: Boolean,
+    val flash: Boolean,
+    val webm: Boolean,
+    @SerialName("wv+mp4") val wvMp4: Boolean,
+    @SerialName("wv+webm") val wvWebm: Boolean,
+    @SerialName("pr+mp4") val prMp4: Boolean,
+    @SerialName("pr+webm") val prWebm: Boolean,
+    @SerialName("fp+mp4") val fpMp4: Boolean,
+    @SerialName("device_id_seed") val deviceIdSeed: String,
+)
 
 @Serializable
 data class LoginResponse(
