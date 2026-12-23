@@ -61,4 +61,4 @@ class GenreFilter :
         1, // Acción, matching the popular listing
     ) {
     fun toSlug(): String? = GENRES.getOrNull(state - 1)?.second
-    }
+}
