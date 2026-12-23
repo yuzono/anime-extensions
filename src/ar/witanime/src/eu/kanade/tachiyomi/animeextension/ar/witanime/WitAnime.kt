@@ -15,6 +15,7 @@ import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.DotplayExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.VideaExtractor
+import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.VideasExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.YonaplayExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -97,6 +98,7 @@ abstract class WitAnime :
     private val yonaplayExtractor by lazy { YonaplayExtractor(client, headers) }
     private val dotplayExtractor by lazy { DotplayExtractor(client, headers) }
     private val videaExtractor by lazy { VideaExtractor(client, headers) }
+    private val videasExtractor by lazy { VideasExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -336,6 +338,7 @@ abstract class WitAnime :
         return when {
             "mega.nz" in host || "mega.co.nz" in host -> megaExtractor.videosFromUrl(url, "$title - ")
             "dotplay" in host -> dotplayExtractor.videosFromUrl(url, title)
+            "videas." in host -> videasExtractor.videosFromUrl(url, title)
             "videa.hu" in host || "videakid.hu" in host -> videaExtractor.videosFromUrl(url, title)
             "mp4upload" in host -> mp4uploadExtractor.videosFromUrl(url, headers)
             "4shared" in host -> fourSharedExtractor.videosFromUrl(url, headers, title)
