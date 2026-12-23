@@ -21,6 +21,7 @@ dependencies {
     implementation(project(":lib:dailymotionextractor"))
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:foursharedextractor"))
+    implementation(project(":lib:mediafireextractor"))
     implementation(project(":lib:mp4uploadextractor"))
     implementation(project(":lib:okruextractor"))
     implementation(project(":lib:playlistutils"))

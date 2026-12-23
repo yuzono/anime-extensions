@@ -23,5 +23,6 @@ dependencies {
     implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:okruextractor"))
     implementation(project(":lib:doodextractor"))
+    implementation(project(":lib:mediafireextractor"))
     implementation(project(":lib:streamwishextractor"))
 }

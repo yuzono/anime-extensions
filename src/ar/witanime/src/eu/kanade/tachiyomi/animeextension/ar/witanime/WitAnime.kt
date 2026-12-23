@@ -4,6 +4,7 @@ import androidx.preference.PreferenceScreen
 import aniyomi.lib.dailymotionextractor.DailymotionExtractor
 import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.foursharedextractor.FourSharedExtractor
+import aniyomi.lib.mediafireextractor.MediaFireExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.playlistutils.PlaylistUtils
@@ -83,6 +84,7 @@ abstract class WitAnime :
     private val dailymotionExtractor by lazy { DailymotionExtractor(client, headers) }
     private val streamtapeExtractor by lazy { StreamTapeExtractor(client) }
     private val fourSharedExtractor by lazy { FourSharedExtractor(client) }
+    private val mediaFireExtractor by lazy { MediaFireExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -320,11 +322,8 @@ abstract class WitAnime :
         return when {
             "mp4upload" in host -> mp4uploadExtractor.videosFromUrl(url, headers)
             "4shared" in host -> fourSharedExtractor.videosFromUrl(url, headers, title)
-            "mediafire" in host -> {
-                val document = client.get(url).asJsoup()
-                document.selectFirst("a#downloadButton")?.absUrl("href")?.takeIf { it.isNotEmpty() }
-                    ?.let { listOf(Video(videoUrl = it, videoTitle = title)) }.orEmpty()
-            }
+            "mediafire" in host -> mediaFireExtractor.videosFromUrl(url, title)
+                .filterNot { it.videoUrl.contains(".zip", ignoreCase = true) }
             DOOD_REGEX.containsMatchIn(host) -> doodExtractor.videosFromUrl(url)
             "ok.ru" in host || "odnoklassniki" in host -> okruExtractor.videosFromUrl(url)
             "dailymotion" in host || "dai.ly" in host -> dailymotionExtractor.videosFromUrl(url)

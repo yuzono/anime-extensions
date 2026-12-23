@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
+import aniyomi.lib.mediafireextractor.MediaFireExtractor
 import aniyomi.lib.megaextractor.MegaExtractor
 import aniyomi.lib.mixdropextractor.MixDropExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
@@ -342,6 +343,7 @@ abstract class Jkanime :
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
     private val megaExtractor by lazy { MegaExtractor(client, headers) }
+    private val mediaFireExtractor by lazy { MediaFireExtractor(client, headers) }
     private val jkanimeExtractor by lazy { JkanimeExtractor(client, headers, baseUrl) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
@@ -377,7 +379,7 @@ abstract class Jkanime :
         return when (server) {
             Server.DESU, Server.MAGI, Server.TENGU, Server.DESUKA -> jkanimeExtractor.playerVideos(url, name)
             Server.NOZOMI -> jkanimeExtractor.nozomiVideos(url, name)
-            Server.MEDIAFIRE -> jkanimeExtractor.mediafireVideos(url, name)
+            Server.MEDIAFIRE -> mediaFireExtractor.videosFromUrl(url, name)
             Server.OKRU -> okruExtractor.videosFromUrl(url, lang)
             Server.STREAMWISH -> streamWishExtractor.videosFromUrl(url) { "${prefix}StreamWish - $it" }
             Server.VIDHIDE -> vidHideExtractor.videosFromUrl(url) { "${prefix}VidHide - $it" }
