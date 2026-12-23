@@ -430,7 +430,7 @@ abstract class WitAnime :
             "4shared" in host -> fourSharedExtractor.videosFromUrl(url, headers, title)
             "hgcloud" in host || "hglink" in host -> hgcloudVideos(url, title)
             "mediafire" in host -> mediaFireExtractor.videosFromUrl(url, title)
-                .filterNot { ARCHIVE_REGEX.containsMatchIn(it.videoUrl) }
+                .filterNot { it.videoUrl.isArchive() }
             "workupload" in host -> workuploadExtractor.videosFromUrl(url, title)
             "gofile.io" in host -> gofileExtractor.videosFromUrl(url, title)
             DOOD_REGEX.containsMatchIn(host) -> doodExtractor.videosFromUrl(url)
@@ -445,7 +445,7 @@ abstract class WitAnime :
             "soraplay" in host -> pageVideos(url, title)
             "streamtape" in host -> streamtapeExtractor.videosFromUrl(url)
             ".m3u8" in url -> playlistUtils.extractFromHls(url, "$baseUrl/", videoNameGen = { "$title - $it" })
-            ARCHIVE_REGEX.containsMatchIn(url) -> emptyList()
+            url.isArchive() -> emptyList()
             ".mp4" in url || ".mkv" in url -> listOf(Video(videoUrl = url, videoTitle = title, headers = headers))
             else -> universalExtractor.videosFromUrl(url, headers, prefix = "$title - ")
         }
@@ -508,9 +508,6 @@ abstract class WitAnime :
         private val TOKEN_REGEX = Regex("""[a-f0-9]{64}""")
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""")
         private val DOOD_REGEX = Regex("""dood|ds2play|d000d""")
-
-        // Only as the last extension: episode.rar.mp4 is a video
-        private val ARCHIVE_REGEX = Regex("""\.(?:zip|rar|7z)(?!\.?\w)""", RegexOption.IGNORE_CASE)
         private val MP4_REGEX = Regex("""https?://[^\s"'<>]+\.mp4[^\s"'<>]*""")
         private val GOOGLE_DRIVE_ID_REGEX = Regex("""(?:/d/|[?&]id=)([\w-]+)""")
 

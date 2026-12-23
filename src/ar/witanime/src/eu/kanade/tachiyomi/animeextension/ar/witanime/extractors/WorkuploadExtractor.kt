@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.ar.witanime.extractors
 
+import eu.kanade.tachiyomi.animeextension.ar.witanime.isArchive
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
 import keiyoushi.network.post
@@ -29,7 +30,7 @@ class WorkuploadExtractor(private val client: OkHttpClient, private val headers:
         }
 
         // The download link has no file name, so the page has to tell what it is
-        if (ARCHIVE_REGEX.containsMatchIn(Jsoup.parse(document).title())) return emptyList()
+        if (Jsoup.parse(document).title().isArchive()) return emptyList()
 
         val download = client.get("$BASE_URL/api/file/getDownloadServer/$id", headers)
             .parseAs<DownloadDto>()
@@ -92,8 +93,5 @@ class WorkuploadExtractor(private val client: OkHttpClient, private val headers:
     companion object {
         private const val BASE_URL = "https://workupload.com"
         private const val MAX_RANGE = 100_000
-
-        // Only as the last extension: episode.rar.mp4 is a video
-        private val ARCHIVE_REGEX = Regex("""\.(?:zip|rar|7z)(?!\.?\w)""", RegexOption.IGNORE_CASE)
     }
 }
