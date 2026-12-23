@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Gnula"
-    versionCode = 54
+    versionCode = 60
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "es"
@@ -17,21 +17,12 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:streamtapeextractor"))
-    implementation(project(":lib:okruextractor"))
-    implementation(project(":lib:youruploadextractor"))
-    implementation(project(":lib:voeextractor"))
     implementation(project(":lib:doodextractor"))
-    implementation(project(":lib:uqloadextractor"))
-    implementation(project(":lib:mp4uploadextractor"))
-    implementation(project(":lib:streamlareextractor"))
-    implementation(project(":lib:fastreamextractor"))
-    implementation(project(":lib:upstreamextractor"))
-    implementation(project(":lib:burstcloudextractor"))
-    implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:streamsilkextractor"))
-    implementation(project(":lib:vidguardextractor"))
     implementation(project(":lib:universalextractor"))
+    implementation(project(":lib:vidaraextractor"))
+    implementation(project(":lib:vidhideextractor"))
+    implementation(project(":lib:voeextractor"))
 }

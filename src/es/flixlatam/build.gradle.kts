@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "FlixLatam"
-    versionCode = 27
+    versionCode = 32
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "dooplay"
 
     source {

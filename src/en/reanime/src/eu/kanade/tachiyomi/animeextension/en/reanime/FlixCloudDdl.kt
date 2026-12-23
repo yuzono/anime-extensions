@@ -1,6 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.en.reanime
 
-import eu.kanade.tachiyomi.animeextension.en.reanime.FlixProxyServer.Companion.flixCloudUrl
+import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.flixCloudUrl
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.utils.get
 import okhttp3.Headers
@@ -16,14 +16,17 @@ object FlixCloudDdl {
         val fileId: String,
         val token: String,
         val resolution: String?,
-    )
+    ) {
+        // Same sprites the HLS player shows for this file
+        val thumbnailsVtt get() = "$base/thumbnails_vtt/$fileId"
+    }
 
     private val PROGRESS_STATUS_REGEX = Regex(""""status":\s*"(\w+)"""")
     private val FILE_ID_REGEX = Regex("""[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}""")
     private val JWT_REGEX = Regex("""eyJ[\w-]+\.[\w-]+\.[\w-]+""")
     private val FETCH_BASE_REGEX = Regex("""https://fetch\d*\.flixcloud\.cc""")
     private val RESOLUTION_REGEX = Regex("""(\d{3,4}p)(?![a-zA-Z])""", RegexOption.IGNORE_CASE)
-    private const val PROGRESS_TIMEOUT_SECONDS = 5L
+    private const val PROGRESS_TIMEOUT_SECONDS = 30L
 
     /**
      * Quickly fetches the download metadata so we can display the accurate
