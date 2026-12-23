@@ -32,4 +32,5 @@ dependencies {
     implementation(project(":lib:universalextractor"))
     implementation(project(":lib:uqloadextractor"))
     implementation(project(":lib:vidhideextractor"))
+    implementation("androidx.webkit:webkit:1.12.1")
 }

@@ -13,7 +13,8 @@ class NewEpisodesDto(
 
 // An empty group comes as [] instead of {}.
 @Serializable
-class SourcesDto(
+class PageSourcesDto(
+    val csrfToken: String,
     private val players: JsonElement? = null,
     private val downloads: JsonElement? = null,
 ) {

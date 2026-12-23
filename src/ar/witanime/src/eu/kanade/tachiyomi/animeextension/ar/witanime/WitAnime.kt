@@ -29,11 +29,8 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.await
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
-import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
@@ -47,8 +44,6 @@ import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
@@ -66,19 +61,10 @@ abstract class WitAnime :
     // The watch API allows 20 requests a minute; stay under that so resolving servers does not 429.
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 15, period = 1.minutes, interval = 1.seconds) { it.host == baseUrl.toHttpUrl().host }
 
-    // The gate answers with a redirect to the hoster; it is read, not followed.
-    private val noRedirectClient by lazy {
-        client.newBuilder().followRedirects(false).followSslRedirects(false).build()
-    }
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
+        .set("Referer", "$baseUrl/")
 
-    override fun headersBuilder(): Headers.Builder {
-        val builder = super.headersBuilder()
-        // sec-ch-ua must name the same Chrome major version as the User-Agent.
-        CHROME_VERSION_REGEX.find(builder.build()["User-Agent"].orEmpty())?.groupValues?.get(1)?.let { version ->
-            builder.set("sec-ch-ua", "\"Google Chrome\";v=\"$version\", \"Not/A)Brand\";v=\"24\", \"Chromium\";v=\"$version\"")
-        }
-        return builder.set("Referer", "$baseUrl/")
-    }
+    private val watchSession by lazy { WatchSession() }
 
     private val preferences by getPreferencesLazy {
         // Carries over the quality picked before the site moved to quality tiers.
@@ -247,17 +233,7 @@ abstract class WitAnime :
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val watchUrl = baseUrl + episode.url
-        val document = client.get(watchUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
-        val csrfToken = document.selectFirst("meta[name=csrf-token]")?.attr("content")
-            ?.takeIf { it.isNotEmpty() } ?: return emptyList()
-        val sourcesPath = SOURCES_REGEX.find(document.html())?.groupValues?.get(1)?.replace("\\/", "/")
-            ?: (episode.url.trimEnd('/') + "/sources")
-
-        val sources = client.post(
-            baseUrl + sourcesPath,
-            ajaxHeaders(watchUrl, csrfToken),
-            EMPTY_BODY,
-        ).parseAs<SourcesDto>()
+        val sources = watchSession.sources(watchUrl)
 
         // Anikku only starts, or falls back to, a lazy video that is marked preferred.
         fun hosters(entries: Map<String, List<SourceDto>>, download: Boolean, preferred: Boolean) = entries
@@ -271,7 +247,7 @@ abstract class WitAnime :
                             videoTitle = "$name - $quality",
                             resolution = QUALITY_RESOLUTION[quality],
                             preferred = preferred,
-                            internalData = TokenData(source.token, download, watchUrl, csrfToken).toJsonString(),
+                            internalData = TokenData(source.token, download, watchUrl, sources.csrfToken).toJsonString(),
                             initialized = false,
                         )
                     },
@@ -309,10 +285,7 @@ abstract class WitAnime :
         val data = video.internalData.parseAs<TokenData>()
         val kind = if (data.download) "download" else "stream"
 
-        // Unlocks the token for this session; the gate then redirects to the hoster.
-        client.post("$baseUrl/watch/$kind-source/${data.token}", ajaxHeaders(data.watchUrl, data.csrfToken), EMPTY_BODY).close()
-        val hosterUrl = gateTarget("$baseUrl/watch/$kind-gate/${data.token}") ?: return null
-
+        val hosterUrl = watchSession.hosterUrl(data.watchUrl, kind, data.token, data.csrfToken)
         val videos = if ("yonaplay" in hosterUrl.toHttpUrl().host) {
             yonaplayVideos(hosterUrl, video.videoTitle)
         } else {
@@ -332,19 +305,6 @@ abstract class WitAnime :
             if (!videos.isNullOrEmpty()) return videos
         }
         return emptyList()
-    }
-
-    private suspend fun gateTarget(gateUrl: String): String? {
-        // The gate refuses requests that carry a Referer, as the site loads it with no-referrer.
-        val request = Request.Builder()
-            .url(gateUrl)
-            .headers(headers.newBuilder().removeAll("Referer").build())
-            .build()
-        return noRedirectClient.newCall(request).await().use { response ->
-            response.header("Location")?.let { return response.request.url.resolve(it)?.toString() }
-            if (!response.isSuccessful) return null
-            response.asJsoup().selectFirst("iframe[src], video[src], source[src]")?.absUrl("src")
-        }
     }
 
     private suspend fun hgcloudVideos(url: String, title: String): List<Video> {
@@ -404,13 +364,6 @@ abstract class WitAnime :
         headers.newBuilder().set("Accept", "application/json").build()
     }
 
-    private fun ajaxHeaders(referer: String, csrfToken: String) = headers.newBuilder()
-        .set("Accept", "application/json")
-        .set("Referer", referer)
-        .set("Origin", baseUrl)
-        .set("X-CSRF-TOKEN", csrfToken)
-        .build()
-
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addListPreference(
@@ -432,9 +385,6 @@ abstract class WitAnime :
     }
 
     companion object {
-        private val CHROME_VERSION_REGEX = Regex("""Chrome/(\d+)""")
-        private val EMPTY_BODY = ByteArray(0).toRequestBody()
-        private val SOURCES_REGEX = Regex("""sourcesUrl:\s*'([^']+)'""")
         private val TOKEN_REGEX = Regex("""[a-f0-9]{64}""")
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""")
         private val DOOD_REGEX = Regex("""dood|ds2play|d000d""")
