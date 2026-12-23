@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "WatchAnimeZ"
-    versionCode = 2
+    versionCode = 1
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
