@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "SushiAnimes"
-    versionCode = 2
-    contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    versionCode = 5
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
 
     source {
         name = "Sushi Animes"

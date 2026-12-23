@@ -10,15 +10,13 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
-import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
 import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.delegate
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
+import org.jsoup.nodes.Document
 
 @Source
 abstract class DonghuaStream : AnimeStream() {
@@ -31,14 +29,14 @@ abstract class DonghuaStream : AnimeStream() {
 
     override fun latestUpdatesNextPageSelector() = popularAnimeNextPageSelector()
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("pagg")
             addPathSegment(page.toString())
             addPathSegment("")
             addQueryParameter("s", query)
         }.build()
-        return GET(url)
+        return url.toString()
     }
 
     private val SharedPreferences.ignorePreview
@@ -79,7 +77,7 @@ abstract class DonghuaStream : AnimeStream() {
 
     override val prefQualityValues = listOf("2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "144p")
 
-    override fun episodeListParse(response: Response): List<SEpisode> = super.episodeListParse(response)
+    override fun episodeListParse(document: Document): List<SEpisode> = super.episodeListParse(document)
         .filter { !it.name.contains("Preview", ignoreCase = true) || !preferences.ignorePreview }
 
     // ============================ Video Links =============================

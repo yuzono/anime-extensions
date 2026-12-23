@@ -14,11 +14,13 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
@@ -36,14 +38,14 @@ import org.jsoup.nodes.Element
 
 @Source
 abstract class JutsuTv :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
     // The DLE search is a loose full-text match over posts, so a title query also drags in
     // news, articles and other unrelated topics.
-    override val disableRelatedAnimesBySearch = true
+    override val relatedAnimeBySearch = false
 
     private val preferences by getPreferencesLazy()
 
@@ -53,7 +55,9 @@ abstract class JutsuTv :
     // ============================== Popular ===============================
 
     // "Топ 100" — a single page with the 100 most popular titles.
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/top/", headers)
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/top/", headers)
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
     private fun popularAnimeSelector(): String = "div.krasik"
 
@@ -66,7 +70,7 @@ abstract class JutsuTv :
         thumbnail_url = element.selectFirst("div.krasik__img img")?.absUrl("src")
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(popularAnimeSelector()).map { popularAnimeFromElement(it) }
         val hasNextPage = popularAnimeNextPageSelector()?.let { document.selectFirst(it) != null } == true
@@ -75,9 +79,11 @@ abstract class JutsuTv :
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/anime/page/$page/", headers)
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/anime/page/$page/", headers)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(popularAnimeSelector()).map { popularAnimeFromElement(it) }
         val hasNextPage = document.selectFirst("div.pagination__pages span:not(.nav_ext) + a") != null
@@ -86,7 +92,7 @@ abstract class JutsuTv :
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotBlank()) {
             if (query.length < 4) throw Exception("Минимальная длина поискового запроса — 4 символа")
 
@@ -123,11 +129,13 @@ abstract class JutsuTv :
             !genre.isNullOrBlank() -> GET("$baseUrl${genre}page/$page/", headers)
             !year.isNullOrBlank() -> GET("$baseUrl${year}page/$page/", headers)
             !category.isNullOrBlank() -> GET("$baseUrl${category}page/$page/", headers)
-            else -> latestUpdatesRequest(page)
+            else -> latestRequest(page)
         }
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(popularAnimeSelector()).map { popularAnimeFromElement(it) }
         val hasNextPage = document.selectFirst("div.pagination__pages span:not(.nav_ext) + a") != null
@@ -217,7 +225,9 @@ abstract class JutsuTv :
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
+
+    private fun detailsParse(response: Response): SAnime {
         val document = response.asJsoup()
         return SAnime.create().apply {
             title = document.selectFirst("h1")?.text()
@@ -256,12 +266,24 @@ abstract class JutsuTv :
     }
 
     // ============================== Episodes ==============================
-    // Fetched via getEpisodeList below (suspend network calls can't live in episodeListParse).
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
+    // Fetched via episodeList below (suspend network calls can't live in episodeListParse).
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) episodeList(anime) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private suspend fun episodeList(anime: SAnime): List<SEpisode> {
         val document = client.get(baseUrl + anime.url, headers).use { it.asJsoup() }
 
         val playerUrl = fetchKodikPlayerUrl(document, anime.url)
@@ -340,7 +362,7 @@ abstract class JutsuTv :
     // One Hoster per translation/dubbing so that switching the audio track in the player
     // actually switches the stream: the app switches hosters, while the videos inside a
     // hoster are just the qualities of that one dubbing.
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val requestUrl = episode.url.toHttpUrl()
         val episodeNum = requestUrl.queryParameter("episode")?.toIntOrNull()
         val isSerial = requestUrl.encodedPath.startsWith("/serial/")
@@ -398,7 +420,7 @@ abstract class JutsuTv :
         }
     }.getOrDefault("")
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> = applyQualityPreference(kodikVideoLinks(hoster.internalData, hoster.hosterName))
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = applyQualityPreference(kodikVideoLinks(hoster.internalData, hoster.hosterName))
 
     // Voice-overs before subtitles now applies to the hoster (audio track) list.
     override fun List<Hoster>.sortHosters(): List<Hoster> = sortedBy { it.hosterName.contains("Субтитры", ignoreCase = true) }
@@ -585,10 +607,10 @@ abstract class JutsuTv :
                         if (qualityName == "720" && kodikData.links.full.isEmpty()) {
                             val hlsUrl1080 = hlsUrl.replace("/720.mp4", "/1080.mp4")
                             if (hlsUrl1080 != hlsUrl && isUrlAvailable(hlsUrl1080, hlsHeaders)) {
-                                add(Video(hlsUrl1080, "$dubbing (1080p Kodik)", hlsUrl1080, headers = hlsHeaders))
+                                add(Video(videoUrl = hlsUrl1080, videoTitle = "$dubbing (1080p Kodik)", headers = hlsHeaders))
                             }
                         }
-                        add(Video(hlsUrl, "$dubbing (${qualityName}p Kodik)", hlsUrl, headers = hlsHeaders))
+                        add(Video(videoUrl = hlsUrl, videoTitle = "$dubbing (${qualityName}p Kodik)", headers = hlsHeaders))
                     }
                 }
             }

@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Stremio"
-    versionCode = 13
+    versionCode = 15
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     torrent = true

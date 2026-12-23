@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Animeler"
-    versionCode = 37
+    versionCode = 42
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "tr"

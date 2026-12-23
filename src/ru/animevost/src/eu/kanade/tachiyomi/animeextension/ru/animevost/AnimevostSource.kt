@@ -5,12 +5,17 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
@@ -36,7 +41,7 @@ data class AnimeDescription(
 
 @Source
 abstract class AnimevostSource :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
     private enum class SortBy(val by: String) {
         RATING("rating"),
@@ -98,7 +103,9 @@ abstract class AnimevostSource :
 
     // Anime details
 
-    override fun animeDetailsParse(document: Document): SAnime {
+    private fun detailsRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
+
+    private fun detailsParse(document: Document): SAnime {
         val anime = SAnime.create()
 
         // Isolate the main story content block to avoid pulling in user comments.
@@ -199,11 +206,9 @@ abstract class AnimevostSource :
 
     // Episode
 
-    override fun episodeFromElement(element: Element) = throw UnsupportedOperationException()
+    private fun episodeRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
 
-    override fun episodeListSelector() = throw UnsupportedOperationException()
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val document = response.useAsJsoup()
         val startMarker = "var data = {"
         val endMarker = "};"
@@ -245,35 +250,50 @@ abstract class AnimevostSource :
         return episodeList.reversed()
     }
 
+    // Anime & episode updates
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use { detailsParse(it.useAsJsoup()) }.apply { url = anime.url }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
     // Latest
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseAnimeList(response)
+    private fun latestParse(response: Response): AnimesPage = parseAnimeList(response)
 
-    override fun latestUpdatesRequest(page: Int) = animeRequest(page, SortBy.DATE)
+    private fun latestRequest(page: Int) = animeRequest(page, SortBy.DATE)
 
-    override fun latestUpdatesSelector() = "a[href*='/tip/']"
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun latestUpdatesNextPageSelector() = nextPageSelector
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
     // Popular Anime
 
-    override fun popularAnimeParse(response: Response): AnimesPage = parseAnimeList(response)
+    private fun popularParse(response: Response): AnimesPage = parseAnimeList(response)
 
-    override fun popularAnimeRequest(page: Int) = animeRequest(page, SortBy.RATING)
+    private fun popularRequest(page: Int) = animeRequest(page, SortBy.RATING)
 
-    override fun popularAnimeSelector() = "a[href*='/tip/']"
-
-    override fun popularAnimeFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun popularAnimeNextPageSelector() = nextPageSelector
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
     // Search
 
-    override fun searchAnimeParse(response: Response): AnimesPage = parseAnimeList(response)
+    private fun searchParse(response: Response): AnimesPage = parseAnimeList(response)
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotBlank()) {
             val searchStart = if (page <= 1) 0 else page
             val resultFrom = (page - 1) * 10 + 1
@@ -315,11 +335,6 @@ abstract class AnimevostSource :
             return animeRequest(page, sortBy, sortDirection, genre)
         }
     }
-
-    // Required by ParsedAnimeHttpSource but unused — searchAnimeParse() is fully overridden.
-    override fun searchAnimeSelector() = throw UnsupportedOperationException()
-    override fun searchAnimeFromElement(element: Element) = throw UnsupportedOperationException()
-    override fun searchAnimeNextPageSelector() = throw UnsupportedOperationException()
 
     // Common anime list parser
     private fun parseAnimeList(response: Response): AnimesPage {
@@ -412,7 +427,11 @@ abstract class AnimevostSource :
 
     // Video
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode): Request = GET(baseUrl + episode.url, headers)
+
+    private fun videosParse(response: Response): List<Video> {
         val videoList = mutableListOf<Video>()
         val document = response.useAsJsoup()
         val html = document.html()
@@ -441,7 +460,7 @@ abstract class AnimevostSource :
                     quality
                 }
 
-                videoList.add(Video(url, qualityLabel, url))
+                videoList.add(Video(videoUrl = url, videoTitle = qualityLabel))
             }
         }
 
@@ -465,10 +484,6 @@ abstract class AnimevostSource :
         }
         return this
     }
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
 
     // Filters
 

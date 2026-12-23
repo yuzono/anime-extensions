@@ -6,8 +6,8 @@ plugins {
 
 yuzono {
     name = "AniDB"
-    versionCode = 10
-    contentWarning = ContentWarning.NSFW
+    versionCode = 15
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {

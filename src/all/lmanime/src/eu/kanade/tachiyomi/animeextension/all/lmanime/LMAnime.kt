@@ -5,33 +5,30 @@ import androidx.preference.PreferenceScreen
 import aniyomi.lib.dailymotionextractor.DailymotionExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
 import keiyoushi.annotation.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.delegate
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
-import keiyoushi.utils.useAsJsoup
-import okhttp3.Response
+import org.jsoup.nodes.Document
 
 @Source
 abstract class LMAnime : AnimeStream() {
     // ============================ Video Links =============================
     override val prefQualityValues = listOf("144p", "288p", "480p", "720p", "1080p")
 
-    override fun videoListParse(response: Response): List<Video> {
-        val items = response.useAsJsoup().select(videoListSelector())
+    override fun hosterListParse(document: Document): List<Hoster> {
         val allowed = preferences.allowedLangsPref
-        return items
-            .filter { element ->
-                val text = element.text()
-                allowed.any { it in text }
-            }.parallelCatchingFlatMapBlocking {
-                val language = it.text().substringBefore(" ")
-                val url = getHosterUrl(it)
-                getVideoList(url, language)
-            }
+        return super.hosterListParse(document).filter { hoster ->
+            allowed.any { it in hoster.hosterName }
+        }
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val language = hoster.hosterName.substringBefore(" ")
+        return getVideoList(getHosterUrl(hoster), language)
     }
 
     private val streamwishExtractor by lazy { StreamWishExtractor(client, headers) }

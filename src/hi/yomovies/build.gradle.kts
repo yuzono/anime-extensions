@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "YoMovies"
-    versionCode = 35
-    contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    versionCode = 40
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
 
     source {
         lang = "hi"
-        baseUrl = "https://yomovies.town"
+        baseUrl = "https://yomovies.academy"
     }
 }
 

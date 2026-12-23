@@ -3,12 +3,16 @@ package eu.kanade.tachiyomi.animeextension.pt.meusanimes
 import aniyomi.lib.bloggerextractor.BloggerExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.runBlocking
@@ -19,7 +23,7 @@ import org.jsoup.nodes.Document
 import java.net.URLEncoder
 
 @Source
-abstract class MeusAnimes : AnimeHttpLegacySource() {
+abstract class MeusAnimes : AniSource() {
 
     override val supportsLatest = false
 
@@ -27,21 +31,15 @@ abstract class MeusAnimes : AnimeHttpLegacySource() {
         .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", baseUrl)
 
-    // Requests: Popular anime request
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/populares?page=$page", headers)
+    // ============================== Popular ===============================
 
-    // Search anime request
-    override fun searchAnimeRequest(
-        page: Int,
-        query: String,
-        filters: AnimeFilterList,
-    ): Request {
-        val q = URLEncoder.encode(query, "UTF-8")
-        return GET("$baseUrl/api/animes?search=$q", headers)
-    }
+    // Requests: Popular anime request
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/populares?page=$page", headers)
 
     // Parse Lists: Parse popular anime list
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
         val animes = document.select("div.grid > div > a[href^=\"/anime/\"]")
             .map { element ->
@@ -60,13 +58,22 @@ abstract class MeusAnimes : AnimeHttpLegacySource() {
         return AnimesPage(animes, hasNextPage)
     }
 
-    // Latest updates use same parsing as popular
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
+    // =============================== Search ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = popularAnimeRequest(page)
+    // Search anime request
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(
+        page: Int,
+        query: String,
+        filters: AnimeFilterList,
+    ): Request {
+        val q = URLEncoder.encode(query, "UTF-8")
+        return GET("$baseUrl/api/animes?search=$q", headers)
+    }
 
     // Parse search results from API
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val body = response.bodyString()
         val json = JSONObject(body)
 
@@ -92,6 +99,28 @@ abstract class MeusAnimes : AnimeHttpLegacySource() {
 
     // No filters implemented
     override fun getFilterList(): AnimeFilterList = AnimeFilterList()
+
+    // =========================== Anime Details ============================
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        },
+    )
+
+    private fun detailsRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
 
     // Anime Details: Extract anime data from script tag in page
     private fun extractAnimeData(document: Document): JSONObject? {
@@ -163,7 +192,7 @@ abstract class MeusAnimes : AnimeHttpLegacySource() {
     )
 
     // Main anime details parser
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val document = response.useAsJsoup()
         val json = extractAnimeData(document)
             ?: return parseAnimeFromMeta(document)
@@ -230,8 +259,12 @@ abstract class MeusAnimes : AnimeHttpLegacySource() {
         initialized = true
     }
 
+    // ============================== Episodes ==============================
+
+    private fun episodeRequest(anime: SAnime): Request = GET(getAnimeUrl(anime), headers)
+
     // Episodes: Parse episode list from JSON data
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val document = response.useAsJsoup()
         val json = extractAnimeData(document) ?: return emptyList()
         val episodes = json.optJSONArray("Episode") ?: return emptyList()
@@ -248,11 +281,15 @@ abstract class MeusAnimes : AnimeHttpLegacySource() {
             .sortedByDescending { it.episode_number }
     }
 
+    // ============================ Video Links =============================
+
     // Videos: Video list request
-    override fun videoListRequest(episode: SEpisode): Request = GET(baseUrl + episode.url, headers)
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode): Request = GET(baseUrl + episode.url, headers)
 
     // Parse video list from episode page
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videosParse(response: Response): List<Video> {
         val html = response.bodyString()
         val videoList = mutableListOf<Video>()
         val extractor = BloggerExtractor(client)
@@ -283,10 +320,9 @@ abstract class MeusAnimes : AnimeHttpLegacySource() {
                     .forEach { video ->
                         videoList.add(
                             Video(
-                                video.videoUrl,
-                                "$prefix: ${video.videoTitle}",
-                                video.videoUrl,
-                                googleHeaders,
+                                videoUrl = video.videoUrl,
+                                videoTitle = "$prefix: ${video.videoTitle}",
+                                headers = googleHeaders,
                             ),
                         )
                     }

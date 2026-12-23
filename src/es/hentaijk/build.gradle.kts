@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Hentaijk"
-    versionCode = 21
+    versionCode = 27
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "es"
@@ -17,5 +17,12 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:megaextractor"))
+    implementation(project(":lib:mixdropextractor"))
+    implementation(project(":lib:mp4uploadextractor"))
     implementation(project(":lib:okruextractor"))
+    implementation(project(":lib:streamtapeextractor"))
+    implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:voeextractor"))
 }

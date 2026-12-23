@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "AnimesOnlineCloud"
-    versionCode = 6
-    contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    versionCode = 8
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
     theme = "dooplay"
 
     source {

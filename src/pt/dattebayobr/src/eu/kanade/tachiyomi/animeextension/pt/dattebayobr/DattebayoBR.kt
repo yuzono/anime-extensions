@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.animeextension.pt.dattebayobr
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -9,7 +11,8 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.tryParse
@@ -22,7 +25,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Source
-abstract class DattebayoBR : AnimeHttpLegacySource() {
+abstract class DattebayoBR : AniSource() {
     override val supportsLatest = true
 
     override fun headersBuilder(): okhttp3.Headers.Builder = okhttp3.Headers.Builder()
@@ -32,9 +35,9 @@ abstract class DattebayoBR : AnimeHttpLegacySource() {
         .add("X-Requested-With", "XMLHttpRequest")
 
     // Popular
-    override fun popularAnimeRequest(page: Int): Request = GET(baseUrl, headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET(baseUrl, headers)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
 
         val animes = document
@@ -59,9 +62,9 @@ abstract class DattebayoBR : AnimeHttpLegacySource() {
     }
 
     // Latest
-    override fun latestUpdatesRequest(page: Int): Request = popularAnimeRequest(page)
+override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET(baseUrl, headers)).awaitSuccess().use(::latestParse)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    override fun latestParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
 
         val animes = document
@@ -85,13 +88,9 @@ abstract class DattebayoBR : AnimeHttpLegacySource() {
     }
 
     // Search
-    override fun searchAnimeRequest(
-        page: Int,
-        query: String,
-        filters: AnimeFilterList,
-    ): Request = GET("$baseUrl/busca?busca=$query&page=$page", headers)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(GET("$baseUrl/busca?busca=$query&page=$page", headers)).awaitSuccess().use(::searchParse)
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
 
         val animes = document
@@ -135,7 +134,28 @@ abstract class DattebayoBR : AnimeHttpLegacySource() {
     }
 
     // Details
-    override fun animeDetailsParse(response: Response): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedAnime = detailsParse(response).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsParse(response: Response): SAnime {
         val document = response.useAsJsoup()
 
         return SAnime.create().apply {
@@ -192,9 +212,7 @@ abstract class DattebayoBR : AnimeHttpLegacySource() {
         }
     }
 
-    override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
         val seenUrls = mutableSetOf<String>()
 
@@ -250,7 +268,9 @@ abstract class DattebayoBR : AnimeHttpLegacySource() {
     private val dateFormatter by lazy { SimpleDateFormat("dd/MM/yyyy 'às' HH:mm", Locale("pt", "BR")) }
 
     // Videos
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         val episodeUrl = response.request.url.toString()
 
@@ -289,7 +309,7 @@ abstract class DattebayoBR : AnimeHttpLegacySource() {
 
                     if (assinatura.isNotBlank()) {
                         val urlFinal = urlQualidade + assinatura
-                        return@parallelCatchingFlatMapBlocking Video(urlFinal, qualityName, urlFinal, headers = adHeaders).let(::listOf)
+                        return@parallelCatchingFlatMapBlocking Video(videoUrl = urlFinal, videoTitle = qualityName, headers = adHeaders).let(::listOf)
                     }
                 }
             }

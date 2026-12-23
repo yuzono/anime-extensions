@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "UAKino"
-    versionCode = 6
+    versionCode = 8
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "uk"

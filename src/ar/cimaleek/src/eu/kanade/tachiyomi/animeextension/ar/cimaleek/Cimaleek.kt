@@ -7,14 +7,19 @@ import eu.kanade.tachiyomi.animeextension.ar.cimaleek.interceptor.WebViewResolve
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -25,7 +30,7 @@ import org.jsoup.nodes.Element
 
 @Source
 abstract class Cimaleek :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -36,8 +41,17 @@ abstract class Cimaleek :
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
+    private fun Document.toAnimesPage(selector: String, nextPageSelector: String?, fromElement: (Element) -> SAnime) = AnimesPage(
+        animes = select(selector).map(fromElement),
+        hasNextPage = nextPageSelector?.let { selectFirst(it) } != null,
+    )
+
     // ============================== Popular ===============================
-    override fun popularAnimeFromElement(element: Element): SAnime {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
+    }
+
+    private fun popularAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         anime.title = element.select("div.data .title").text()
         anime.thumbnail_url = element.select("img").attr("data-src")
@@ -45,16 +59,60 @@ abstract class Cimaleek :
         return anime
     }
 
-    override fun popularAnimeNextPageSelector(): String = "div.pagination div.pagination-num i#nextpagination"
+    private fun popularAnimeNextPageSelector(): String = "div.pagination div.pagination-num i#nextpagination"
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/trending/page/$page/", headers)
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/trending/page/$page/", headers)
 
-    override fun popularAnimeSelector(): String = "div.film_list-wrap div.item"
+    private fun popularAnimeSelector(): String = "div.film_list-wrap div.item"
+
+    // =============================== Latest ===============================
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(latestUpdatesSelector(), latestUpdatesNextPageSelector(), ::latestUpdatesFromElement)
+    }
+
+    private fun latestUpdatesFromElement(element: Element): SAnime = popularAnimeFromElement(element)
+
+    private fun latestUpdatesNextPageSelector(): String = popularAnimeNextPageSelector()
+
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/recent/page/$page/", headers)
+
+    private fun latestUpdatesSelector(): String = popularAnimeSelector()
+
+    // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedAnime = detailsParse(response.asJsoup()).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsParse(document: Document): SAnime {
+        val anime = SAnime.create()
+        anime.thumbnail_url = document.select("div.ani_detail-stage div.film-poster img").attr("src")
+        anime.title = document.select("div.anisc-more-info div.item:contains(الاسم) span:nth-child(3)").text()
+        anime.author = document.select("div.anisc-more-info div.item:contains(البلد) span:nth-child(3)").text()
+        anime.genre = document.select("div.anisc-detail div.item-list a").joinToString(", ") { it.text() }
+        anime.description = document.select("div.anisc-detail div.film-description div.text").text()
+        anime.status = if (document.select("div.anisc-detail div.item-list").text().contains("افلام")) SAnime.COMPLETED else SAnime.UNKNOWN
+        return anime
+    }
 
     // ============================== Episodes ==============================
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
         val document = response.asJsoup()
         val url = response.request.url.toString()
@@ -86,28 +144,16 @@ abstract class Cimaleek :
         return episodes.sortedBy { it.episode_number }.reversed()
     }
 
-    override fun episodeListSelector(): String = "div.season-a ul.episodios li.episodesList a"
+    private fun episodeListSelector(): String = "div.season-a ul.episodios li.episodesList a"
 
     private fun seasonsListSelector(): String = "div.season-a ul.seas-list li.sealist a"
 
-    // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document): SAnime {
-        val anime = SAnime.create()
-        anime.thumbnail_url = document.select("div.ani_detail-stage div.film-poster img").attr("src")
-        anime.title = document.select("div.anisc-more-info div.item:contains(الاسم) span:nth-child(3)").text()
-        anime.author = document.select("div.anisc-more-info div.item:contains(البلد) span:nth-child(3)").text()
-        anime.genre = document.select("div.anisc-detail div.item-list a").joinToString(", ") { it.text() }
-        anime.description = document.select("div.anisc-detail div.film-description div.text").text()
-        anime.status = if (document.select("div.anisc-detail div.item-list").text().contains("افلام")) SAnime.COMPLETED else SAnime.UNKNOWN
-        return anime
-    }
-
     // ============================ Video Links =============================
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException()
+    private fun videoListSelector(): String = "div#servers-content div.server-item div"
 
-    override fun videoListSelector(): String = "div#servers-content div.server-item div"
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videosParse).toHosterList()
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videosParse(response: Response): List<Video> {
         val document = response.asJsoup()
         val script = document.selectFirst("script:containsData(dtAjax)")!!.data()
         val version = script.substringAfter("ver\":\"").substringBefore("\"")
@@ -139,7 +185,7 @@ abstract class Cimaleek :
         val webViewResult = webViewResolver.getUrl(embedUrl, referer)
         return when {
             ".mp4" in webViewResult.url -> {
-                Video(webViewResult.url, element.text(), webViewResult.url, headers = referer).let(::listOf)
+                Video(videoUrl = webViewResult.url, videoTitle = element.text(), headers = referer).let(::listOf)
             }
 
             ".m3u8" in webViewResult.url -> {
@@ -159,11 +205,15 @@ abstract class Cimaleek :
     }
 
     // =============================== Search ===============================
-    override fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
+        response.asJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
+    }
 
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
+    private fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val sectionFilter = filterList.find { it is SectionFilter } as SectionFilter
         val categoryFilter = filterList.find { it is CategoryFilter } as CategoryFilter
@@ -190,7 +240,7 @@ abstract class Cimaleek :
         }
     }
 
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
+    private fun searchAnimeSelector(): String = popularAnimeSelector()
 
     // ============================ Filters =============================
 
@@ -243,15 +293,6 @@ abstract class Cimaleek :
     open class PairFilter(displayName: String, private val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
         fun toUriPart() = vals[state].second
     }
-
-    // =============================== Latest ===============================
-    override fun latestUpdatesFromElement(element: Element): SAnime = popularAnimeFromElement(element)
-
-    override fun latestUpdatesNextPageSelector(): String = popularAnimeNextPageSelector()
-
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/recent/page/$page/", headers)
-
-    override fun latestUpdatesSelector(): String = popularAnimeSelector()
 
     // =============================== Settings ===============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {

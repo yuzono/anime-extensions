@@ -6,12 +6,18 @@ plugins {
 
 yuzono {
     name = "BeatZ Anime"
-    versionCode = 3
+    versionCode = 6
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "es"
         baseUrl = "https://www.beatz-anime.net"
+    }
+
+    deeplink {
+        path("/bd/..*")
+        path("/web/..*")
+        path("/ova-peliculas/..*")
     }
 }

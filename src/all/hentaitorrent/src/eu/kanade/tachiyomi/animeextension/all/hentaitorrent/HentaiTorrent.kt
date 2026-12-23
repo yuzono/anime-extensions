@@ -7,16 +7,23 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.torrentutils.TorrentUtils
+import eu.kanade.tachiyomi.torrentutils.model.DeadTorrentException
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -24,12 +31,14 @@ import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.parser.Parser
 import java.net.SocketTimeoutException
 import java.util.Locale
+import kotlin.coroutines.cancellation.CancellationException
 
 @Source
 abstract class HentaiTorrent :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     private val preferences by getPreferencesLazy()
@@ -37,32 +46,25 @@ abstract class HentaiTorrent :
     override val supportsLatest = false
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("Referer", baseUrl)
+        .add("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/page/$page")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage(GET("$baseUrl/page/$page", headers))
 
-    override fun popularAnimeSelector(): String = "div.image-container div.image-wrapper"
-
-    override fun popularAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.select("a.overlay").attr("href"))
-        anime.title = element.select("a.overlay").text().trim()
-        anime.thumbnail_url = element.select("img").attr("src")
-
-        return anime
+    private suspend fun fetchAnimesPage(request: Request): AnimesPage = client.newCall(request).awaitSuccess().use { response ->
+        val document = response.asJsoup()
+        AnimesPage(
+            animes = document.select(ANIME_SELECTOR).map(::animeFromElement),
+            hasNextPage = document.selectFirst(NEXT_PAGE_SELECTOR) != null,
+        )
     }
 
-    override fun popularAnimeNextPageSelector(): String = "div.pagination a:contains(Next)"
-
-    // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesSelector(): String = throw UnsupportedOperationException()
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun latestUpdatesNextPageSelector() = throw UnsupportedOperationException()
+    private fun animeFromElement(element: Element): SAnime = SAnime.create().apply {
+        val link = element.selectFirst("a.overlay")!!
+        setUrlWithoutDomain(link.absUrl("href"))
+        title = link.text()
+        thumbnail_url = element.selectFirst("img")?.absUrl("src")
+    }
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -74,86 +76,113 @@ abstract class HentaiTorrent :
                 .awaitSuccess()
                 .use { searchAnimeByUrlParse(it, path) }
         }
-        return super.getSearchAnime(page, query, filters)
+        return fetchAnimesPage(searchRequest(page, query, filters))
     }
 
     private fun searchAnimeByUrlParse(response: Response, path: String): AnimesPage {
         val document = response.asJsoup()
         val anime = animeDetailsParse(document).apply {
             url = path
-            title = document.selectFirst("h1")!!.text()
-            thumbnail_url = document.selectFirst("div.categories ~ img")?.absUrl("src")?.toListingThumbnail()
+            title = document.selectFirst("h1")?.text()?.takeIf { it.isNotEmpty() }
+                ?: throw Exception("Anime title not found")
+            thumbnail_url = document.selectFirst("div.categories ~ img")?.absUrl("src")
         }
         return AnimesPage(listOf(anime), false)
     }
 
-    // ".../pic/<yyyymm>/<dd>/<name>.<ext>" -> the listing's "$baseUrl/mini/<yyyymm>/<name>-500.<ext>"
-    private fun String.toListingThumbnail(): String {
-        val segments = toHttpUrlOrNull()?.pathSegments ?: return this
-        if (segments.size != 4 || segments[0] != "pic" || '.' !in segments[3]) return this
-        val file = segments[3]
-        return "$baseUrl/mini/${segments[1]}/${file.substringBeforeLast('.')}-500.${file.substringAfterLast('.')}"
-    }
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val encodedQuery = query.replace(" ", "+")
-        val cat = filters.firstNotNullOfOrNull { filter ->
-            if (filter is CategoriesList) getCategory()[filter.state].id else 0
-        }.toString()
-
-        return if (query.isNotEmpty()) {
-            GET("$baseUrl/s.php?search=$encodedQuery&page=$page")
-        } else {
-            GET("$baseUrl/catalog/$cat/page/$page")
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+        if (query.isNotEmpty()) {
+            val url = "$baseUrl/s.php".toHttpUrl().newBuilder()
+                .addQueryParameter("search", query)
+                .addQueryParameter("page", page.toString())
+                .build()
+            return GET(url, headers)
         }
+
+        val category = filters.firstInstanceOrNull<CategoriesList>()?.let { CATEGORIES[it.state].second }
+        if (category.isNullOrEmpty()) return GET("$baseUrl/page/$page", headers)
+
+        val url = baseUrl.toHttpUrl().newBuilder()
+            .addPathSegment("catalog")
+            .addPathSegment(category)
+            .addPathSegment("page")
+            .addPathSegment(page.toString())
+            .build()
+        return GET(url, headers)
     }
-
-    override fun searchAnimeSelector() = popularAnimeSelector()
-
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
-
-    override fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedAnime = animeDetailsParse(response.asJsoup()).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun animeDetailsParse(document: Document): SAnime {
         val anime = SAnime.create()
-        anime.description = document.select("div.article-content").html().replace(Regex("<(?!br\\s*/?)[^>]+>"), "").replace("<br>", "\n").replace("<br/>", "\n")
+        anime.description = document.selectFirst("div.article-content")?.html()
+            ?.replace(BR_REGEX, "\n")
+            ?.replace(TAG_REGEX, "")
+            ?.let { Parser.unescapeEntities(it, false) }
+            ?.lines()
+            ?.joinToString("\n") { it.trim() }
+            ?.trim()
         return anime
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListSelector() = "div.download-container div.download-button"
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private suspend fun episodesParse(response: Response): List<SEpisode> {
         val document = response.asJsoup()
-        val downloadButtonUrl = document.select("div.download-container a.download-button").attr("href")
-        val downloadPage = client.newCall(GET("$baseUrl$downloadButtonUrl")).execute().asJsoup()
-        val torrentFileUrl = downloadPage.select("a.download-button").attr("href")
+        val downloadPageUrl = document.selectFirst("div.download-container a.download-button")?.absUrl("href")
+            ?.takeIf { it.isNotEmpty() } ?: throw Exception("No Torrent Found!")
+        val downloadPage = client.newCall(GET(downloadPageUrl, headers)).awaitSuccess().use { it.asJsoup() }
+        val torrentFileUrl = downloadPage.selectFirst("a.download-button")?.absUrl("href")
+            ?.takeIf { it.isNotEmpty() } ?: throw Exception("No Torrent Found!")
+        val extraTrackers = fetchTrackers()
 
-        if (torrentFileUrl.isEmpty()) throw Exception("No Torrent Found!")
-
-        return try {
-            val torrent = TorrentUtils.getTorrentInfo(torrentFileUrl, "torrent")
-            val torrentMagnetLink = "magnet:?xt=urn:btih:${torrent.hash}&dn=${torrent.hash}"
-            var torrentTrackers = fetchTrackers().split("\n").filter { it.isNotBlank() }.joinToString("&tr=", "&tr=")
-            torrentTrackers += torrent.trackers.filter { it.isNotBlank() }.joinToString("&tr=", "&tr=")
-            var episodeNumber = 1F
-            torrent.files
-                .filter { it.path.substringAfterLast('.').lowercase(Locale.ROOT) in validVideoExtensions }
-                .map { file ->
-                    SEpisode.create().apply {
-                        name = if (preferences.getBoolean(IS_FILENAME_KEY, IS_FILENAME_DEFAULT)) {
-                            file.path.split('/').last().trim()
-                        } else {
-                            file.path.trim().replace("[", "(").replace("]", ")").replace("/", "\uD83D\uDCC2 ")
+        return withContext(Dispatchers.IO) {
+            try {
+                val torrent = TorrentUtils.getTorrentInfo(torrentFileUrl, "torrent")
+                val torrentMagnetLink = "magnet:?xt=urn:btih:${torrent.hash}&dn=${torrent.hash}"
+                val torrentTrackers = (extraTrackers + torrent.trackers)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString("") { "&tr=${it.trim()}" }
+                var episodeNumber = 1F
+                torrent.files
+                    .filter { it.path.substringAfterLast('.').lowercase(Locale.ROOT) in validVideoExtensions }
+                    .map { file ->
+                        SEpisode.create().apply {
+                            name = if (preferences.getBoolean(IS_FILENAME_KEY, IS_FILENAME_DEFAULT)) {
+                                file.path.split('/').last().trim()
+                            } else {
+                                file.path.trim().replace("[", "(").replace("]", ")").replace("/", "\uD83D\uDCC2 ")
+                            }
+                            url = "$torrentMagnetLink$torrentTrackers&index=${file.indexFile}"
+                            episode_number = episodeNumber++
+                            scanlator = convertBytesToReadable(file.size)
                         }
-                        url = "$torrentMagnetLink$torrentTrackers&index=${file.indexFile}"
-                        episode_number = episodeNumber++
-                        scanlator = convertBytesToReadable(file.size)
-                    }
-                }.reversed()
-        } catch (_: SocketTimeoutException) {
-            throw Exception("Dead Torrent \uD83D\uDE35")
+                    }.reversed()
+            } catch (_: SocketTimeoutException) {
+                throw Exception("Dead Torrent \uD83D\uDE35")
+            } catch (_: DeadTorrentException) {
+                throw Exception("Dead Torrent \uD83D\uDE35")
+            }
         }
     }
 
@@ -172,85 +201,64 @@ abstract class HentaiTorrent :
         }
     }
 
-    private fun fetchTrackers(): String {
-        val request = Request.Builder()
-            .url("https://raw.githubusercontent.com/ngosang/trackerslist/refs/heads/master/trackers_all_http.txt")
-            .build()
-
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw Exception("Unexpected code $response")
-            return response.body.string().trim()
-        }
+    // Extra public trackers help find peers; the episode list must not depend on them.
+    private suspend fun fetchTrackers(): List<String> = try {
+        client.newCall(GET(TRACKERS_URL, headers)).awaitSuccess().use { it.body.string().lines() }
+            .filter { it.isNotBlank() }
+            .ifEmpty { FALLBACK_TRACKERS }
+    } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        FALLBACK_TRACKERS
     }
-
-    override fun episodeFromElement(element: Element) = throw Exception("Not used")
 
     // ============================ Video Links =============================
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> = listOf(Video(episode.url, episode.name, episode.url))
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(Video(videoUrl = episode.url, videoTitle = episode.name)).toHosterList()
 
-    override fun videoListSelector() = throw Exception("Not used")
-
-    override fun videoFromElement(element: Element) = throw Exception("Not used")
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         SwitchPreferenceCompat(screen.context).apply {
             key = IS_FILENAME_KEY
             title = "Only display filename"
             setDefaultValue(IS_FILENAME_DEFAULT)
-            setOnPreferenceChangeListener { _, newValue ->
-                preferences.edit().putBoolean(key, newValue as Boolean).commit()
-            }
-            summary = "Will note display full path of episode."
-        }.also(screen::addPreference)
-
-        SwitchPreferenceCompat(screen.context).apply {
-            key = IS_IMG_KEY
-            title = "Display Images in episode list."
-            setDefaultValue(IS_IMG_DEFAULT)
-            setOnPreferenceChangeListener { _, newValue ->
-                preferences.edit().putBoolean(key, newValue as Boolean).commit()
-            }
-            summary = "Its an experimental option."
-        }.also(screen::addPreference)
-
-        SwitchPreferenceCompat(screen.context).apply {
-            key = IS_AUDIO_KEY
-            title = "Display Audio in episode list."
-            setDefaultValue(IS_AUDIO_DEFAULT)
-            setOnPreferenceChangeListener { _, newValue ->
-                preferences.edit().putBoolean(key, newValue as Boolean).commit()
-            }
-            summary = "Its an experimental option."
+            summary = "Will not display the full path of the episode."
         }.also(screen::addPreference)
     }
 
+    // =============================== Filters ==============================
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        CategoriesList(categoryName),
+        CategoriesList(),
     )
 
-    private data class Category(val name: String, val id: String?)
-    private class CategoriesList(category: Array<String>) : AnimeFilter.Select<String>("category", category)
-    private val categoryName = getCategory().map {
-        it.name
-    }.toTypedArray()
-    private fun getCategory(): List<Category> = listOf(
-        Category("Home", "0"),
-        Category("Cartoons", "Cartoons"),
-        Category("2D video Hentai", "2D%20video%20Hentai"),
-        Category("3D video Hentai", "3D%20video%20Hentai"),
-        Category("Hentai DVD HD", "Hentai%20DVD%20HD"),
-        Category("Main Subsection Hentai", "Main%20Subsection%20Hentai"),
-    )
+    private class CategoriesList : AnimeFilter.Select<String>("Category", CATEGORIES.map { it.first }.toTypedArray())
 
     companion object {
+        private const val ANIME_SELECTOR = "div.image-container div.image-wrapper"
+        private const val NEXT_PAGE_SELECTOR = "div.pagination a:contains(Next)"
+
+        private const val TRACKERS_URL = "https://raw.githubusercontent.com/ngosang/trackerslist/refs/heads/master/trackers_all_http.txt"
+        private val FALLBACK_TRACKERS = listOf(
+            "udp://tracker.opentrackr.org:1337/announce",
+            "udp://open.stealth.si:80/announce",
+            "udp://tracker.torrent.eu.org:451/announce",
+            "udp://explodie.org:6969/announce",
+        )
+
+        private val BR_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+        private val TAG_REGEX = Regex("<[^>]+>")
+
+        // Name to catalog path segment; an empty segment lists every category.
+        private val CATEGORIES = listOf(
+            "Home" to "",
+            "Cartoons" to "Cartoons",
+            "2D video Hentai" to "2D video Hentai",
+            "3D video Hentai" to "3D video Hentai",
+            "Hentai DVD HD" to "Hentai DVD HD",
+            "Main Subsection Hentai" to "Main Subsection Hentai",
+        )
+
         private const val IS_FILENAME_KEY = "filename"
         private const val IS_FILENAME_DEFAULT = false
-
-        private const val IS_IMG_KEY = "img"
-        private const val IS_IMG_DEFAULT = false
-
-        private const val IS_AUDIO_KEY = "audio"
-        private const val IS_AUDIO_DEFAULT = false
     }
 }

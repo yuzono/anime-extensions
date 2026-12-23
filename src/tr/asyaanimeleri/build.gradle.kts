@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "AsyaAnimeleri"
-    versionCode = 19
+    versionCode = 23
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "animestream"
 
     source {
@@ -18,9 +18,15 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:vkextractor"))
-    implementation(project(":lib:okruextractor"))
-    implementation(project(":lib:sibnetextractor"))
-    implementation(project(":lib:gdriveplayerextractor"))
+    implementation(project(":lib:abyssextractor"))
+    implementation(project(":lib:dailymotionextractor"))
     implementation(project(":lib:doodextractor"))
+    implementation(project(":lib:fireplayerextractor"))
+    implementation(project(":lib:googledriveextractor"))
+    implementation(project(":lib:okruextractor"))
+    implementation(project(":lib:rumbleextractor"))
+    implementation(project(":lib:sibnetextractor"))
+    implementation(project(":lib:vidmolyextractor"))
+    implementation(project(":lib:vkextractor"))
+    implementation(project(":lib:voeextractor"))
 }

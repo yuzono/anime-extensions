@@ -3,23 +3,27 @@ package eu.kanade.tachiyomi.animeextension.uk.ufdub
 import android.net.Uri
 import android.util.Log
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 @Source
-abstract class UFDub : ParsedAnimeHttpLegacySource() {
+abstract class UFDub : AniSource() {
 
     override val supportsLatest = true
     private val animeSelector = "div.short"
@@ -27,41 +31,11 @@ abstract class UFDub : ParsedAnimeHttpLegacySource() {
 
     private val baseUrlWithoutAnime: String get() = baseUrl.toHttpUrl().run { "$scheme://$host" }
 
-    // =========================== Anime Details ============================
-
-    override fun animeDetailsParse(document: Document): SAnime {
-        val anime = SAnime.create()
-
-        val someInfo = document.select("div.full-desc")
-
-        anime.thumbnail_url = baseUrlWithoutAnime + document.select("div.f-poster img").attr("src")
-        anime.title = document.select("h1.top-title").text()
-        anime.description = document.select("div.full-text p").text()
-
-        someInfo.select(".full-info div.fi-col-item")
-            .forEach { ele ->
-                when (ele.select("span").text()) {
-                    "Студія:" -> anime.author = ele.select("a").text()
-                    "Жанр:" -> anime.genre = ele.select("a").text().replace(" ", ", ")
-                }
-            }
-        return anime
-    }
-
     // ============================== Popular ===============================
 
-    override fun popularAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { it.asJsoup().toAnimesPage() }
 
-        anime.setUrlWithoutDomain(element.select("div.m-views").attr("data-link"))
-        anime.thumbnail_url = baseUrlWithoutAnime + element.select("div.short-i > img").attr("src")
-        anime.title = element.select("div.short-t-or").text()
-        return anime
-    }
-
-    override fun popularAnimeNextPageSelector() = nextPageSelector
-
-    override fun popularAnimeRequest(page: Int): Request {
+    private fun popularRequest(page: Int): Request {
         val body = FormBody.Builder()
             .add("dlenewssortby", "rating")
             .add("dledirection", "desc")
@@ -71,25 +45,31 @@ abstract class UFDub : ParsedAnimeHttpLegacySource() {
         return POST("$baseUrl/page/$page", body = body)
     }
 
-    override fun popularAnimeSelector(): String = animeSelector
+    private fun popularAnimeFromElement(element: Element): SAnime {
+        val anime = SAnime.create()
+
+        anime.setUrlWithoutDomain(element.select("div.m-views").attr("data-link"))
+        anime.thumbnail_url = baseUrlWithoutAnime + element.select("div.short-i > img").attr("src")
+        anime.title = element.select("div.short-t-or").text()
+        return anime
+    }
+
+    private fun Document.toAnimesPage(): AnimesPage = AnimesPage(
+        select(animeSelector).map(::popularAnimeFromElement),
+        selectFirst(nextPageSelector) != null,
+    )
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { it.asJsoup().toAnimesPage() }
 
-    override fun latestUpdatesNextPageSelector() = nextPageSelector
-
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/anime/page/$page", headers)
-
-    override fun latestUpdatesSelector() = animeSelector
+    private fun latestRequest(page: Int): Request = GET("$baseUrl/anime/page/$page", headers)
 
     // =============================== Search ===============================
 
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(query)).awaitSuccess().use { it.asJsoup().toAnimesPage() }
 
-    override fun searchAnimeNextPageSelector() = nextPageSelector
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(query: String): Request {
         val body = FormBody.Builder()
             .add("do", "search")
             .add("subaction", "search")
@@ -100,16 +80,43 @@ abstract class UFDub : ParsedAnimeHttpLegacySource() {
         return POST("$baseUrlWithoutAnime/index.php?do=search", body = body)
     }
 
-    override fun searchAnimeSelector() = animeSelector
+    // =========================== Anime Details ============================
 
-    // ============================== Episode ===============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) detailsParse(anime) else anime,
+        episodes = if (fetchEpisodes) episodesParse(anime) else episodes,
+    )
 
-    override fun episodeFromElement(element: Element) = throw UnsupportedOperationException()
+    private suspend fun detailsParse(anime: SAnime): SAnime {
+        val document = client.newCall(GET(getAnimeUrl(anime))).awaitSuccess().use { it.asJsoup() }
 
-    override fun episodeListSelector() = throw UnsupportedOperationException()
+        return SAnime.create().apply {
+            val someInfo = document.select("div.full-desc")
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val animePage = response.asJsoup()
+            thumbnail_url = baseUrlWithoutAnime + document.select("div.f-poster img").attr("src")
+            title = document.select("h1.top-title").text()
+            description = document.select("div.full-text p").text()
+
+            someInfo.select(".full-info div.fi-col-item")
+                .forEach { ele ->
+                    when (ele.select("span").text()) {
+                        "Студія:" -> author = ele.select("a").text()
+                        "Жанр:" -> genre = ele.select("a").text().replace(" ", ", ")
+                    }
+                }
+            url = anime.url
+        }
+    }
+
+    // ============================== Episodes ==============================
+
+    private suspend fun episodesParse(anime: SAnime): List<SEpisode> {
+        val animePage = client.newCall(GET(getAnimeUrl(anime))).awaitSuccess().use { it.asJsoup() }
 
         // Get Player URL
         val playerURl = animePage.select("input[value*=https://video.ufdub.com]").attr("value")
@@ -138,16 +145,14 @@ abstract class UFDub : ParsedAnimeHttpLegacySource() {
         return episodeList.reversed()
     }
 
-    // ============================ Video ===============================
+    // ============================ Video Links =============================
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val videoUrl = client.newCall(GET(episode.url)).execute().request.url.toString().replace("dl=1", "raw=1")
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = videoList(episode).toHosterList()
+
+    private suspend fun videoList(episode: SEpisode): List<Video> {
+        val videoUrl = client.newCall(GET(episode.url)).execute().use { it.request.url.toString() }.replace("dl=1", "raw=1")
         Log.d("fetchVideoList", videoUrl)
-        val video = Video(videoUrl, "Quality", videoUrl)
+        val video = Video(videoUrl = videoUrl, videoTitle = "Quality")
         return listOf(video)
     }
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
 }

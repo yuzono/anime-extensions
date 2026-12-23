@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "MissAV"
-    versionCode = 33
+    versionCode = 35
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "all"

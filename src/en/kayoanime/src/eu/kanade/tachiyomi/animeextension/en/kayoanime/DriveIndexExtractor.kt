@@ -2,153 +2,117 @@ package eu.kanade.tachiyomi.animeextension.en.kayoanime
 
 import android.util.Base64
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.network.POST
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.utils.formatBytes
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonRequestBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.RequestBody.Companion.toRequestBody
-import uy.kohesive.injekt.injectLazy
-import java.net.URLEncoder
 
+/** Lists and plays the files of a Google Drive index (a Cloudflare worker serving a Drive folder). */
 class DriveIndexExtractor(private val client: OkHttpClient, private val headers: Headers) {
 
-    private val json: Json by injectLazy()
-
-    fun getEpisodesFromIndex(
-        indexUrl: String,
-        path: String,
-        trimName: Boolean,
-    ): List<SEpisode> {
+    suspend fun getEpisodesFromIndex(indexUrl: String, path: String, trimName: Boolean): List<SEpisode> {
         val episodeList = mutableListOf<SEpisode>()
-
         val basePathCounter = indexUrl.toHttpUrl().pathSegments.size
 
-        var counter = 1
+        suspend fun traverseDirectory(url: String, depth: Int) {
+            if (depth > MAX_DEPTH) return
+            val origin = url.toHttpUrl().let { "${it.scheme}://${it.host}" }
+            val listHeaders = headers.newBuilder()
+                .set("Accept", "*/*")
+                .set("Origin", origin)
+                .set("Referer", url)
+                .build()
 
-        fun traverseDirectory(url: String) {
-            var newToken: String? = ""
-            var newPageIndex = 0
+            var pageToken: String? = ""
+            var pageIndex = 0
+            while (pageToken != null) {
+                val body = IndexRequestDto(pageToken = pageToken, pageIndex = pageIndex, password = "", id = "", type = "folder").toJsonRequestBody()
+                val parsed = client.post(url, listHeaders, body).parseAs<IndexResponseDto> { it.decodeListing() }
 
-            while (newToken != null) {
-                val popHeaders = headers.newBuilder()
-                    .add("Accept", "*/*")
-                    .add("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-                    .add("Host", url.toHttpUrl().host)
-                    .add("Origin", "https://${url.toHttpUrl().host}")
-                    .add("Referer", URLEncoder.encode(url, "UTF-8"))
-                    .add("X-Requested-With", "XMLHttpRequest")
-                    .build()
-
-                val popBody = "password=&page_token=$newToken&page_index=$newPageIndex".toRequestBody("application/x-www-form-urlencoded".toMediaType())
-
-                val parsedBody = client.newCall(
-                    POST(url, body = popBody, headers = popHeaders),
-                ).execute().body.string().decrypt()
-                val parsed = json.decodeFromString<ResponseData>(parsedBody)
-
-                parsed.data.files.forEach { item ->
+                parsed.data?.files.orEmpty().forEach { item ->
                     if (item.mimeType.endsWith("folder")) {
-                        val newUrl = joinUrl(url, item.name).addSuffix("/")
-                        traverseDirectory(newUrl)
+                        traverseDirectory(joinUrl(url, item.name) + "/", depth + 1)
                     }
                     if (item.mimeType.startsWith("video/")) {
                         val epUrl = joinUrl(url, item.name)
                         val paths = epUrl.toHttpUrl().pathSegments
 
-                        // Get other info
-                        val season = if (paths.size == basePathCounter) {
-                            ""
-                        } else {
-                            paths[basePathCounter - 1]
-                        }
-                        val seasonInfoRegex = """(\([\s\w-]+\))(?: ?\[[\s\w-]+\])?${'$'}""".toRegex()
-                        val seasonInfo = if (seasonInfoRegex.containsMatchIn(season)) {
-                            "${seasonInfoRegex.find(season)!!.groups[1]!!.value} • "
-                        } else {
-                            ""
-                        }
+                        val season = if (paths.size == basePathCounter) "" else paths[basePathCounter - 1]
+                        val seasonInfo = SEASON_INFO_REGEX.find(season)?.let { "${it.groupValues[1]} • " } ?: ""
                         val extraInfo = if (paths.size > basePathCounter) {
                             "/$path/" + paths.subList(basePathCounter - 1, paths.size - 1).joinToString("/") { it.trimInfo() }
                         } else {
                             "/$path"
                         }
-                        val size = item.size?.toLongOrNull()?.let { formatFileSize(it) }
+                        val size = item.size?.toLongOrNull()?.formatBytes().orEmpty()
 
                         episodeList.add(
                             SEpisode.create().apply {
                                 name = if (trimName) item.name.trimInfo() else item.name
                                 this.url = epUrl
-                                scanlator = "${if (size == null) "" else "$size"} • $seasonInfo$extraInfo"
-                                date_upload = -1L
-                                episode_number = counter.toFloat()
+                                scanlator = "$size • $seasonInfo$extraInfo"
+                                episode_number = (episodeList.size + 1).toFloat()
                             },
                         )
-                        counter++
                     }
                 }
 
-                newToken = parsed.nextPageToken
-                newPageIndex += 1
+                pageToken = parsed.nextPageToken
+                pageIndex++
             }
         }
 
-        traverseDirectory(indexUrl)
-
+        traverseDirectory(indexUrl, 0)
         return episodeList
     }
 
-    @Serializable
-    data class ResponseData(
-        val nextPageToken: String? = null,
-        val data: DataObject,
-    ) {
-        @Serializable
-        data class DataObject(
-            val files: List<FileObject>,
-        ) {
-            @Serializable
-            data class FileObject(
-                val mimeType: String,
-                val id: String,
-                val name: String,
-                val modifiedTime: String? = null,
-                val size: String? = null,
-            )
-        }
-    }
-
-    private fun String.trimInfo(): String {
-        var newString = this.replaceFirst("""^\[\w+\] ?""".toRegex(), "")
-        val regex = """( ?\[[\s\w-]+\]| ?\([\s\w-]+\))(\.mkv|\.mp4|\.avi)?${'$'}""".toRegex()
-
-        while (regex.containsMatchIn(newString)) {
-            newString = regex.replace(newString) { matchResult ->
-                matchResult.groups[2]?.value ?: ""
+    suspend fun videosFromUrl(url: String): List<Video> {
+        // The index page says whether files are served from another domain
+        val script = client.get("$url?a=view", headers, ensureSuccess = false).use { response ->
+            response.asJsoup().let { doc ->
+                doc.selectFirst("script:containsData(videodomain)")?.data()
+                    ?: doc.selectFirst("script:containsData(downloaddomain)")?.data()
             }
         }
 
-        return newString.trim()
+        val domain = when {
+            script == null || script.contains("\"second_domain_for_dl\":false") -> ""
+            script.contains("videodomain", true) -> script.substringAfter("\"videodomain\":\"").substringBefore("\"")
+            else -> script.substringAfter("\"downloaddomain\":\"").substringBefore("\"")
+        }
+        val videoUrl = if (domain.isBlank()) url else domain.removeSuffix("/") + url.toHttpUrl().encodedPath
+
+        return listOf(Video(videoUrl = videoUrl, videoTitle = "Video", headers = headers))
     }
 
-    private fun String.addSuffix(suffix: String): String = if (this.endsWith(suffix)) {
+    // Older index versions send the listing reversed and base64-encoded with padding on both ends
+    private fun String.decodeListing(): String = if (trimStart().startsWith("{")) {
         this
     } else {
-        this.plus(suffix)
+        Base64.decode(reversed().substring(24, length - 20), Base64.DEFAULT).toString(Charsets.UTF_8)
     }
-
-    private fun String.decrypt(): String = Base64.decode(this.reversed().substring(24, this.length - 20), Base64.DEFAULT).toString(Charsets.UTF_8)
 
     private fun joinUrl(path1: String, path2: String): String = path1.removeSuffix("/") + "/" + path2.removePrefix("/")
 
-    private fun formatFileSize(bytes: Long): String = when {
-        bytes >= 1073741824 -> "%.2f GB".format(bytes / 1073741824.0)
-        bytes >= 1048576 -> "%.2f MB".format(bytes / 1048576.0)
-        bytes >= 1024 -> "%.2f KB".format(bytes / 1024.0)
-        bytes > 1 -> "$bytes bytes"
-        bytes == 1L -> "$bytes byte"
-        else -> ""
+    companion object {
+        private const val MAX_DEPTH = 3
+        private val SEASON_INFO_REGEX = """(\([\s\w-]+\))(?: ?\[[\s\w-]+\])?$""".toRegex()
     }
 }
+
+internal fun String.trimInfo(): String {
+    var newString = replaceFirst(LEADING_TAG_REGEX, "")
+    while (TRAILING_INFO_REGEX.containsMatchIn(newString)) {
+        newString = TRAILING_INFO_REGEX.replace(newString) { it.groups[2]?.value ?: "" }
+    }
+    return newString.trim()
+}
+
+private val LEADING_TAG_REGEX = """^\[\w+\] ?""".toRegex()
+private val TRAILING_INFO_REGEX = """( ?\[[\s\w-]+\]| ?\([\s\w-]+\))(\.mkv|\.mp4|\.avi)?$""".toRegex()

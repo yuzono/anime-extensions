@@ -4,8 +4,9 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import keiyoushi.lib.unpacker.Unpacker
+import keiyoushi.lib.autoUnpacker
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.net.URLDecoder
 
@@ -26,13 +27,20 @@ class MixDropExtractor(private val client: OkHttpClient) {
         val doc = client.newCall(GET(url, headers)).execute().asJsoup()
         val unpacked = doc.selectFirst("script:containsData(eval):containsData(MDCore)")
             ?.data()
-            ?.let(Unpacker::unpack)
+            ?.let(::firstPackedCall)
+            ?.let(::autoUnpacker)
+            // Values may be single-quoted, which stay escaped after unpacking
+            ?.replace("\\'", "\"")
             ?: return emptyList()
 
-        val videoUrl = "https:" + unpacked.substringAfter("Core.wurl=\"")
+        val videoUrl = unpacked.substringAfter("Core.wurl=\"", "")
             .substringBefore("\"")
+            .takeIf(String::isNotBlank)
+            ?.let { if (it.startsWith("//")) "https:$it" else it }
+            ?.takeIf { it.toHttpUrlOrNull() != null }
+            ?: return emptyList()
 
-        val subs = unpacked.substringAfter("Core.remotesub=\"").substringBefore('"')
+        val subs = unpacked.substringAfter("Core.remotesub=\"", "").substringBefore('"')
             .takeIf(String::isNotBlank)
             ?.let { listOf(Track(URLDecoder.decode(it, "utf-8"), "sub")) }
             ?: emptyList()
@@ -42,7 +50,7 @@ class MixDropExtractor(private val client: OkHttpClient) {
             if (lang.isNotBlank()) append("($lang)")
         }
 
-        return listOf(Video(videoUrl, quality, videoUrl, headers = headers, subtitleTracks = subs + externalSubs))
+        return listOf(Video(videoUrl = videoUrl, videoTitle = quality, headers = headers, subtitleTracks = subs + externalSubs))
     }
 
     fun videosFromUrl(
@@ -55,3 +63,14 @@ class MixDropExtractor(private val client: OkHttpClient) {
 }
 
 private const val DEFAULT_REFERER = "https://mixdrop.co/"
+
+private const val PACKED_START = "eval(function(p,a,c,k,e,"
+private const val PACKED_END = ".split('|'),0,{}))"
+
+// The unpacker's payload match is greedy, so a later packed call on the same line would replace
+// the player's dictionary: keep only the first call.
+private fun firstPackedCall(script: String): String {
+    val start = script.indexOf(PACKED_START).takeIf { it >= 0 } ?: return script
+    val end = script.indexOf(PACKED_END, start).takeIf { it >= 0 } ?: return script
+    return script.substring(start, end + PACKED_END.length)
+}

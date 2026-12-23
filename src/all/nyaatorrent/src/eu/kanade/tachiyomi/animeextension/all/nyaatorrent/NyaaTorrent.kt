@@ -1,11 +1,12 @@
 package eu.kanade.tachiyomi.animeextension.all.nyaatorrent
 
 import androidx.preference.PreferenceScreen
-import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -14,9 +15,12 @@ import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.torrentutils.TorrentUtils
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
 import keiyoushi.source.CustomUrlPreferences
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.getPreferences
+import kotlinx.coroutines.CancellationException
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
@@ -25,12 +29,11 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
-import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Source
 abstract class NyaaTorrent :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     private val extId: Int
@@ -51,31 +54,34 @@ abstract class NyaaTorrent :
     private val animeNextPageSelector = "ul.pagination a[rel='next']"
     private fun animeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.select("td:nth-child(2) a").attr("href"))
-        anime.title = element.select("td:nth-child(2) a:not(.comments)").attr("title")
-        // anime.thumbnail_url = "$baseUrl/" + element.select("td:nth-child(1) img").attr("src")
+        val link = element.selectFirst("td:nth-child(2) a:not(.comments)") ?: element.selectFirst("td:nth-child(2) a")!!
+        anime.setUrlWithoutDomain(link.attr("href"))
+        anime.title = link.attr("title").ifBlank { link.text() }
         return anime
     }
 
-    // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request {
-        val categoryParam = if (extId == 1) "1_0" else "1_1"
-        return GET("$baseUrl/?f=0&c=$categoryParam&p=$page&s=seeders&o=desc")
+    private fun animeListParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        val animes = document.select(animeSelector).map(::animeFromElement)
+        val hasNextPage = document.selectFirst(animeNextPageSelector) != null
+        return AnimesPage(animes, hasNextPage)
     }
 
-    override fun popularAnimeSelector(): String = animeSelector
-    override fun popularAnimeFromElement(element: Element): SAnime = animeFromElement(element)
-    override fun popularAnimeNextPageSelector(): String = animeNextPageSelector
+    // ============================== Popular ===============================
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::animeListParse)
+
+    private fun popularRequest(page: Int): Request {
+        val categoryParam = if (extId == 1) "1_0" else "1_1"
+        return GET("$baseUrl/?f=0&c=$categoryParam&p=$page&s=seeders&o=desc", headers)
+    }
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request {
-        val categoryParam = if (extId == 1) "1_0" else "1_1"
-        return GET("$baseUrl/?f=0&c=$categoryParam&p=$page")
-    }
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::animeListParse)
 
-    override fun latestUpdatesSelector(): String = animeSelector
-    override fun latestUpdatesFromElement(element: Element): SAnime = animeFromElement(element)
-    override fun latestUpdatesNextPageSelector(): String = animeNextPageSelector
+    private fun latestRequest(page: Int): Request {
+        val categoryParam = if (extId == 1) "1_0" else "1_1"
+        return GET("$baseUrl/?f=0&c=$categoryParam&p=$page", headers)
+    }
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -90,19 +96,24 @@ abstract class NyaaTorrent :
         }
         if (query.startsWith(PREFIX_SEARCH)) {
             val id = query.removePrefix(PREFIX_SEARCH)
-            return client.newCall(GET("$baseUrl/anime/$id"))
-                .awaitSuccess()
-                .use(::searchAnimeByIdParse)
+            return try {
+                client.newCall(GET("$baseUrl/view/$id", headers)).awaitSuccess().use { searchAnimeByIdParse(it, id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                AnimesPage(emptyList(), false)
+            }
         }
-        return super.getSearchAnime(page, query, filters)
+        return client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
     }
 
-    private fun searchAnimeByIdParse(response: Response): AnimesPage {
-        val details = animeDetailsParse(response.use { it.asJsoup() })
+    private fun searchAnimeByIdParse(response: Response, id: String): AnimesPage {
+        val details = detailsParse(response.asJsoup()).apply { setUrlWithoutDomain("/view/$id") }
+        if (details.title.isBlank()) return AnimesPage(emptyList(), false)
         return AnimesPage(listOf(details), false)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val encodedQuery = URLEncoder.encode(query, "UTF-8")
         var sortParam = "id"
         var sortDirection = "desc"
@@ -122,32 +133,58 @@ abstract class NyaaTorrent :
                 else -> {}
             }
         }
-        return GET("$baseUrl/?f=$filterParam&c=$categoryParam&s=$sortParam&o=$sortDirection&q=$encodedQuery&p=$page")
+        return GET("$baseUrl/?f=$filterParam&c=$categoryParam&s=$sortParam&o=$sortDirection&q=$encodedQuery&p=$page", headers)
     }
 
-    override fun searchAnimeSelector() = animeSelector
-    override fun searchAnimeFromElement(element: Element) = animeFromElement(element)
-    override fun searchAnimeNextPageSelector() = animeNextPageSelector
+    private fun searchParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        val animes = document.select(animeSelector).map(::animeFromElement)
+        val hasNextPage = document.selectFirst(animeNextPageSelector) != null
+        return AnimesPage(animes, hasNextPage)
+    }
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val document = client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { it.asJsoup() }
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) {
+                detailsParse(document).apply {
+                    url = anime.url
+                    if (title.isEmpty()) title = anime.title
+                }
+            } else {
+                anime
+            },
+            episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+        )
+    }
+
+    private fun detailsParse(document: Document): SAnime {
         val anime = SAnime.create()
 
+        anime.title = document.selectFirst("h3.panel-title")?.text().orEmpty()
         val category = document.select("div.panel-body > div:nth-child(1) > div:nth-child(2)").text()
         val seeders = document.select("div.panel-body > div:nth-child(2) > div:nth-child(4)").text()
         val leechers = document.select("div.panel-body > div:nth-child(3) > div:nth-child(4) > span").text()
         val filesize = document.select("div.panel-body > div:nth-child(4) > div:nth-child(2)").text()
-        val genre = mutableListOf<String>()
-        genre.add("Category: $category")
-        genre.add("Seeders: $seeders")
-        genre.add("Leechers: $leechers")
-        genre.add("File Size: $filesize")
-        anime.genre = genre.joinToString(", ")
+        anime.genre = buildList {
+            if (category.isNotEmpty()) add("Category: $category")
+            if (seeders.isNotEmpty()) add("Seeders: $seeders")
+            if (leechers.isNotEmpty()) add("Leechers: $leechers")
+            if (filesize.isNotEmpty()) add("File Size: $filesize")
+        }.joinToString()
         val desc = document.select("#torrent-description").text()
         anime.description = desc
-        anime.author = document.select("a[title=user]").text()
-        val imageRegex = Regex("""\b(http|https)?:\S+(?:jpg|png|gif|bmp|webp|tiff|jpeg)(?!\.html)\b""", RegexOption.IGNORE_CASE)
-        val match = imageRegex.find(desc)
+        anime.author = document.selectFirst("div.col-md-1:containsOwn(Submitter:) + div a")?.text()
+        val match = IMAGE_REGEX.find(desc)
 
         if (match != null) {
             anime.thumbnail_url = match.value
@@ -156,13 +193,10 @@ abstract class NyaaTorrent :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListSelector() = "div.torrent-file-list ul li li"
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
+    private fun episodesParse(document: Document): List<SEpisode> {
         // val torrentMagnet = document.select("a.card-footer-item:contains(Magnet)").attr("href")
         val torrentFile = document.selectFirst("div.panel-footer a")?.absUrl("href").orEmpty()
-        val torrentDate = parseDate(document.select("div.panel-body > div:nth-child(1) > div:nth-child(4)").text())
+        val torrentDate = document.selectFirst("div.panel-body [data-timestamp]")?.attr("data-timestamp")?.toLongOrNull()?.times(1000) ?: 0L
         try {
             val torrent = TorrentUtils.getTorrentInfo(torrentFile, "torrent")
             val torrentIndexed = torrent.files
@@ -179,7 +213,7 @@ abstract class NyaaTorrent :
                         } else {
                             it.path.trim()
                                 .replace("[", "(")
-                                .replace(Regex("]"), ")")
+                                .replace("]", ")")
                                 .replace("/", "\uD83D\uDCC2 ")
                         }
                         url = "$torrentMagnet$torrentTracker&index=${it.indexFile}"
@@ -196,9 +230,6 @@ abstract class NyaaTorrent :
 
     private val validExtensions = setOf("mp4", "mov", "avi", "wmv", "mkv", "flv", "webm", "ogg", "mpeg", "mpg", "mts", "vob", "ts")
 
-    private fun parseDate(dateStr: String): Long = runCatching { DATE_FORMATTER.parse(dateStr)?.time }
-        .getOrNull() ?: 0L
-
     private fun convertBytesToReadable(bytes: Long): String {
         val kilobytes = bytes / 1024.0
         val megabytes = kilobytes / 1024.0
@@ -211,26 +242,21 @@ abstract class NyaaTorrent :
         }
     }
 
-    override fun episodeFromElement(element: Element) = throw Exception("Not used")
+    override fun getEpisodeUrl(episode: SEpisode): String = if (episode.url.startsWith("magnet:")) episode.url else baseUrl + episode.url
 
     // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(Video(videoUrl = episode.url, videoTitle = episode.name)).toHosterList()
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> = listOf(Video(episode.url, episode.name, episode.url))
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
-    override fun videoListSelector() = throw Exception("Not used")
-
-    override fun videoFromElement(element: Element) = throw Exception("Not used")
-
+    // ============================== Preferences ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        SwitchPreferenceCompat(screen.context).apply {
-            key = IS_FILENAME_KEY
-            title = "Only display filename"
-            setDefaultValue(IS_FILENAME_DEFAULT)
-            setOnPreferenceChangeListener { _, newValue ->
-                preferences.edit().putBoolean(key, newValue as Boolean).commit()
-            }
-            summary = "Will note display full path of episode."
-        }.also(screen::addPreference)
+        screen.addSwitchPreference(
+            key = IS_FILENAME_KEY,
+            default = IS_FILENAME_DEFAULT,
+            title = "Only display filename",
+            summary = "Will not display full path of episode.",
+        )
     }
 
     // ============================== Filters ==============================
@@ -259,11 +285,16 @@ abstract class NyaaTorrent :
     private class CategoriesList(availableCategories: Array<String>) : AnimeFilter.Select<String>("Category", availableCategories)
     private val availableCategories = if (extId == 1) {
         listOf(
-            Category("All", "1_0"),
-            Category("Anime Music Video", "1_1"),
-            Category("English-translated", "1_2"),
-            Category("Non-English-translated", "1_3"),
-            Category("Raw", "1_4"),
+            Category("Anime", "1_0"),
+            Category("- Anime Music Video", "1_1"),
+            Category("- English-translated", "1_2"),
+            Category("- Non-English-translated", "1_3"),
+            Category("- Raw", "1_4"),
+            Category("Live Action", "4_0"),
+            Category("- English-translated", "4_1"),
+            Category("- Idol/Promotional Video", "4_2"),
+            Category("- Non-English-translated", "4_3"),
+            Category("- Raw", "4_4"),
         )
     } else {
         listOf(
@@ -279,13 +310,10 @@ abstract class NyaaTorrent :
     )
 
     companion object {
+        private val IMAGE_REGEX = Regex("""\b(http|https)?:\S+(?:jpg|png|gif|bmp|webp|tiff|jpeg)(?!\.html)\b""", RegexOption.IGNORE_CASE)
         const val PREFIX_SEARCH = "id:"
 
         private const val IS_FILENAME_KEY = "filename"
         private const val IS_FILENAME_DEFAULT = false
-
-        private val DATE_FORMATTER by lazy {
-            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ENGLISH)
-        }
     }
 }

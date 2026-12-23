@@ -4,6 +4,7 @@ import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
+import aniyomi.lib.vidaraextractor.VidaraExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -11,18 +12,14 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parseAs
-import keiyoushi.utils.post
-import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.tryParse
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
@@ -31,12 +28,10 @@ import java.util.Locale
 
 @Source
 abstract class AnimeTake :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
-
-    override val client = network.client
 
     private val preferences by getPreferencesLazy()
 
@@ -103,23 +98,35 @@ abstract class AnimeTake :
     }
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
-        return SAnime.create().apply {
-            title = document.select("div.component-animeinfo h2 b").text()
-                .ifEmpty { error("Anime title selector returned nothing") }
-            genre = document.select("span.badge-genre").joinToString { it.text() }
-            description = document.select("div.component-animeinfo div.d-none.d-sm-block")
-                .first()?.text()
-            status = parseStatus(
-                document.select("table.table-sm tr:contains(Status) td")
-                    .last()?.text()?.lowercase()?.contains("ongoing") == true,
-            )
-        }
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+
+        val document = client.get(baseUrl + anime.url).asJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+        )
+    }
+
+    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
+        title = document.select("div.component-animeinfo h2 b").text()
+            .ifEmpty { error("Anime title selector returned nothing") }
+        genre = document.select("span.badge-genre").joinToString { it.text() }
+        description = document.select("div.component-animeinfo div.d-none.d-sm-block")
+            .first()?.text()
+        status = parseStatus(
+            document.select("table.table-sm tr:contains(Status) td")
+                .last()?.text()?.lowercase()?.contains("ongoing") == true,
+        )
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response): List<SEpisode> = response.asJsoup()
+    private fun episodesParse(document: Document): List<SEpisode> = document
         .select("div#episodes-tab-pane div.episodelist, div#episodes-tab-pane div.speciallist")
         .map(::episodeFromElement)
         .reversed()
@@ -138,7 +145,9 @@ abstract class AnimeTake :
 
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val response = client.get(baseUrl + episode.url)
         val document = response.asJsoup()
 
@@ -173,7 +182,7 @@ abstract class AnimeTake :
         canonicalServerName(it.hosterName).lowercase().contains(preferredServer)
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val embedUrl = resolveEmbed(baseUrl + hoster.internalData) ?: return emptyList()
         val server = canonicalServerName(hoster.hosterName)
 
@@ -184,28 +193,9 @@ abstract class AnimeTake :
             server == "Streamtape" || "streamtape" in embedUrl ->
                 streamTapeExtractor.videosFromUrl(embedUrl)
 
-            server == "Vidara" || "vidara" in embedUrl -> videosFromVidara(embedUrl)
+            server == "Vidara" || "vidara" in embedUrl -> vidaraExtractor.videosFromUrl(embedUrl)
             else -> emptyList()
         }
-    }
-
-    // Vidara embeds (a JWPlayer wrapper) resolve their real stream client-side via a
-    // POST to /api/stream keyed by the embed URL's last path segment ("filecode").
-    // There's no third-party extractor for this host, so we replicate that call.
-    private suspend fun videosFromVidara(embedUrl: String): List<Video> {
-        val embedHttpUrl = embedUrl.toHttpUrl()
-        val filecode = embedHttpUrl.pathSegments.last()
-        val apiUrl = "${embedHttpUrl.scheme}://${embedHttpUrl.host}/api/stream"
-
-        val embedHeaders = headersBuilder()
-            .set("Referer", embedUrl)
-            .set("Origin", "${embedHttpUrl.scheme}://${embedHttpUrl.host}")
-            .build()
-
-        val response = client.post(apiUrl, embedHeaders, VidaraStreamRequestDto(filecode).toJsonRequestBody())
-
-        val dto = response.parseAs<VidaraStreamDto>()
-        return listOf(dto.toVideo(embedHeaders))
     }
 
     private suspend fun resolveEmbed(redirectUrl: String): String? = runCatching {
@@ -241,15 +231,6 @@ abstract class AnimeTake :
         label.equals("ST", ignoreCase = true) -> "Streamtape"
         else -> label
     }
-
-    override fun popularAnimeRequest(page: Int): Request = throw UnsupportedOperationException()
-    override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = throw UnsupportedOperationException()
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
 
     companion object {
         private val DATE_FORMATTER by lazy {

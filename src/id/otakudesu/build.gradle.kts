@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "OtakuDesu"
-    versionCode = 44
+    versionCode = 49
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "id"
