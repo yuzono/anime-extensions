@@ -22,6 +22,7 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:flixcloudextractor"))
     implementation(project(":lib:megaplayextractor"))
     implementation(project(":lib:voeextractor"))
 }

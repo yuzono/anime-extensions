@@ -1,11 +1,9 @@
 package eu.kanade.tachiyomi.animeextension.en.reanime
 
-import android.util.LruCache
 import eu.kanade.tachiyomi.animeextension.en.reanime.ReAnime.Companion.parseStatus
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
 
 @Serializable
 class SearchResponseDto(
@@ -271,64 +269,3 @@ class RecTitleDto(
         return preferred ?: listOfNotNull(romaji, english).firstOrNull(String::isNotBlank)
     }
 }
-
-// ======================== FlixCloud Embed Data DTO ========================
-@Serializable
-class FlixcloudChapterDto(
-    val start: Long? = null,
-    val end: Long? = null,
-)
-
-@Serializable
-class FlixcloudSubtitleDto(
-    val url: String,
-    val language: String? = null,
-)
-
-@Serializable
-class FlixcloudEmbedDataDto(
-    val subtitles: List<FlixcloudSubtitleDto>? = null,
-    @SerialName("intro_chapter") private val introChapter: FlixcloudChapterDto? = null,
-    @SerialName("outro_chapter") private val outroChapter: FlixcloudChapterDto? = null,
-    @SerialName("thumbnails_vtt") val thumbnailsVtt: String? = null,
-) {
-    fun toSkipTimes(): SkipTimes = SkipTimes(
-        introStart = introChapter?.start,
-        introEnd = introChapter?.end,
-        outroStart = outroChapter?.start,
-        outroEnd = outroChapter?.end,
-    )
-}
-
-val skipTimesCache by lazy { LruCache<String, SkipTimes>(64) }
-class SkipTimes(
-    val introStart: Long? = null,
-    val introEnd: Long? = null,
-    val outroStart: Long? = null,
-    val outroEnd: Long? = null,
-)
-
-// ======================== FlixCloud Decryption DTO ========================
-@Serializable
-class DecFlixCloudTokenResponseDto(
-    val status: Int,
-    val result: DecFlixCloudTokenResultDto? = null,
-)
-
-@Serializable
-class DecFlixCloudTokenResultDto(
-    val token: String = "",
-    val context: JsonObject = JsonObject(emptyMap()),
-)
-
-@Serializable
-class DecFlixCloudStreamResponseDto(
-    val status: Int,
-    val result: DecFlixCloudStreamResultDto? = null,
-)
-
-@Serializable
-class DecFlixCloudStreamResultDto(
-    val stream: String = "",
-    val context: JsonObject = JsonObject(emptyMap()),
-)

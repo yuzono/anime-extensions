@@ -154,6 +154,19 @@ class Recommendations(val results: List<Recommendation> = emptyList())
 class Recommendation(val mediaRecommendation: Anime? = null)
 
 @Serializable
+class FlixCloudServers(
+    val sub: List<FlixCloudServer> = emptyList(),
+    val dub: List<FlixCloudServer> = emptyList(),
+)
+
+@Serializable
+class FlixCloudServer(
+    val serverName: String,
+    val dataLink: String,
+    val hardsub: Boolean = false,
+)
+
+@Serializable
 class MirrorList(val episodes: List<Mirror> = emptyList())
 
 @Serializable

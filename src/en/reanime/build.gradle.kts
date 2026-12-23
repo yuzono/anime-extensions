@@ -24,5 +24,5 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:flixcloudextractor"))
 }
