@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "VerAnimes"
-    versionCode = 32
+    versionCode = 33
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -19,9 +19,14 @@ yuzono {
 dependencies {
     implementation(project(":lib:okruextractor"))
     implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:voeextractor"))
     implementation(project(":lib:youruploadextractor"))
     implementation(project(":lib:vidguardextractor"))
     implementation(project(":lib:universalextractor"))
+    implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:doodextractor"))
+    implementation(project(":lib:luluextractor"))
+    implementation(project(":lib:uqloadextractor"))
+    implementation(project(":lib:mixdropextractor"))
+    implementation(project(":lib:mp4uploadextractor"))
 }
