@@ -161,37 +161,35 @@ class ChicorySignatureProvider(
             ?: throw SignatureException("WASM signature generation timed out after ${WASM_TIMEOUT_MS}ms")
     }
 
-    private suspend fun generateSignatureWithRetry(): Signature {
-        return withContext(Dispatchers.Default) {
-            val currentInstance = instance ?: throw SignatureException("WASM instance unavailable — provider may have been closed")
-            val currentGlue = glue ?: throw SignatureException("WASM glue unavailable — provider may have been closed")
-            Log.d(TAG, "getSignature() — generating signature")
+    private suspend fun generateSignatureWithRetry(): Signature = withContext(Dispatchers.Default) {
+        val currentInstance = instance ?: throw SignatureException("WASM instance unavailable — provider may have been closed")
+        val currentGlue = glue ?: throw SignatureException("WASM glue unavailable — provider may have been closed")
+        Log.d(TAG, "getSignature() — generating signature")
 
+        try {
+            val sig = generateSignature(currentInstance, currentGlue)
+            Log.d(TAG, "getSignature() — signature generated (length=${sig.signature.length}), time=${sig.time}")
+            sig
+        } catch (e: SignatureException) {
+            Log.w(TAG, "getSignature() — SignatureException: ${e.message}, will attempt re-initialization")
+            // If the WASM instance may be in a bad state, try re-initializing once
+            if (isClosed) throw e
             try {
-                val sig = generateSignature(currentInstance, currentGlue)
-                Log.d(TAG, "getSignature() — signature generated (length=${sig.signature.length}), time=${sig.time}")
-                sig
-            } catch (e: SignatureException) {
-                Log.w(TAG, "getSignature() — SignatureException: ${e.message}, will attempt re-initialization")
-                // If the WASM instance may be in a bad state, try re-initializing once
-                if (isClosed) throw e
-                try {
-                    Log.d(TAG, "getSignature() — attempting re-initialization after failure")
-                    reinitialize()
-                    val newInstance = instance
-                        ?: throw SignatureException("WASM instance unavailable after re-initialization")
-                    val newGlue = glue
-                        ?: throw SignatureException("WASM glue unavailable after re-initialization")
-                    val retrySig = generateSignature(newInstance, newGlue)
-                    Log.d(TAG, "getSignature() — retry signature generated (length=${retrySig.signature.length}), time=${retrySig.time}")
-                    retrySig
-                } catch (retryEx: SignatureException) {
-                    Log.e(TAG, "getSignature() — retry FAILED after re-initialization: ${retryEx.message}", retryEx)
-                    throw SignatureException(
-                        "Signature generation failed after re-initialization: ${retryEx.message}",
-                        retryEx,
-                    )
-                }
+                Log.d(TAG, "getSignature() — attempting re-initialization after failure")
+                reinitialize()
+                val newInstance = instance
+                    ?: throw SignatureException("WASM instance unavailable after re-initialization")
+                val newGlue = glue
+                    ?: throw SignatureException("WASM glue unavailable after re-initialization")
+                val retrySig = generateSignature(newInstance, newGlue)
+                Log.d(TAG, "getSignature() — retry signature generated (length=${retrySig.signature.length}), time=${retrySig.time}")
+                retrySig
+            } catch (retryEx: SignatureException) {
+                Log.e(TAG, "getSignature() — retry FAILED after re-initialization: ${retryEx.message}", retryEx)
+                throw SignatureException(
+                    "Signature generation failed after re-initialization: ${retryEx.message}",
+                    retryEx,
+                )
             }
         }
     }
