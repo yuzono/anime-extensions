@@ -9,7 +9,6 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
@@ -20,6 +19,7 @@ import keiyoushi.utils.useAsJsoup
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -58,17 +58,17 @@ abstract class DattebayoBR : AniSource() {
                         ?.attr("abs:src")
                 }
             }
-        return AnimesPage(animes, hasNextPage = true)
+        return AnimesPage(animes, hasNextPage = false)
     }
 
     // Latest
-override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET(baseUrl, headers)).awaitSuccess().use(::latestParse)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET(baseUrl, headers)).awaitSuccess().use(::latestParse)
 
-    override fun latestParse(response: Response): AnimesPage {
+    private fun latestParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
 
         val animes = document
-            .select("div.ultimosEpisodiosHomeItem")
+            .select(".epiContainer:nth-child(4) .ultimosEpisodiosHomeItem")
             .mapNotNull { element ->
                 SAnime.create().apply {
                     title = element
@@ -119,20 +119,6 @@ override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GE
         return AnimesPage(animes, hasNextPage)
     }
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
-        val animeMenuSelector = ".controlesBoxItem a[title='Lista de Episódios']"
-
-        val animeUrl = if ("videos" in anime.url) {
-            val doc = client.newCall(GET(baseUrl + anime.url, headers)).execute().asJsoup()
-            val menu = doc.selectFirst(animeMenuSelector)
-            menu!!.attr("href")
-        } else {
-            baseUrl + anime.url
-        }
-
-        return GET(animeUrl, headers)
-    }
-
     // Details
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
@@ -142,50 +128,48 @@ override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GE
     ): SAnimeUpdate {
         var updatedAnime = anime
         var updatedEpisodes = episodes
+        val animeUrl = getRealAnimeUrl(anime.url)
+        val document = client.newCall(GET(animeUrl, headers))
+            .awaitSuccess()
+            .useAsJsoup()
+
         if (fetchDetails) {
-            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
-                updatedAnime = detailsParse(response).apply { url = anime.url }
-            }
+            updatedAnime = detailsParse(document).apply { url = animeUrl }
         }
         if (fetchEpisodes) {
-            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
-                updatedEpisodes = episodesParse(response)
-            }
+            updatedEpisodes = episodesParse(document)
         }
+
         return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    private fun detailsParse(response: Response): SAnime {
-        val document = response.useAsJsoup()
+    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
+        title = document.selectFirst(".tituloPage h1")
+            ?.text()
+            ?: "Sem título"
 
-        return SAnime.create().apply {
-            title = document.selectFirst(".tituloPage h1")
+        thumbnail_url = document
+            .selectFirst(".aniInfosSingleCapa img")
+            ?.attr("abs:src")
+
+        description = document
+            .selectFirst(".aniInfosSingleSinopse p")
+            ?.text()
+
+        genre = document
+            .select(".aniInfosSingleGeneros span")
+            .joinToString { it.text() }
+
+        status = when (
+            document.selectFirst(".anime_status span")
                 ?.text()
-                ?: "Sem título"
-
-            thumbnail_url = document
-                .selectFirst(".aniInfosSingleCapa img")
-                ?.attr("abs:src")
-
-            description = document
-                .selectFirst(".aniInfosSingleSinopse p")
-                ?.text()
-
-            genre = document
-                .select(".aniInfosSingleGeneros span")
-                .joinToString { it.text() }
-
-            status = when (
-                document.selectFirst(".anime_status span")
-                    ?.text()
-                    ?.lowercase()
-            ) {
-                "completo" -> SAnime.COMPLETED
-                else -> SAnime.UNKNOWN
-            }
-
-            initialized = true
+                ?.lowercase()
+        ) {
+            "completo" -> SAnime.COMPLETED
+            else -> SAnime.UNKNOWN
         }
+
+        initialized = true
     }
 
     // Episodes
@@ -212,11 +196,11 @@ override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GE
         }
     }
 
-    private fun episodesParse(response: Response): List<SEpisode> {
+    private suspend fun episodesParse(document: Document): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
         val seenUrls = mutableSetOf<String>()
 
-        val baseAnimeUrl = response.request.url.toString()
+        val baseAnimeUrl = document.location()
             .substringBefore("/page/")
             .removeSuffix("/")
 
@@ -229,8 +213,8 @@ override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GE
                 "$baseAnimeUrl/page/$currentPage"
             }
 
-            val responsePage = client.newCall(GET(pageUrl, headers)).execute()
-            val document = responsePage.useAsJsoup()
+            val document = client.newCall(GET(pageUrl, headers)).awaitSuccess()
+                .useAsJsoup()
 
             val pageEpisodes = document.select("div.ultimosEpisodiosHomeItem")
             if (pageEpisodes.isEmpty()) break
@@ -264,8 +248,6 @@ override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GE
                 }
             }
     }
-
-    private val dateFormatter by lazy { SimpleDateFormat("dd/MM/yyyy 'às' HH:mm", Locale("pt", "BR")) }
 
     // Videos
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
@@ -317,4 +299,16 @@ override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GE
         }
             .sortedByDescending { it.videoTitle }
     }
+
+    private suspend fun getRealAnimeUrl(url: String): String = if ("videos/" in url) {
+        client.newCall(GET(baseUrl + url, headers)).awaitSuccess().use { response ->
+            val doc = response.useAsJsoup()
+            val animeUrl = doc.selectFirst(".controlesBoxItem a:has(.iconLista)")!!.attr("href")
+            animeUrl
+        }
+    } else {
+        baseUrl + url
+    }
+
+    private val dateFormatter by lazy { SimpleDateFormat("dd/MM/yyyy 'às' HH:mm", Locale("pt", "BR")) }
 }
