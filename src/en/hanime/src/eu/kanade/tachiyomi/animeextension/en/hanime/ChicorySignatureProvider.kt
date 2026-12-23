@@ -66,12 +66,12 @@ class ChicorySignatureProvider(
             // - ByteBufferMemory (Android-safe, pure Java NIO)
             // - Initialize globals, data segments, element segments
             // - Do NOT auto-call _start (we call exports manually)
-            Log.d(TAG, "initialize() — building instance: memoryLimits=min=258,max=65536, init=true, start=false")
+            Log.d(TAG, "initialize() — building instance: memoryLimits=min=258,max=4096, init=true, start=false")
             instance = Instance.builder(module)
                 .withImportValues(imports)
                 .withInitialize(true)
                 .withStart(false)
-                .withMemoryLimits(MemoryLimits(258, 65536))
+                .withMemoryLimits(MemoryLimits(258, 4096))
                 .withMemoryFactory { ByteBufferMemory(it) }
                 .build()
             Log.d(TAG, "initialize() — WASM instance created successfully")

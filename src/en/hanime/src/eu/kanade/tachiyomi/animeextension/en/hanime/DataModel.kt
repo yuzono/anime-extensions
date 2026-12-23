@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.hanime
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * Wrapper around the v11 search response: GET {guest_api}/api/v11/search_hvs
@@ -16,9 +17,11 @@ data class SearchResponse(
 data class HitsModel(
     val id: Long? = null,
     val name: String = "",
-    @SerialName("search_titles")
-    val searchTitles: String? = null,
     val slug: String? = null,
+
+    /** Series title with the episode suffix stripped, computed once at fetch time. */
+    @Transient
+    val cleanedTitle: String = "",
     val description: String? = null,
     val views: Long? = null,
     @SerialName("poster_url")
@@ -55,10 +58,8 @@ data class RelayResponse(
 
 @Serializable
 data class RelayStream(
-    val server: String? = null,
     val height: Int? = null,
     val quality: String? = null,
-    val ext: String? = null,
     val url: String = "",
 )
 

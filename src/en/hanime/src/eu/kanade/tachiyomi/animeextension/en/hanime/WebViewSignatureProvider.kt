@@ -273,6 +273,14 @@ class WebViewSignatureProvider : SignatureProvider {
             // call won't be available until after poll() returns.
             val result = jsInterface.getResult()
             if (result != null) {
+                try {
+                    result.validate()
+                } catch (e: SignatureException) {
+                    resumeOrDestroy(webView, continuation, resumed) {
+                        continuation.resumeWithException(e)
+                    }
+                    return
+                }
                 Log.d(TAG, "pollForSignature: result obtained from jsInterface -- signature length=${result.signature.length}")
                 resumeOrDestroy(webView, continuation, resumed) {
                     continuation.resume(result)
@@ -284,7 +292,15 @@ class WebViewSignatureProvider : SignatureProvider {
             // follow-up check after POLL_INTERVAL_MS. The script's JS callback
             // will have fired by then.
             Log.d(TAG, "pollForSignature: no result yet -- calling evaluateJavascript (time remaining: ${deadline - now}ms)")
-            webView.evaluateJavascript(POLL_SCRIPT, null)
+            try {
+                webView.evaluateJavascript(POLL_SCRIPT, null)
+            } catch (e: Exception) {
+                // e.g. the WebView was destroyed by close() while polling
+                resumeOrDestroy(webView, continuation, resumed) {
+                    continuation.resumeWithException(SignatureException("WebView poll failed: ${e.message}", e))
+                }
+                return
+            }
             handler.postDelayed({ poll() }, POLL_INTERVAL_MS)
         }
 

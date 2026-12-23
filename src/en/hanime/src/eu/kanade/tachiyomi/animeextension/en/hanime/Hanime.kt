@@ -32,7 +32,6 @@ import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import java.util.Locale
 
 @Source
@@ -97,9 +96,13 @@ abstract class Hanime :
         "native" -> NativeSignatureProvider()
         "webview" -> WebViewSignatureProvider()
         "wasm" -> {
-            val binary = runCatching {
+            val binary = try {
                 withContext(Dispatchers.IO) { HanimeWasmBinary.fetchWasmBinary(client, headers["User-Agent"]!!) }
-            }.getOrNull()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
             if (binary != null) {
                 ChicorySignatureProvider(binary)
             } else {
@@ -163,18 +166,27 @@ abstract class Hanime :
                 }.build()
 
                 val response = client.newCall(GET(SEARCH_URL, searchHeaders)).await()
-                val result = response.use { resp ->
-                    val jsonLine = resp.body.string()
-                    if (jsonLine.isEmpty()) {
-                        Log.w(TAG, "fetchSearchHits() — search API returned empty body")
-                        emptyList()
+                val result: List<HitsModel>? = response.use { resp ->
+                    if (!resp.isSuccessful) {
+                        Log.w(TAG, "fetchSearchHits() — search API HTTP ${resp.code}")
+                        null
                     } else {
-                        jsonLine.parseAs<SearchResponse>().data
+                        val jsonLine = resp.body.string()
+                        if (jsonLine.isBlank()) {
+                            Log.w(TAG, "fetchSearchHits() — search API returned empty body")
+                            null
+                        } else {
+                            jsonLine.parseAs<SearchResponse>().data
+                        }
                     }
                 }
-                cachedSearchHits = result
+                // Failed or empty replies are not cached: the next call retries
+                // instead of serving an empty catalog until the TTL expires.
+                if (result == null) return@withLock emptyList()
+                val mapped = result.map { it.copy(cleanedTitle = getTitle(it.name)) }
+                cachedSearchHits = mapped
                 cachedSearchHitsTimestamp = System.currentTimeMillis()
-                result
+                mapped
             }
         }
     }
@@ -222,9 +234,9 @@ abstract class Hanime :
 
     // ── Hit parsing & pagination ───────────────────────────────────────
 
-    private fun parseHitsToAnimeList(hits: List<HitsModel>): List<SAnime> = hits.groupBy { getTitle(it.name) }.map { (_, items) -> items.first() }.map { item ->
+    private fun parseHitsToAnimeList(hits: List<HitsModel>): List<SAnime> = hits.groupBy { it.cleanedTitle }.map { (_, items) -> items.first() }.map { item ->
         SAnime.create().apply {
-            title = getTitle(item.name)
+            title = item.cleanedTitle
             thumbnail_url = item.coverUrl
             author = item.brand
             description = item.description?.replace(HTML_TAG_REGEX, "")
@@ -298,7 +310,7 @@ abstract class Hanime :
         val sorted = if (orderBy == "random") {
             // Deduplicate by series first so each series has equal probability when shuffled
             val seed = if (cachedSearchHitsTimestamp != 0L) cachedSearchHitsTimestamp else 1337L
-            val shuffled = filtered.distinctBy { getTitle(it.name) }.shuffled(kotlin.random.Random(seed))
+            val shuffled = filtered.distinctBy { it.cleanedTitle }.shuffled(kotlin.random.Random(seed))
             if (ordering == "asc") shuffled.reversed() else shuffled
         } else {
             val comparator: Comparator<HitsModel> = when (orderBy) {
@@ -310,7 +322,7 @@ abstract class Hanime :
                 else -> compareByDescending { it.likes ?: 0L }
             }
             val sortedList = if (ordering == "asc") filtered.sortedWith(comparator.reversed()) else filtered.sortedWith(comparator)
-            sortedList.distinctBy { getTitle(it.name) }
+            sortedList.distinctBy { it.cleanedTitle }
         }
 
         // Paginate
@@ -361,20 +373,8 @@ abstract class Hanime :
             val seasonNum = seasonMatch.groupValues[1]
             return "Season $seasonNum - $fallback"
         }
-        // Try "Title Ep N" pattern (e.g. "Some Title Ep 3")
-        val epMatch = EP_PATTERN_REGEX.find(trimmed)
-        if (epMatch != null) {
-            return "Episode ${epMatch.groupValues[1]}"
-        }
-        // Try "Title N" pattern (e.g. "Enjo Kouhai 1")
-        val numMatch = TRAILING_NUMBER_REGEX.find(trimmed)
-        if (numMatch != null) {
-            val beforeNumber = trimmed.substring(0, numMatch.range.first)
-            // Only extract if the text before the number matches the series name
-            if (beforeNumber.trim().equals(seriesName, ignoreCase = true)) {
-                return "Episode ${numMatch.groupValues[1]}"
-            }
-        }
+        // Try "Title Ep N" / "Title N" patterns (e.g. "Some Title Ep 3", "Enjo Kouhai 1")
+        episodeNumberTextOrNull(trimmed, seriesName)?.let { return "Episode $it" }
         // No recognizable pattern — use the raw name
         return trimmed
     }
@@ -401,17 +401,10 @@ abstract class Hanime :
         episodes = if (fetchEpisodes) fetchEpisodeList(anime) else episodes,
     )
 
-    private fun detailsParse(response: Response): SAnime {
-        val slug = response.request.url.pathSegments.lastOrNull()
-            ?.takeUnless { it.isBlank() }
-            ?: return SAnime.create()
-        return buildAnimeFromSlug(slug) ?: SAnime.create()
-    }
-
     private fun buildAnimeFromSlug(slug: String): SAnime? {
         val hit = cachedSearchHits?.firstOrNull { it.slug == slug } ?: return null
         return SAnime.create().apply {
-            title = getTitle(hit.name)
+            title = hit.cleanedTitle.ifEmpty { getTitle(hit.name) }
             thumbnail_url = hit.coverUrl
             author = hit.brand
             description = hit.description?.replace(HTML_TAG_REGEX, "")
@@ -433,7 +426,7 @@ abstract class Hanime :
     /** Relay resolver first (no Cloudflare), handshake as fallback. */
     private suspend fun fetchVideos(slug: String): List<Video> {
         val relayVideos = fetchRelayVideos(slug)
-        if (relayVideos.isNotEmpty() && relayVideos.any { isPlayableRelayPlaylist(it) }) return relayVideos
+        if (relayVideos.firstOrNull()?.let { isPlayableRelayPlaylist(it) } == true) return relayVideos
         return fetchHandshakeVideos(slug)
     }
 
@@ -454,8 +447,8 @@ abstract class Hanime :
      */
     private suspend fun isPlayableRelayPlaylist(video: Video): Boolean {
         try {
-            return client.newCall(GET(video.videoUrl, video.headers)).await().use { response ->
-                response.isSuccessful && response.body.string().trimStart().startsWith("#EXTM3U")
+            return client.newCall(GET(video.videoUrl, video.headers ?: headers)).await().use { response ->
+                response.isSuccessful && response.peekBody(1024).string().trimStart().startsWith("#EXTM3U")
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -511,6 +504,8 @@ abstract class Hanime :
         // Warm up the video page on hanime.tv to ensure cookies / CF clearance exist
         runCatching {
             client.newCall(GET("$baseUrl/videos/hentai/$slug", headers)).await().close()
+        }.onFailure { e ->
+            if (e is kotlinx.coroutines.CancellationException) throw e
         }
 
         val signature = ensureSignatureProvider().getSignature()
@@ -562,6 +557,7 @@ abstract class Hanime :
                                 },
                             )
                         }.getOrElse { e ->
+                            if (e is kotlinx.coroutines.CancellationException) throw e
                             Log.w(TAG, "fetchHandshakeVideos() — HLS extraction failed for $streamUrl: ${e.javaClass.simpleName}: ${e.message}")
                             listOf(
                                 Video(
@@ -599,16 +595,20 @@ abstract class Hanime :
         val current = hits.firstOrNull { it.slug == slug }
             ?: return listOf(singleEpisode(slug, anime.title))
 
-        val seriesName = getTitle(current.name)
+        val seriesName = current.cleanedTitle.ifEmpty { getTitle(current.name) }
         val titleFormat = preferences.getString(PREF_EP_TITLE_FORMAT_KEY, PREF_EP_TITLE_FORMAT_DEFAULT) ?: PREF_EP_TITLE_FORMAT_DEFAULT
 
-        return hits
-            .filter { getTitle(it.name) == seriesName }
+        val seriesHits = hits
+            .filter { it.cleanedTitle == seriesName }
             .sortedByDescending { it.createdAtUnix ?: it.releasedAtUnix ?: 0L }
+
+        return seriesHits
             .mapIndexed { idx, hit ->
+                // List is newest first, so fallback numbers count up from the oldest.
+                val fallbackNumber = seriesHits.size - idx
                 SEpisode.create().apply {
-                    episode_number = parseEpisodeNumber(hit.name, seriesName, idx + 1)
-                    name = formatEpisodeTitle(hit.name, seriesName, idx, titleFormat)
+                    episode_number = parseEpisodeNumber(hit.name, seriesName, fallbackNumber)
+                    name = formatEpisodeTitle(hit.name, seriesName, fallbackNumber - 1, titleFormat)
                     date_upload = (hit.createdAtUnix ?: hit.releasedAtUnix ?: 0L) * 1000
                     setUrlWithoutDomain("https://hanime.tv/videos/hentai/" + hit.slug)
                 }
@@ -1008,16 +1008,22 @@ abstract class Hanime :
             val trimmed = rawName.trim()
             // "Title Season N" — N is a season label, not an episode number
             if (SEASON_PATTERN_REGEX.containsMatchIn(trimmed)) return fallback.toFloat()
-            // "Title Ep N"
-            EP_PATTERN_REGEX.find(trimmed)?.let { return it.groupValues[1].toFloat() }
-            // "Title N" — only when the text before the number is the series name itself
+            return episodeNumberTextOrNull(trimmed, seriesName)?.toFloatOrNull() ?: fallback.toFloat()
+        }
+
+        /**
+         * Episode number text from "Title Ep N", or from "Title N" when the
+         * text before the number is the series name itself. Null otherwise.
+         */
+        private fun episodeNumberTextOrNull(trimmed: String, seriesName: String): String? {
+            EP_PATTERN_REGEX.find(trimmed)?.let { return it.groupValues[1] }
             TRAILING_NUMBER_REGEX.find(trimmed)?.let { match ->
                 val beforeNumber = trimmed.substring(0, match.range.first)
                 if (beforeNumber.trim().equals(seriesName, ignoreCase = true)) {
-                    return match.groupValues[1].toFloat()
+                    return match.groupValues[1]
                 }
             }
-            return fallback.toFloat()
+            return null
         }
     }
 
@@ -1041,8 +1047,8 @@ abstract class Hanime :
             default = PREF_SIG_PROVIDER_DEFAULT,
             summary = "%s",
         ) { _ ->
-            signatureProvider?.close()
-            signatureProvider = null
+            // Next ensureSignatureProvider() call replaces and closes the old
+            // provider under signatureProviderMutex; closing here would race it.
             signatureProviderMode = null
         }
 
