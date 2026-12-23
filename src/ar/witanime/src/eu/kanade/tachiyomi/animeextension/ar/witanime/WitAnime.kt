@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.DotplayExtracto
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.GofileExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.VideaExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.VideasExtractor
+import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.WorkuploadExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.YonaplayExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -101,6 +102,7 @@ abstract class WitAnime :
     private val videaExtractor by lazy { VideaExtractor(client, headers) }
     private val videasExtractor by lazy { VideasExtractor(client, headers) }
     private val gofileExtractor by lazy { GofileExtractor(client, headers) }
+    private val workuploadExtractor by lazy { WorkuploadExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -346,6 +348,8 @@ abstract class WitAnime :
             "4shared" in host -> fourSharedExtractor.videosFromUrl(url, headers, title)
             "hgcloud" in host || "hglink" in host -> hgcloudVideos(url, title)
             "mediafire" in host -> mediaFireExtractor.videosFromUrl(url, title)
+                .filterNot { it.videoUrl.contains(".zip", ignoreCase = true) }
+            "workupload" in host -> workuploadExtractor.videosFromUrl(url, title)
                 .filterNot { it.videoUrl.contains(".zip", ignoreCase = true) }
             "gofile.io" in host -> gofileExtractor.videosFromUrl(url, title)
             DOOD_REGEX.containsMatchIn(host) -> doodExtractor.videosFromUrl(url)
