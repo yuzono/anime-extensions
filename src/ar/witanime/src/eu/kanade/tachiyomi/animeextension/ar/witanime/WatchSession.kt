@@ -202,8 +202,12 @@ class WatchSession {
                             frame.referrerPolicy = 'no-referrer';
                             frame.src = __GATE__;
                             document.body.appendChild(frame);
-                        } else if (r.status === 429) window.witError = 'L:' + (r.headers.get('retry-after') || '');
-                        else window.witError = 'E:WIT ANIME refused the server (' + r.status + ')';
+                        } else if (r.status === 429 && (r.headers.get('retry-after') || r.headers.get('x-ratelimit-remaining') === '0')) {
+                            window.witError = 'L:' + (r.headers.get('retry-after') || '');
+                        } else {
+                            // The site also answers 429 for a server it refuses while others still open
+                            window.witError = 'E:WIT ANIME refused the server (' + r.status + ')';
+                        }
                     })
                     .catch(function(e) { window.witError = 'E:' + e.message; });
                 return '';
