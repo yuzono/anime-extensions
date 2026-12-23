@@ -5,6 +5,7 @@ import aniyomi.lib.dailymotionextractor.DailymotionExtractor
 import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.foursharedextractor.FourSharedExtractor
 import aniyomi.lib.mediafireextractor.MediaFireExtractor
+import aniyomi.lib.megaextractor.MegaExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.playlistutils.PlaylistUtils
@@ -78,6 +79,7 @@ abstract class WitAnime :
         }
     }
 
+    private val megaExtractor by lazy { MegaExtractor(client, headers) }
     private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val okruExtractor by lazy { OkruExtractor(client) }
@@ -320,6 +322,7 @@ abstract class WitAnime :
     private suspend fun extractVideos(url: String, title: String): List<Video> {
         val host = url.toHttpUrl().host
         return when {
+            "mega.nz" in host || "mega.co.nz" in host -> megaExtractor.videosFromUrl(url, "$title - ")
             "mp4upload" in host -> mp4uploadExtractor.videosFromUrl(url, headers)
             "4shared" in host -> fourSharedExtractor.videosFromUrl(url, headers, title)
             "mediafire" in host -> mediaFireExtractor.videosFromUrl(url, title)
