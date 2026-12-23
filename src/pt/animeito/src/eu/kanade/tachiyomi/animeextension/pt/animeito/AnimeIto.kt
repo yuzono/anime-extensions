@@ -8,15 +8,12 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.HttpException
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
-import keiyoushi.network.HttpException
 import keiyoushi.utils.useAsJsoup
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -31,6 +28,8 @@ abstract class AnimeIto : AnimeStream() {
     // Filters: the catalog page (/anime/) accepts keyword + filters in the same GET request
     override fun getFilterList() = AnimeItoFilters.getFilterList()
 
+    override fun latestUpdatesUrl(page: Int) = "$animeListUrl/?page=$page&order=episode"
+
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = try {
         super.getSearchAnime(page, query, filters)
     } catch (e: HttpException) {
@@ -38,20 +37,17 @@ abstract class AnimeIto : AnimeStream() {
         if (e.code == 404) AnimesPage(emptyList(), false) else throw e
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val url = "$baseUrl/anime/".toHttpUrl().newBuilder().apply {
-            addQueryParameter("page", page.toString())
-            if (query.isNotBlank()) addQueryParameter("keyword", query.trim())
-            filters.forEach { filter ->
-                when (filter) {
-                    is AnimeItoFilters.GenreFilter -> filter.state.filter { it.state }.forEach { addQueryParameter("genre[]", it.slug) }
-                    is AnimeItoFilters.SelectFilter -> filter.selectedValue().takeIf { it.isNotEmpty() }?.let { addQueryParameter(filter.param, it) }
-                    else -> {}
-                }
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String = "$baseUrl/anime/".toHttpUrl().newBuilder().apply {
+        addQueryParameter("page", page.toString())
+        if (query.isNotBlank()) addQueryParameter("keyword", query.trim())
+        filters.forEach { filter ->
+            when (filter) {
+                is AnimeItoFilters.GenreFilter -> filter.state.filter { it.state }.forEach { addQueryParameter("genre[]", it.slug) }
+                is AnimeItoFilters.SelectFilter -> filter.selectedValue().takeIf { it.isNotEmpty() }?.let { addQueryParameter(filter.param, it) }
+                else -> {}
             }
-        }.build()
-        return GET(url, headers)
-    }
+        }
+    }.build().toString()
 
     // ============================== Catalog ===============================
     // Popular/latest use the new catalog layout, search results still use the legacy one.
@@ -122,8 +118,19 @@ abstract class AnimeIto : AnimeStream() {
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val url = getHosterUrl(hoster)
-        return getVideoList(url, hoster.hosterName, hoster.hosterUrl)
+        return getVideoList(url, hoster.hosterName, hoster.hosterUrl).sortVideos()
     }
+
+    // Preferred quality first, then the highest resolution available.
+    override fun List<Video>.sortVideos(): List<Video> {
+        val preferred = preferences.videoSortPref
+        return sortedWith(
+            compareByDescending<Video> { it.videoTitle.contains(preferred, true) }
+                .thenByDescending { qualityRegex.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+        )
+    }
+
+    private val qualityRegex = Regex("""(\d{3,4})p""")
     private val animeitoExtractor by lazy { AnimeItoExtractor(client, headers) }
 
     private suspend fun getVideoList(url: String, name: String, episodeUrl: String): List<Video> = when {
