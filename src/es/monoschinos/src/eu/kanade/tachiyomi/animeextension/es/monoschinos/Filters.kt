@@ -2,8 +2,7 @@ package eu.kanade.tachiyomi.animeextension.es.monoschinos
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
-import keiyoushi.utils.firstInstance
-import okhttp3.HttpUrl
+import keiyoushi.utils.firstInstanceOrNull
 import java.util.Calendar
 
 object Filters {
@@ -14,51 +13,46 @@ object Filters {
         displayName,
         vals.map { it.first }.toTypedArray(),
     ) {
-        fun toQueryPart(name: String) = vals[state].second
-            .takeIf { it.isNotEmpty() }
-            ?.let { "&$name=$it" }
-            ?: ""
+        fun selectedValue(): String? = vals.getOrNull(state)?.second?.takeIf { it.isNotEmpty() }
+    }
 
-        fun applyTo(builder: HttpUrl.Builder, name: String) {
-            vals[state].second
-                .takeIf { it.isNotEmpty() }
-                ?.let { builder.addQueryParameter(name, it) }
+    open class CheckBoxFilterList(
+        name: String,
+        values: List<AnimeFilter.CheckBox>,
+    ) : AnimeFilter.Group<AnimeFilter.CheckBox>(name, values)
+
+    private class CheckBoxVal(
+        name: String,
+        val value: String,
+        state: Boolean = false,
+    ) : AnimeFilter.CheckBox(name, state)
+
+    fun getQueryParameters(filters: AnimeFilterList): List<Pair<String, String>> {
+        if (filters.isEmpty()) return emptyList()
+
+        return buildList {
+            genres(filters).forEach { add("genero[]" to it) }
+
+            filters.firstInstanceOrNull<CategoryFilter>()
+                ?.selectedValue()
+                ?.let { add("categoria" to it) }
+
+            filters.firstInstanceOrNull<YearFilter>()
+                ?.selectedValue()
+                ?.let { add("fecha" to it) }
+
+            filters.firstInstanceOrNull<LetterFilter>()
+                ?.selectedValue()
+                ?.let { add("letra" to it) }
         }
     }
 
-    open class CheckBoxFilterList(name: String, values: List<CheckBox>) : AnimeFilter.Group<AnimeFilter.CheckBox>(name, values)
-
-    private class CheckBoxVal(name: String, state: Boolean = false) : AnimeFilter.CheckBox(name, state)
-
-    internal fun getSearchParameters(filters: AnimeFilterList): FilterSearchParams {
-        if (filters.isEmpty()) return FilterSearchParams()
-        return FilterSearchParams(
-
-            genres(filters).joinToString("") { "&genero[]=$it" } +
-                filters.firstInstance<CategoryFilter>().toQueryPart("categoria") +
-                filters.firstInstance<YearFilter>().toQueryPart("fecha") +
-                filters.firstInstance<LetterFilter>().toQueryPart("letra"),
-        )
-    }
-
-    internal fun applyTo(builder: HttpUrl.Builder, filters: AnimeFilterList) {
-        genres(filters).forEach { builder.addQueryParameter("genero[]", it) }
-        filters.firstInstance<CategoryFilter>().applyTo(builder, "categoria")
-        filters.firstInstance<YearFilter>().applyTo(builder, "fecha")
-        filters.firstInstance<LetterFilter>().applyTo(builder, "letra")
-    }
-
     private fun genres(filters: AnimeFilterList): List<String> {
-        val group = filters.firstInstance<GenresFilter>()
+        val group = filters.firstInstanceOrNull<GenresFilter>() ?: return emptyList()
+
         return group.state
             .filter { it.state }
-            .mapNotNull { checkbox -> FiltersData.GENRES.find { it.first == checkbox.name }?.second }
-    }
-
-    private fun String.changePrefix() = this.takeIf { it.startsWith("&") }?.let { this.replaceFirst("&", "?") } ?: ""
-
-    class FilterSearchParams(val filter: String = "") {
-        fun getQuery() = filter.changePrefix()
+            .mapNotNull { (it as? CheckBoxVal)?.value }
     }
 
     val FILTER_LIST get() = AnimeFilterList(
@@ -69,7 +63,11 @@ object Filters {
         LetterFilter(),
     )
 
-    class GenresFilter : CheckBoxFilterList("Género", FiltersData.GENRES.map { CheckBoxVal(it.first) })
+    class GenresFilter :
+        CheckBoxFilterList(
+            "Género",
+            FiltersData.GENRES.map { CheckBoxVal(it.first, it.second) },
+        )
 
     class CategoryFilter : QueryPartFilter("Categoría", FiltersData.CATEGORIES)
 
@@ -78,7 +76,6 @@ object Filters {
     class LetterFilter : QueryPartFilter("Letra", FiltersData.LETTERS)
 
     private object FiltersData {
-
         val CATEGORIES = arrayOf(
             Pair("Todos", ""),
             Pair("Anime", "anime"),
@@ -96,20 +93,43 @@ object Filters {
 
         val YEARS: Array<Pair<String, String>> = buildList {
             add("Todos" to "")
+
             val maxYear = Calendar.getInstance().get(Calendar.YEAR).coerceAtLeast(2026)
-            for (year in maxYear downTo 1982) add(year.toString() to year.toString())
+
+            for (year in maxYear downTo 1982) {
+                add(year.toString() to year.toString())
+            }
         }.toTypedArray()
 
         val LETTERS = arrayOf(
             Pair("Todas", ""),
             Pair("#", "09"),
-            Pair("A", "A"), Pair("B", "B"), Pair("C", "C"), Pair("D", "D"),
-            Pair("E", "E"), Pair("F", "F"), Pair("G", "G"), Pair("H", "H"),
-            Pair("I", "I"), Pair("J", "J"), Pair("K", "K"), Pair("L", "L"),
-            Pair("M", "M"), Pair("N", "N"), Pair("O", "O"), Pair("P", "P"),
-            Pair("Q", "Q"), Pair("R", "R"), Pair("S", "S"), Pair("T", "T"),
-            Pair("U", "U"), Pair("V", "V"), Pair("W", "W"), Pair("X", "X"),
-            Pair("Y", "Y"), Pair("Z", "Z"),
+            Pair("A", "A"),
+            Pair("B", "B"),
+            Pair("C", "C"),
+            Pair("D", "D"),
+            Pair("E", "E"),
+            Pair("F", "F"),
+            Pair("G", "G"),
+            Pair("H", "H"),
+            Pair("I", "I"),
+            Pair("J", "J"),
+            Pair("K", "K"),
+            Pair("L", "L"),
+            Pair("M", "M"),
+            Pair("N", "N"),
+            Pair("O", "O"),
+            Pair("P", "P"),
+            Pair("Q", "Q"),
+            Pair("R", "R"),
+            Pair("S", "S"),
+            Pair("T", "T"),
+            Pair("U", "U"),
+            Pair("V", "V"),
+            Pair("W", "W"),
+            Pair("X", "X"),
+            Pair("Y", "Y"),
+            Pair("Z", "Z"),
         )
 
         val GENRES = arrayOf(
