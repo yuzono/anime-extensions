@@ -32,7 +32,13 @@ class WorkuploadExtractor(private val client: OkHttpClient, private val headers:
             ?.url
             ?.takeIf { it.startsWith("http") }
             ?: return emptyList()
-        return listOf(Video(videoUrl = download, videoTitle = title, headers = headers))
+        // The file is only served to the session that opened its page; the player has no cookies of its own.
+        val cookies = client.cookieJar.loadForRequest(download.toHttpUrl()).joinToString("; ") { "${it.name}=${it.value}" }
+        val videoHeaders = headers.newBuilder()
+            .set("Cookie", cookies)
+            .set("Referer", url)
+            .build()
+        return listOf(Video(videoUrl = download, videoTitle = title, headers = videoHeaders))
     }
 
     private fun isChallenge(html: String) = "Checking that you are not a robot" in html || """url: "/puzzle"""" in html
