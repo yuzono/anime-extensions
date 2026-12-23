@@ -51,6 +51,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import org.jsoup.parser.Parser
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -352,6 +353,14 @@ abstract class WitAnime :
         return streamWishExtractor.videosFromUrl(url) { quality -> "$title - $quality" }
     }
 
+    // The player page holds the direct link, escaped for HTML and JSON.
+    private suspend fun pageVideos(url: String, title: String): List<Video> {
+        val page = Parser.unescapeEntities(client.get(url, headers, CacheControl.FORCE_NETWORK).use { it.body.string() }, false)
+            .replace("\\/", "/")
+        val videoUrl = MP4_REGEX.find(page)?.value ?: return emptyList()
+        return listOf(Video(videoUrl = videoUrl, videoTitle = title, headers = headers))
+    }
+
     private suspend fun extractVideos(url: String, title: String): List<Video> {
         val host = url.toHttpUrl().host
         return when {
@@ -372,6 +381,9 @@ abstract class WitAnime :
             "dailymotion" in host || "dai.ly" in host -> dailymotionExtractor.videosFromUrl(url)
             "uqload" in host -> uqloadExtractor.videosFromUrl(url)
             "drive.google" in host -> GOOGLE_DRIVE_ID_REGEX.find(url)?.groupValues?.get(1)?.let { googleDriveExtractor.videosFromUrl(it, title) }.orEmpty()
+            // Downloads link to the file page, which has the same id as the player page.
+            "rakufy" in host -> pageVideos(url.replace("/f/", "/e/"), title)
+            "soraplay" in host -> pageVideos(url, title)
             "streamtape" in host -> streamtapeExtractor.videosFromUrl(url)
             ".m3u8" in url -> playlistUtils.extractFromHls(url, "$baseUrl/", videoNameGen = { "$title - $it" })
             ".zip" in url -> emptyList()
@@ -426,6 +438,7 @@ abstract class WitAnime :
         private val TOKEN_REGEX = Regex("""[a-f0-9]{64}""")
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""")
         private val DOOD_REGEX = Regex("""dood|ds2play|d000d""")
+        private val MP4_REGEX = Regex("""https?://[^\s"'<>]+\.mp4[^\s"'<>]*""")
         private val GOOGLE_DRIVE_ID_REGEX = Regex("""(?:/d/|[?&]id=)([\w-]+)""")
         private val QUALITY_RESOLUTION = mapOf("4K" to 2160, "FHD" to 1080, "HD" to 720, "SD" to 480)
 
