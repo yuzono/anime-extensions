@@ -216,7 +216,7 @@ abstract class WatchAnimeZ :
     /** The site's MAMA server, or Selfhost 2, which plays MAMA's HD-2 file, when MAMA has nothing. */
     private suspend fun findFlixCloud(id: Int, number: Int): List<Hoster> {
         val servers = tolerate { client.get("$MAMA_URL/$id/$number").parseAs<FlixCloudServers>() }
-        val hosters = servers.getOrNull()?.run { sub.map { it.toHoster("Sub") } + dub.map { it.toHoster("Dub") } }.orEmpty()
+        val hosters = servers.getOrNull()?.run { sub.mapNotNull { it.toHoster("Sub") } + dub.mapNotNull { it.toHoster("Dub") } }.orEmpty()
         if (hosters.isNotEmpty()) return hosters.distinctBy { it.hosterName }
 
         val page = client.get("$SELFHOST_URL/$id/$number").use { it.body.string() }
@@ -225,7 +225,8 @@ abstract class WatchAnimeZ :
         return listOfNotNull(embedUrl?.let { Hoster(hosterUrl = "$it?v=2", hosterName = SERVER_FLIXCLOUD_MULTI) })
     }
 
-    private fun FlixCloudServer.toHoster(audio: String): Hoster {
+    private fun FlixCloudServer.toHoster(audio: String): Hoster? {
+        if (!FLIXCLOUD_REGEX.matchesAt(dataLink, 0)) return null
         val url = dataLink.toHttpUrl().newBuilder()
         // A file has both languages, and starts with the original one.
         if (audio == "Dub") url.setQueryParameter("a", "1")
@@ -293,8 +294,12 @@ abstract class WatchAnimeZ :
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val server = preferredServer
-        return sortedByDescending { it.hosterName.startsWith(server) }
+        return sortedByDescending { it.isServer(server) }
     }
+
+    // Selfhost 2 has the HD-2 file with all its audio languages, so it stands in for both HD-2 servers.
+    private fun Hoster.isServer(server: String) = hosterName.startsWith(server) ||
+        (hosterName == SERVER_FLIXCLOUD_MULTI && server.startsWith(SERVER_FLIXCLOUD_HD2))
 
     private val preferredServer get() = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
 
@@ -306,7 +311,7 @@ abstract class WatchAnimeZ :
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val videos = getVideos(hoster)
-        if (!hoster.hosterName.startsWith(preferredServer)) return videos
+        if (!hoster.isServer(preferredServer)) return videos
         // Without a preferred video the app waits for every server before it plays
         return videos.sortVideos().mapIndexed { index, video -> if (index == 0) video.copy(preferred = true) else video }
     }
@@ -444,17 +449,18 @@ abstract class WatchAnimeZ :
         private const val SERVER_DUB = "MegaPlay (Dub)"
         private const val SERVER_FLIXCLOUD = "FlixCloud"
         private const val SERVER_FLIXCLOUD_HARDSUB = "$SERVER_FLIXCLOUD (Hard Sub)"
-        private const val SERVER_FLIXCLOUD_MULTI = "$SERVER_FLIXCLOUD HD-2 (Multi Audio)"
+        private const val SERVER_FLIXCLOUD_HD2 = "$SERVER_FLIXCLOUD HD-2"
+        private const val SERVER_FLIXCLOUD_MULTI = "$SERVER_FLIXCLOUD_HD2 (Multi Audio)"
         private const val SERVER_VOE = "VOE"
         private const val SERVER_HINDI = "Blakite (Hindi Dub)"
         private val SERVERS = listOf(
             SERVER_SUB,
             SERVER_DUB,
             "$SERVER_FLIXCLOUD HD-1 (Sub)",
-            "$SERVER_FLIXCLOUD HD-2 (Sub)",
+            "$SERVER_FLIXCLOUD_HD2 (Sub)",
             SERVER_FLIXCLOUD_HARDSUB,
             "$SERVER_FLIXCLOUD HD-1 (Dub)",
-            "$SERVER_FLIXCLOUD HD-2 (Dub)",
+            "$SERVER_FLIXCLOUD_HD2 (Dub)",
             SERVER_VOE,
             SERVER_HINDI,
         )
