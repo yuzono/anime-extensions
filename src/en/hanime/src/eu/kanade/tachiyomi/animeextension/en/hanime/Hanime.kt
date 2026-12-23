@@ -456,6 +456,7 @@ abstract class Hanime :
                 }
         }
     }.onFailure { e ->
+        if (e is kotlinx.coroutines.CancellationException) throw e
         Log.w(TAG, "fetchRelayVideos() failed for '$slug': ${e.javaClass.simpleName}: ${e.message}")
     }.getOrDefault(emptyList())
 
