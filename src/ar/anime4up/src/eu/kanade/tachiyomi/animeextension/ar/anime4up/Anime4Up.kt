@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.ar.anime4up
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
+import aniyomi.lib.foursharedextractor.FourSharedExtractor
 import aniyomi.lib.gdriveplayerextractor.GdrivePlayerExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
@@ -10,7 +11,6 @@ import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.vidbomextractor.VidBomExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
-import eu.kanade.tachiyomi.animeextension.ar.anime4up.extractors.SharedExtractor
 import eu.kanade.tachiyomi.animeextension.ar.anime4up.extractors.VidYardExtractor
 import eu.kanade.tachiyomi.animeextension.ar.anime4up.extractors.VnxPlayerExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -207,7 +207,7 @@ abstract class Anime4Up :
     private val gdriveplayerExtractor by lazy { GdrivePlayerExtractor(client) }
     private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
     private val okruExtractor by lazy { OkruExtractor(client) }
-    private val sharedExtractor by lazy { SharedExtractor(client) }
+    private val sharedExtractor by lazy { FourSharedExtractor(client) }
     private val streamwishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val vidbomExtractor by lazy { VidBomExtractor(client) }
     private val vidyardExtractor by lazy { VidYardExtractor(client, headers) }
@@ -238,7 +238,7 @@ abstract class Anime4Up :
 
         url.contains("voe") -> voeExtractor.videosFromUrl(url)
 
-        url.contains("shared") -> listOfNotNull(sharedExtractor.videosFromUrl(url))
+        url.contains("shared") -> sharedExtractor.videosFromUrl(url, headers)
 
         DOOD_REGEX.containsMatchIn(url) -> doodExtractor.videosFromUrl(url, "Dood mirror")
 

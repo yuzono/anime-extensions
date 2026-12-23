@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.es.legionanime
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
+import aniyomi.lib.mediafireextractor.MediaFireExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
@@ -10,7 +11,6 @@ import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.youruploadextractor.YourUploadExtractor
 import eu.kanade.tachiyomi.animeextension.es.legionanime.extractors.JkanimeExtractor
-import eu.kanade.tachiyomi.animeextension.es.legionanime.extractors.MediaFireExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -290,7 +290,7 @@ abstract class LegionAnime :
 
     private suspend fun parseExtractors(url: String, server: String): List<Video> = when {
         url.contains("streamwish") -> StreamWishExtractor(client, headers).videosFromUrl(url, prefix = "StreamWish")
-        url.contains("mediafire") -> listOfNotNull(MediaFireExtractor(client).getVideoFromUrl(url, server))
+        url.contains("mediafire") -> MediaFireExtractor(client, headers).videosFromUrl(url, "$server-MediaFire")
         url.contains("streamtape") -> listOfNotNull(StreamTapeExtractor(client).videoFromUrl(url, server))
         url.contains("jkanime") -> listOfNotNull(JkanimeExtractor(client).getDesuFromUrl(url))
         url.contains("/stream/amz.php?") -> {

@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Animerco"
-    versionCode = 64
+    versionCode = 69
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -21,6 +21,7 @@ dependencies {
     implementation(project(":lib:gdriveplayerextractor"))
     implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:doodextractor"))
+    implementation(project(":lib:foursharedextractor"))
     implementation(project(":lib:vidbomextractor"))
     implementation(project(":lib:mp4uploadextractor"))
     implementation(project(":lib:streamwishextractor"))

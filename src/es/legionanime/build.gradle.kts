@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "LegionAnime"
-    versionCode = 54
+    versionCode = 58
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -23,5 +23,6 @@ dependencies {
     implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:okruextractor"))
     implementation(project(":lib:doodextractor"))
+    implementation(project(":lib:mediafireextractor"))
     implementation(project(":lib:streamwishextractor"))
 }

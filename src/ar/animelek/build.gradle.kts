@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimeLek"
-    versionCode = 44
+    versionCode = 46
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -20,5 +20,6 @@ dependencies {
     implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:okruextractor"))
     implementation(project(":lib:doodextractor"))
+    implementation(project(":lib:foursharedextractor"))
     implementation(project(":lib:vidbomextractor"))
 }
