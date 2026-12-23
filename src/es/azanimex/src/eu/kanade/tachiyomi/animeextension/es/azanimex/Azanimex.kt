@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.es.azanimex
 
+import aniyomi.lib.mediafireextractor.MediaFireExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -37,6 +38,8 @@ abstract class Azanimex : AniSource() {
     private val noRedirectClient: OkHttpClient by lazy {
         client.newBuilder().followRedirects(false).build()
     }
+
+    private val mediaFireExtractor by lazy { MediaFireExtractor(client, headers) }
 
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage = getSearchAnime(page, "", AnimeFilterList())
@@ -317,13 +320,13 @@ abstract class Azanimex : AniSource() {
         Hoster(hosterUrl = it.url, hosterName = it.host, internalData = it.host)
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val videoUrl = when (hoster.internalData) {
-            FIRELOAD -> fireloadVideoUrl(hoster.hosterUrl)
-            MEDIAFIRE -> mediaFireVideoUrl(hoster.hosterUrl)
-            else -> null
-        } ?: return emptyList()
-        return listOf(Video(videoUrl = videoUrl, videoTitle = hoster.hosterName, preferred = true))
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = when (hoster.internalData) {
+        FIRELOAD -> fireloadVideoUrl(hoster.hosterUrl)?.let {
+            listOf(Video(videoUrl = it, videoTitle = hoster.hosterName, preferred = true))
+        }.orEmpty()
+        MEDIAFIRE -> mediaFireExtractor.videosFromUrl(hoster.hosterUrl, hoster.hosterName)
+            .map { it.copy(preferred = true) }
+        else -> emptyList()
     }
 
     private suspend fun fireloadVideoUrl(url: String): String? {
@@ -336,17 +339,6 @@ abstract class Azanimex : AniSource() {
             it.header("Location")?.let { location -> it.request.url.resolve(location)?.toString() }
         }
     }
-
-    private suspend fun mediaFireVideoUrl(url: String): String? {
-        val document = client.get(url, CacheControl.FORCE_NETWORK).useAsJsoup()
-        document.mediaFireDirectUrl()?.let { return it }
-        // The button may lead to an intermediate page that starts the download.
-        val next = document.selectFirst("a#downloadButton")?.absUrl("href")?.takeIf { it.isNotEmpty() } ?: return null
-        return client.get(next, CacheControl.FORCE_NETWORK).useAsJsoup().mediaFireDirectUrl()
-    }
-
-    private fun Document.mediaFireDirectUrl(): String? = selectFirst("a#downloadButton")?.absUrl("href")?.takeIf { MEDIAFIRE_DIRECT_REGEX.matches(it) }
-        ?: MEDIAFIRE_DIRECT_REGEX.find(html())?.value
 
     // ============================= Utilities ==============================
     private fun Element.imageUrl(): String? = sequenceOf("data-src", "data-lazy-src", "src")
@@ -393,7 +385,6 @@ abstract class Azanimex : AniSource() {
 
         private val FIRELOAD_NODE_ID_REGEX = Regex("""#nodeId'\)\.val\('(\d+)'\)""")
         private val FIRELOAD_DATA_REGEX = Regex("""window\.Fl\s*=\s*(\{.*?\})""")
-        private val MEDIAFIRE_DIRECT_REGEX = Regex("""https://download\d*\.mediafire\.com/[^'"\s<>]+""")
         private val LEADING_TAG_REGEX = Regex("""^\s*\[[^\]]*\]\s*""")
         private val TRAILING_TAGS_REGEX = Regex("""(\s*\[[^\]]*\])+\s*$""")
         private val EPISODE_NUMBER_REGEX = Regex("""\s-\s(\d+(?:\.\d+)?)(?:v\d+)?$""")

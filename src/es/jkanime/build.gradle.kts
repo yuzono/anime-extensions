@@ -19,6 +19,7 @@ yuzono {
 dependencies {
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:okruextractor"))
+    implementation(project(":lib:mediafireextractor"))
     implementation(project(":lib:megaextractor"))
     implementation(project(":lib:mixdropextractor"))
     implementation(project(":lib:mp4uploadextractor"))

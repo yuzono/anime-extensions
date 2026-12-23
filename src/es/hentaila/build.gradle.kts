@@ -18,6 +18,7 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:burstcloudextractor"))
+    implementation(project(":lib:mediafireextractor"))
     implementation(project(":lib:mp4uploadextractor"))
     implementation(project(":lib:streamwishextractor"))
     implementation(project(":lib:voeextractor"))

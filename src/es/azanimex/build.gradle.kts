@@ -19,3 +19,7 @@ yuzono {
         path("/..*")
     }
 }
+
+dependencies {
+    implementation(project(":lib:mediafireextractor"))
+}

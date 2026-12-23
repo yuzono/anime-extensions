@@ -19,6 +19,7 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:doodextractor"))
+    implementation(project(":lib:foursharedextractor"))
     implementation(project(":lib:gdriveplayerextractor"))
     implementation(project(":lib:mp4uploadextractor"))
     implementation(project(":lib:okruextractor"))

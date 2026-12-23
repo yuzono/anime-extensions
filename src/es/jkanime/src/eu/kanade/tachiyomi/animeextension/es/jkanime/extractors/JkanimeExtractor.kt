@@ -10,11 +10,10 @@ import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
 import okhttp3.FormBody
 import okhttp3.Headers
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 
-/** The site's own players, which sign their stream urls, and Mediafire. */
+/** The site's own players, which sign their stream urls. */
 class JkanimeExtractor(
     private val client: OkHttpClient,
     private val headers: Headers,
@@ -47,21 +46,6 @@ class JkanimeExtractor(
         return video(streamUrl.replace("&amp;", "&"), title)
     }
 
-    suspend fun mediafireVideos(url: String, title: String): List<Video> {
-        val document = page(url, headers)
-        val streamUrl = document.mediafireFile()
-            // The button may lead to a second page, which has the file
-            ?: document.selectFirst("a#downloadButton")?.absUrl("href")?.toHttpUrlOrNull()
-                ?.takeIf { it.host == "mediafire.com" || it.host.endsWith(".mediafire.com") }
-                ?.let { page(it.toString(), headers).mediafireFile() }
-            ?: return emptyList()
-        return video(streamUrl, title)
-    }
-
-    /** The file's link, on the download button or in a script. */
-    private fun Document.mediafireFile() = selectFirst("a#downloadButton")?.absUrl("href")?.takeIf(MEDIAFIRE_FILE_REGEX::matches)
-        ?: MEDIAFIRE_FILE_REGEX.find(html())?.value
-
     private suspend fun page(url: String, headers: Headers): Document = client.get(url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
 
     private fun video(streamUrl: String, title: String) = listOf(Video(videoUrl = streamUrl, videoTitle = title, headers = headers, initialized = true))
@@ -71,7 +55,6 @@ class JkanimeExtractor(
 
     companion object {
         private val STREAM_REGEX = Regex("""['"](https?://[^'"\s]+\.(?:m3u8|mp4)(?:\?[^'"\s]*)?)['"]""")
-        private val MEDIAFIRE_FILE_REGEX = Regex("""https?://download\d*\.mediafire\.com/[^'"\s<>]+""")
         private val D_PLAYER_REGEX = Regex("""url:\s*'(https?://[^']+)'""")
     }
 }
