@@ -43,6 +43,26 @@ data class HitsModel(
 )
 
 /**
+ * Response of the public relay resolver: GET {relay}/api/video/{slug}.
+ * Stream URLs are m3u8 playlists proxied through the relay; the key and
+ * segment URIs inside them are already absolute and proxied as well, so
+ * playback never touches a Cloudflare-protected hanime.tv host.
+ */
+@Serializable
+data class RelayResponse(
+    val streams: List<RelayStream> = emptyList(),
+)
+
+@Serializable
+data class RelayStream(
+    val server: String? = null,
+    val height: Int? = null,
+    val quality: String? = null,
+    val ext: String? = null,
+    val url: String = "",
+)
+
+/**
  * Decrypted payload of the `x-token` returned by POST /api/v11/handshake.
  * Contains preroll (ad) metadata and the HLS sources for the video.
  *

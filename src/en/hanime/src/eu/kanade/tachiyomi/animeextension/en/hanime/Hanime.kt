@@ -425,9 +425,39 @@ abstract class Hanime :
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val slug = extractSlugFromUrl(episode.url)
-        val videos = fetchHandshakeVideos(slug)
+        val videos = fetchVideos(slug)
         return videos.toHosterList()
     }
+
+    /** Relay resolver first (no Cloudflare), handshake as fallback. */
+    private suspend fun fetchVideos(slug: String): List<Video> {
+        val relayVideos = fetchRelayVideos(slug)
+        if (relayVideos.isNotEmpty()) return relayVideos
+        return fetchHandshakeVideos(slug)
+    }
+
+    /**
+     * Fetch streams from the public relay resolver
+     * (GET {RELAY_BASE_URL}/api/video/{slug}). Each stream URL is an m3u8
+     * whose key/segment URIs are absolute relay-proxied URLs, so the
+     * player can play it directly.
+     */
+    private suspend fun fetchRelayVideos(slug: String): List<Video> = runCatching {
+        client.newCall(GET("$RELAY_BASE_URL/api/video/$slug", headers)).await().use { response ->
+            if (!response.isSuccessful) return@use emptyList()
+            response.body.string().parseAs<RelayResponse>().streams
+                .filter { it.url.isNotBlank() }
+                .map { stream ->
+                    Video(
+                        videoUrl = stream.url,
+                        videoTitle = stream.quality ?: "${stream.height ?: "?"}p",
+                        headers = videoHeaders(),
+                    )
+                }
+        }
+    }.onFailure { e ->
+        Log.w(TAG, "fetchRelayVideos() failed for '$slug': ${e.javaClass.simpleName}: ${e.message}")
+    }.getOrDefault(emptyList())
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
@@ -893,6 +923,9 @@ abstract class Hanime :
 
         /** Auth API host for the v11 handshake endpoint. */
         private const val AUTH_BASE_URL = "https://auth.hanime.tv"
+
+        /** Public relay resolver that signs hanime.tv HLS URLs server-side. */
+        private const val RELAY_BASE_URL = "https://hanime-scraper.sapis.workers.dev"
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
