@@ -21,6 +21,7 @@ dependencies {
     implementation(project(":lib:dailymotionextractor"))
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:foursharedextractor"))
+    implementation(project(":lib:googledriveextractor"))
     implementation(project(":lib:mediafireextractor"))
     implementation(project(":lib:megaextractor"))
     implementation(project(":lib:mp4uploadextractor"))
@@ -29,5 +30,6 @@ dependencies {
     implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:streamwishextractor"))
     implementation(project(":lib:universalextractor"))
+    implementation(project(":lib:uqloadextractor"))
     implementation(project(":lib:vidhideextractor"))
 }

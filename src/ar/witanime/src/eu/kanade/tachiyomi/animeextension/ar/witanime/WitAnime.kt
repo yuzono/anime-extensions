@@ -4,6 +4,7 @@ import androidx.preference.PreferenceScreen
 import aniyomi.lib.dailymotionextractor.DailymotionExtractor
 import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.foursharedextractor.FourSharedExtractor
+import aniyomi.lib.googledriveextractor.GoogleDriveExtractor
 import aniyomi.lib.mediafireextractor.MediaFireExtractor
 import aniyomi.lib.megaextractor.MegaExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
@@ -12,6 +13,7 @@ import aniyomi.lib.playlistutils.PlaylistUtils
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
+import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.DotplayExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.GofileExtractor
@@ -105,6 +107,8 @@ abstract class WitAnime :
     private val videasExtractor by lazy { VideasExtractor(client, headers) }
     private val gofileExtractor by lazy { GofileExtractor(client, headers) }
     private val workuploadExtractor by lazy { WorkuploadExtractor(client, headers) }
+    private val uqloadExtractor by lazy { UqloadExtractor(client) }
+    private val googleDriveExtractor by lazy { GoogleDriveExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -254,7 +258,8 @@ abstract class WitAnime :
             EMPTY_BODY,
         ).parseAs<SourcesDto>()
 
-        fun hosters(entries: Map<String, List<SourceDto>>, download: Boolean) = entries
+        // Anikku only starts, or falls back to, a lazy video that is marked preferred.
+        fun hosters(entries: Map<String, List<SourceDto>>, download: Boolean, preferred: Boolean) = entries
             .flatMap { (quality, list) -> list.filter { TOKEN_REGEX.matches(it.token) }.map { quality to it } }
             .groupBy { (_, source) -> serverName(source, download) }
             .map { (name, list) ->
@@ -264,6 +269,7 @@ abstract class WitAnime :
                         Video(
                             videoTitle = "$name - $quality",
                             resolution = QUALITY_RESOLUTION[quality],
+                            preferred = preferred,
                             internalData = TokenData(source.token, download, watchUrl, csrfToken).toJsonString(),
                             initialized = false,
                         )
@@ -271,7 +277,8 @@ abstract class WitAnime :
                 )
             }
 
-        return hosters(sources.streams, false) + hosters(sources.files, true)
+        val streams = hosters(sources.streams, download = false, preferred = true)
+        return streams + hosters(sources.files, download = true, preferred = streams.isEmpty())
     }
 
     private fun serverName(source: SourceDto, download: Boolean) = buildString {
@@ -363,6 +370,8 @@ abstract class WitAnime :
             DOOD_REGEX.containsMatchIn(host) -> doodExtractor.videosFromUrl(url)
             "ok.ru" in host || "odnoklassniki" in host -> okruExtractor.videosFromUrl(url)
             "dailymotion" in host || "dai.ly" in host -> dailymotionExtractor.videosFromUrl(url)
+            "uqload" in host -> uqloadExtractor.videosFromUrl(url)
+            "drive.google" in host -> GOOGLE_DRIVE_ID_REGEX.find(url)?.groupValues?.get(1)?.let { googleDriveExtractor.videosFromUrl(it, title) }.orEmpty()
             "streamtape" in host -> streamtapeExtractor.videosFromUrl(url)
             ".m3u8" in url -> playlistUtils.extractFromHls(url, "$baseUrl/", videoNameGen = { "$title - $it" })
             ".zip" in url -> emptyList()
@@ -405,8 +414,8 @@ abstract class WitAnime :
             default = PREF_SERVER_DEFAULT,
             title = "السيرفر المفضل",
             summary = "%s",
-            entries = listOf("Videa", "Yonaplay", "Hgcloud", "Mp4upload", "Mediafire"),
-            entryValues = listOf("Videa", "Yonaplay", "Hgcloud", "Mp4upload", "Mediafire"),
+            entries = listOf("Videa", "Yonaplay", "Hgcloud", "Mp4upload", "Mega"),
+            entryValues = listOf("Videa", "Yonaplay", "Hgcloud", "Mp4upload", "Mega"),
         )
     }
 
@@ -417,6 +426,7 @@ abstract class WitAnime :
         private val TOKEN_REGEX = Regex("""[a-f0-9]{64}""")
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""")
         private val DOOD_REGEX = Regex("""dood|ds2play|d000d""")
+        private val GOOGLE_DRIVE_ID_REGEX = Regex("""(?:/d/|[?&]id=)([\w-]+)""")
         private val QUALITY_RESOLUTION = mapOf("4K" to 2160, "FHD" to 1080, "HD" to 720, "SD" to 480)
 
         private const val LEGACY_QUALITY_KEY = "preferred_quality"
