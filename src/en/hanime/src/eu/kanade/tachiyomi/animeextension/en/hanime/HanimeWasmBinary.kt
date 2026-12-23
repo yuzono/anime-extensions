@@ -46,6 +46,9 @@ object HanimeWasmBinary {
     /** Maximum number of retry attempts for fetching the WASM binary. */
     private const val MAX_FETCH_RETRIES = 2
 
+    /** Sanity cap for downloaded pages/bundles (legit vendor.js is a few MB). */
+    private const val MAX_BODY_CHARS = 20_000_000
+
     /** Log tag for debug output. */
     private const val TAG = "HanimeWasmBinary"
 
@@ -167,9 +170,9 @@ object HanimeWasmBinary {
         val primaryMatch = primaryPattern.find(html)
         if (primaryMatch != null) {
             val path = primaryMatch.groupValues[1]
-            val resolved = resolveUrl(path)
+            val resolved = resolveUrl(path)?.takeIf(::isHanimeUrl)
             Log.d(TAG, "extractVendorJsUrl: primary pattern matched path: $path, resolved: $resolved")
-            return resolved
+            if (resolved != null) return resolved
         }
         Log.d(TAG, "extractVendorJsUrl: primary vendor.js pattern found no match, trying fallback")
 
@@ -180,13 +183,24 @@ object HanimeWasmBinary {
         Log.d(TAG, "extractVendorJsUrl: fallback pattern found ${fallbackMatches.size} match(es)")
         for (match in fallbackMatches) {
             val path = match.groupValues[1]
-            val resolved = resolveUrl(path) ?: continue
+            val resolved = resolveUrl(path)?.takeIf(::isHanimeUrl) ?: continue
             Log.d(TAG, "extractVendorJsUrl: trying fallback URL: $resolved")
             return resolved
         }
 
         Log.w(TAG, "extractVendorJsUrl: no vendor.js URL found (both primary and fallback patterns exhausted)")
         return null
+    }
+
+    /**
+     * The WASM binary is executed in-process, so its script must come from
+     * hanime.tv itself over https — never from a host the page merely
+     * references.
+     */
+    private fun isHanimeUrl(url: String): Boolean {
+        if (!url.startsWith("https://")) return false
+        val host = runCatching { url.toHttpUrl().host }.getOrNull() ?: return false
+        return host == "hanime.tv" || host == "www.hanime.tv"
     }
 
     private fun resolveUrl(path: String): String? = if (path.startsWith("http")) {
@@ -231,6 +245,7 @@ object HanimeWasmBinary {
             }
             val body = it.body.string()
             if (body.isBlank()) throw WasmExtractionException("Empty vendor.js body for $url")
+            if (body.length > MAX_BODY_CHARS) throw WasmExtractionException("Body too large for $url: ${body.length} chars")
             Log.d(TAG, "fetchPage: response body length = ${body.length} chars for $url")
             body
         }

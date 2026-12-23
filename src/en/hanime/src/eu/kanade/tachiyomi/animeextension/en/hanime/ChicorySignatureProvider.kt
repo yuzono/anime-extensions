@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Signature provider that uses the Chicory WASM runtime to execute
@@ -25,6 +26,9 @@ class ChicorySignatureProvider(
 
     companion object {
         private const val TAG = "ChicorySigProvider"
+
+        /** WASM execution is synchronous and not interruptible; the timeout bounds how long the caller waits for it. */
+        private const val WASM_TIMEOUT_MS = 30_000L
     }
 
     override val name: String = "ChicoryInterpreter"
@@ -153,7 +157,8 @@ class ChicorySignatureProvider(
             }
         }
 
-        return withContext(Dispatchers.Default) {
+        return withTimeoutOrNull(WASM_TIMEOUT_MS) {
+            withContext(Dispatchers.Default) {
             val currentInstance = instance ?: throw SignatureException("WASM instance unavailable — provider may have been closed")
             val currentGlue = glue ?: throw SignatureException("WASM glue unavailable — provider may have been closed")
             Log.d(TAG, "getSignature() — generating signature")
@@ -184,7 +189,8 @@ class ChicorySignatureProvider(
                     )
                 }
             }
-        }
+            }
+        } ?: throw SignatureException("WASM signature generation timed out after ${WASM_TIMEOUT_MS}ms")
     }
 
     /**

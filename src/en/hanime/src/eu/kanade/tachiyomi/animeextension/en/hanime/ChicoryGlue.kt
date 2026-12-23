@@ -151,6 +151,9 @@ class ChicoryGlue {
          */
         fun allocate(value: EmvalValue): Int {
             if (value is EmvalValue.JsUndefined) return 0
+            // A hostile or corrupted binary could allocate handles forever;
+            // legit signature computation needs only a few hundred.
+            check(handles.size <= ChicoryGlue.MAX_HANDLES) { "emval handle table full" }
             val handle = nextHandle.getAndIncrement()
             handles[handle] = value
             return handle
@@ -613,7 +616,8 @@ class ChicoryGlue {
 
             instance.memory().writeI32(timezonePtr, jsOffsetMinutes)
             instance.memory().writeI32(dstPtr, jsOffsetMinutes)
-            instance.memory().writeCString(tznamePtr, java.util.TimeZone.getDefault().id ?: "UTC")
+            val tzName = java.util.TimeZone.getDefault().id ?: "UTC"
+            instance.memory().writeCString(tznamePtr, if (tznameLen > 0) tzName.take(tznameLen - 1) else "")
 
             null
         }
@@ -706,5 +710,8 @@ class ChicoryGlue {
 
         /** Maximum signature string length to prevent infinite loops on corrupted memory. */
         private const val MAX_SIGNATURE_LENGTH = 32
+
+        /** Maximum live emval handles; allocation beyond this fails the WASM call. */
+        private const val MAX_HANDLES = 10_000
     }
 }

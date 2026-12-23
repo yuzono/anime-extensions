@@ -547,7 +547,7 @@ abstract class Hanime :
                 val handshakePayload = HandshakeCipher.open(xToken).parseAs<HandshakePayload>()
                 val playerHeaders = videoHeaders()
                 handshakePayload.sources
-                    .filter { it.kind == "normal" && it.src.isNotBlank() }
+                    .filter { it.kind == "normal" && it.src.isNotBlank() && !it.src.startsWith("http://") }
                     .parallelFlatMap { stream ->
                         val streamUrl = resolveSourceUrl(stream.src)
                         runCatching {
@@ -574,7 +574,13 @@ abstract class Hanime :
             }
     }
 
-    private fun resolveSourceUrl(src: String): String = if (src.startsWith("http")) src else baseUrl.trimEnd('/') + src
+    // Server-supplied sources: https absolutes and hanime-relative paths only;
+    // http absolutes are dropped at the filter in fetchHandshakeVideos.
+    private fun resolveSourceUrl(src: String): String = when {
+        src.startsWith("https://") -> src
+        src.startsWith("//") -> "https:$src"
+        else -> baseUrl.trimEnd('/') + src
+    }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
