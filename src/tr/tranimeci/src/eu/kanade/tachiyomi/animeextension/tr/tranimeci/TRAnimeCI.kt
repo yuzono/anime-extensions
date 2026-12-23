@@ -1,143 +1,211 @@
 package eu.kanade.tachiyomi.animeextension.tr.tranimeci
 
-import eu.kanade.tachiyomi.animeextension.tr.tranimeci.TRAnimeCIFilters.CountryFilter
-import eu.kanade.tachiyomi.animeextension.tr.tranimeci.TRAnimeCIFilters.GenresFilter
-import eu.kanade.tachiyomi.animeextension.tr.tranimeci.TRAnimeCIFilters.SeasonFilter
-import eu.kanade.tachiyomi.animeextension.tr.tranimeci.TRAnimeCIFilters.StudioFilter
-import eu.kanade.tachiyomi.animeextension.tr.tranimeci.TRAnimeCIFilters.TypeFilter
-import eu.kanade.tachiyomi.animesource.model.AnimeFilter
+import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
-import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
-import eu.kanade.tachiyomi.multisrc.animestream.AnimeStreamFilters
+import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
-import keiyoushi.utils.tryParse
-import keiyoushi.utils.useAsJsoup
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.extractNextJs
+import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import okhttp3.CacheControl
+import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
-import org.jsoup.nodes.Element
-import java.text.SimpleDateFormat
-import java.util.Locale
 
 @Source
-abstract class TRAnimeCI : AnimeStream() {
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(ShittyProtectionInterceptor(network.client))
+abstract class TRAnimeCI :
+    AniSource(),
+    ConfigurableAnimeSource {
 
-    override fun headersBuilder() = super.headersBuilder().add("Referer", "$baseUrl/")
+    override val supportsLatest = true
 
-    override val animeListUrl = "$baseUrl/search"
+    private val preferences by getPreferencesLazy()
 
-    override val dateFormatter by lazy {
-        SimpleDateFormat("dd MMMM yyyy", Locale("tr"))
-    }
+    @Volatile
+    private var catalogFilters: CatalogFiltersDto? = null
 
-    // ============================== Popular ===============================
-    override fun popularAnimeUrl(page: Int) = baseUrl
+    override fun headersBuilder() = super.headersBuilder().set("Referer", "$baseUrl/")
 
-    override fun popularAnimeSelector() = "div.releases:contains(Populer) + div.listupd a.tip"
-
-    override fun popularAnimeNextPageSelector() = null
-
-    // =============================== Latest ===============================
-    override fun latestUpdatesUrl(page: Int) = "$baseUrl/index?page=$page"
-
-    override fun latestUpdatesSelector() = "div.releases:contains(Son Güncellenenler) ~ div.listupd a.tip"
-
-    override fun latestUpdatesFromElement(element: Element) = searchAnimeFromElement(element).apply {
-        // Convert episode url to anime url
-        url = "/series$url".replace("/video", "").substringBefore("-bolum").substringBeforeLast("-")
-    }
-
-    override fun latestUpdatesNextPageSelector() = "div.hpage > a:last-child[href]"
-
-    // =============================== Search ===============================
-    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
-        val params = TRAnimeCIFilters.getSearchParameters(filters)
-        val url = "$animeListUrl?${params.genres}".toHttpUrl().newBuilder()
-            .addIfNotBlank("country[]", params.country)
-            .addIfNotBlank("season[]", params.season)
-            .addIfNotBlank("format[]", params.type)
-            .addIfNotBlank("studio[]", params.studio)
-            .addIfNotBlank("name", query)
+    // The CDN only answers requests that look like the site's own player.
+    private val videoHeaders: Headers
+        get() = headersBuilder()
+            .set("Origin", baseUrl)
+            .set("Sec-Fetch-Dest", "video")
+            .set("Sec-Fetch-Mode", "cors")
+            .set("Sec-Fetch-Site", "cross-site")
             .build()
 
-        return url.toString()
+    // ============================== Popular ===============================
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = getSearchAnime(page, "", AnimeFilterList())
+
+    // =============================== Latest ===============================
+
+    // The newest episodes are a single page.
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        val document = client.get("$baseUrl/yeni").use { it.asJsoup() }
+        return AnimesPage(document.animeList(), false)
     }
 
-    override fun searchAnimeSelector() = "div.advancedsearch a.tip"
+    // =============================== Search ===============================
 
-    override fun searchAnimeNextPageSelector() = null
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val link = query.toHttpUrlOrNull()
+        if (link != null && link.host == baseUrl.toHttpUrl().host) {
+            return AnimesPage(listOf(getAnimeByLink(link)), false)
+        }
 
-    // ============================== Filters ===============================
-    override val filtersSelector = "div.filter.dropdown > ul"
+        val url = "$baseUrl/anime".toHttpUrl().newBuilder().apply {
+            if (query.isNotBlank()) addQueryParameter("q", query.trim())
+            filters.filterIsInstance<UrlFilter>().forEach { it.addTo(this) }
+            if (page > 1) addQueryParameter("page", page.toString())
+        }.build()
 
-    override fun getFilterList(): AnimeFilterList = if (AnimeStreamFilters.filterInitialized()) {
-        AnimeFilterList(
-            GenresFilter("Tür"),
-            AnimeFilter.Separator(),
-            CountryFilter("Ülke"),
-            SeasonFilter("Mevsim"),
-            TypeFilter("Tip"),
-            StudioFilter("Studio"),
+        val document = client.get(url).use { it.asJsoup() }
+        document.extractNextJs<CatalogFiltersDto>()?.let { catalogFilters = it }
+        return AnimesPage(
+            // A search without results has no list on the page.
+            animes = document.animeList(),
+            hasNextPage = document.extractNextJs<PaginationDto>()?.hasNextPage ?: false,
         )
-    } else {
-        AnimeFilterList(AnimeFilter.Header(filtersMissingWarning))
     }
+
+    private suspend fun getAnimeByLink(link: HttpUrl): SAnime {
+        val slug = link.pathSegments.getOrNull(1)?.takeIf(String::isNotEmpty)
+        val animeSlug = when (link.pathSegments.first().takeIf { slug != null }) {
+            "anime", "series" -> slug!!
+            "video" -> getPlayer("/video/$slug").slug
+            else -> throw Exception("Desteklenmeyen bağlantı")
+        }
+        return getDetails(animePath(animeSlug)).toSAnime(baseUrl).apply { initialized = true }
+    }
+
+    private fun Document.animeList(): List<SAnime> = extractNextJs<List<JsonElement>>(::isCardList)
+        .orEmpty()
+        .mapNotNull { it.cardAnime()?.parseAs<AnimeDto>()?.toSAnime(baseUrl) }
+        .distinctBy { it.url }
+
+    private fun isCardList(element: JsonElement): Boolean {
+        val anime = (element as? JsonArray)?.firstOrNull()?.cardAnime() ?: return false
+        return "id" in anime && "title" in anime && "image" in anime
+    }
+
+    // A card is a React element: ["$", type, key, {"anime": {...}}]
+    private fun JsonElement.cardAnime(): JsonObject? {
+        val props = (this as? JsonArray)?.getOrNull(3) as? JsonObject
+        return props?.get("anime") as? JsonObject
+    }
+
+    override fun getFilterList(): AnimeFilterList = buildFilterList(catalogFilters)
 
     // =========================== Anime Details ============================
-    override val animeDetailsSelector = "div.infox"
-    override val animeStatusText = "Durum"
-    override val animeTitleSelector = ".entry-title"
 
-    override fun parseStatus(statusString: String?): Int = when (statusString?.trim()?.lowercase()) {
-        "tamamlandı" -> SAnime.COMPLETED
-        "devam ediyor" -> SAnime.ONGOING
-        else -> SAnime.UNKNOWN
+    override fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url.replaceFirst("/series/", "/anime/")
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val details = getDetails(anime.url)
+        return SAnimeUpdate(
+            // The site renamed some slugs, but the entry has to keep its url.
+            anime = if (fetchDetails) details.toSAnime(baseUrl).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) details.toEpisodeList() else episodes,
+        )
     }
 
-    // ============================== Episodes ==============================
-    override fun episodeListParse(document: Document) = super.episodeListParse(document).reversed()
-
-    override fun episodeFromElement(element: Element) = SEpisode.create().apply {
-        setUrlWithoutDomain(element.attr("abs:href"))
-        val epNum = element.selectFirst(".epl-title")!!.text()
-            .substringBefore(".")
-            .substringBefore(" ")
-            .toIntOrNull() ?: 1 // Int because of the episode name, a Float would render with more zeros.
-
-        name = "Bölüm $epNum"
-        episode_number = epNum.toFloat()
-
-        date_upload = element.selectFirst(".epl-date")?.text().let { dateFormatter.tryParse(it) }
+    private suspend fun getDetails(animeUrl: String): DetailsDto {
+        val url = baseUrl + animeUrl.replaceFirst("/series/", "/anime/")
+        return client.get(url).extractNextJs<DetailsDto> {
+            it is JsonObject && "slug" in it && "seasons" in it && "episodes" in it
+        } ?: throw Exception("Anime bilgileri bulunamadı")
     }
 
-    // ============================ Video Links =============================
+    // =============================== Videos ===============================
+
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val doc = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
-        val script = doc.selectFirst("script:containsData(let video_source)")!!.data()
-        return script.substringAfter("[").substringBefore("]")
-            .split("{")
-            .drop(1)
-            .map {
-                val quality = it.substringAfter("name\":\"").substringBefore('"')
-                val url = it.substringAfter("url\":\"").substringBefore('"')
-                Video(videoUrl = url, videoTitle = quality, headers = headers)
+        val player = getPlayer(episode.url)
+        if (player.activeEpisode.locked) throw Exception("Bu bölüm şimdilik yalnızca VIP üyelere açık")
+
+        val url = "$baseUrl/api/video/episode-data".toHttpUrl().newBuilder()
+            .addPathSegment(player.id)
+            .addQueryParameter("episode", player.activeEpisode.numberText)
+            .addQueryParameter("n", player.sourcesNonce)
+            .build()
+        val apiHeaders = headersBuilder().set("Referer", getEpisodeUrl(episode)).build()
+        val sources = client.get(url, apiHeaders, CacheControl.FORCE_NETWORK).parseAs<EpisodeDataDto>().activeEpisode
+
+        val subtitles = sources.subtitleSources.map { Track(it.url, it.label) }
+        // Every quality lists the same file on several servers.
+        return sources.videoSources
+            .flatMap { source -> source.urls.map { source.quality to it } }
+            .groupBy { (_, videoUrl) -> videoUrl.toHttpUrl().host }
+            .values
+            .mapIndexed { index, files ->
+                Hoster(
+                    hosterName = "Sunucu ${index + 1}",
+                    videoList = files.map { (quality, videoUrl) ->
+                        Video(
+                            videoUrl = videoUrl,
+                            videoTitle = quality,
+                            resolution = quality.filter(Char::isDigit).toIntOrNull(),
+                            headers = videoHeaders,
+                            subtitleTracks = subtitles,
+                            initialized = true,
+                        )
+                    }.sortVideos(),
+                )
             }
-            .toHosterList()
     }
 
-    // ============================= Utilities ==============================
-    private fun HttpUrl.Builder.addIfNotBlank(query: String, value: String) = apply {
-        if (value.isNotBlank()) {
-            addQueryParameter(query, value)
-        }
+    // The nonce expires, so never take the page from the cache.
+    private suspend fun getPlayer(episodeUrl: String): PlayerDto = client
+        .get(baseUrl + episodeUrl, headers, CacheControl.FORCE_NETWORK)
+        .extractNextJs<PlayerDto> { it is JsonObject && "sourcesNonce" in it && "activeEpisode" in it }
+        ?: throw Exception("Video oynatıcı bulunamadı")
+
+    override fun List<Video>.sortVideos(): List<Video> {
+        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
+        return sortedWith(
+            compareByDescending<Video> { it.videoTitle == quality }.thenByDescending { it.resolution ?: 0 },
+        )
+    }
+
+    // ============================== Settings ==============================
+
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        screen.addListPreference(
+            key = PREF_QUALITY_KEY,
+            default = PREF_QUALITY_DEFAULT,
+            title = "Tercih edilen kalite",
+            summary = "%s",
+            entries = PREF_QUALITY_VALUES,
+            entryValues = PREF_QUALITY_VALUES,
+        )
+    }
+
+    companion object {
+        // The key and default the extension used on its former theme.
+        private const val PREF_QUALITY_KEY = "preferred_quality"
+        private const val PREF_QUALITY_DEFAULT = "720p"
+        private val PREF_QUALITY_VALUES = listOf("1080p", "720p", "480p")
     }
 }
