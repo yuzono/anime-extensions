@@ -1,0 +1,94 @@
+package eu.kanade.tachiyomi.animeextension.ar.witanime.extractors
+
+import eu.kanade.tachiyomi.animesource.model.Video
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.utils.parseAs
+import kotlinx.serialization.Serializable
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.security.MessageDigest
+
+/** Resolves public Gofile folders through a guest account and the website token. */
+class GofileExtractor(private val client: OkHttpClient, private val headers: Headers) {
+
+    suspend fun videosFromUrl(url: String, title: String): List<Video> {
+        val contentId = url.toHttpUrl().pathSegments.lastOrNull { it.isNotEmpty() } ?: return emptyList()
+        val userAgent = headers["User-Agent"].orEmpty()
+        val token = client.post("$API_URL/accounts", headers, EMPTY_BODY).parseAs<AccountResponse>().data?.token
+            ?.takeIf { it.isNotEmpty() } ?: return emptyList()
+
+        val apiHeaders = headers.newBuilder()
+            .set("Accept", "application/json")
+            .set("Accept-Language", DEFAULT_LANGUAGE)
+            .set("Authorization", "Bearer $token")
+            .set("X-Website-Token", websiteToken(userAgent, DEFAULT_LANGUAGE, token))
+            .set("X-BL", DEFAULT_LANGUAGE)
+            .build()
+        val folder = client.get(
+            "$API_URL/contents/$contentId?page=1&pageSize=100&sortField=name&sortDirection=1",
+            apiHeaders,
+        ).parseAs<ContentsResponse>().data ?: return emptyList()
+
+        val files = when (folder.type) {
+            "file" -> listOf(folder)
+            else -> folder.children.values.toList()
+        }
+        val downloadHeaders = headers.newBuilder()
+            .set("Cookie", "accountToken=$token")
+            .set("Referer", "https://gofile.io/")
+            .build()
+        return files.mapNotNull { file ->
+            val link = file.link?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+            if (!file.isVideo()) return@mapNotNull null
+            Video(videoUrl = link, videoTitle = title, headers = downloadHeaders)
+        }
+    }
+
+    private fun websiteToken(userAgent: String, language: String, token: String): String {
+        val window = System.currentTimeMillis() / 1000 / WINDOW_SECONDS
+        val payload = "$userAgent::$language::$token::$window::$SALT"
+        return MessageDigest.getInstance("SHA-256").digest(payload.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun ContentData.isVideo(): Boolean {
+        val mime = mimetype.orEmpty()
+        val filename = name.orEmpty()
+        return mime.startsWith("video/") || VIDEO_EXTENSIONS.any { filename.endsWith(it, ignoreCase = true) }
+    }
+
+    @Serializable
+    private class AccountResponse(
+        val data: AccountData? = null,
+    )
+
+    @Serializable
+    private class AccountData(
+        val token: String = "",
+    )
+
+    @Serializable
+    private class ContentsResponse(
+        val data: ContentData? = null,
+    )
+
+    @Serializable
+    private class ContentData(
+        val type: String = "",
+        val name: String? = null,
+        val mimetype: String? = null,
+        val link: String? = null,
+        val children: Map<String, ContentData> = emptyMap(),
+    )
+
+    companion object {
+        private const val API_URL = "https://api.gofile.io"
+        private const val SALT = "12af056dacea0b"
+        private const val WINDOW_SECONDS = 14400
+        private const val DEFAULT_LANGUAGE = "en-US"
+        private val EMPTY_BODY = ByteArray(0).toRequestBody()
+        private val VIDEO_EXTENSIONS = listOf(".mp4", ".mkv", ".webm", ".m3u8")
+    }
+}

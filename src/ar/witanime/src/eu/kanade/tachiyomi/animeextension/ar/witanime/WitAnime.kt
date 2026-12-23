@@ -14,6 +14,7 @@ import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.DotplayExtractor
+import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.GofileExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.VideaExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.VideasExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.YonaplayExtractor
@@ -99,6 +100,7 @@ abstract class WitAnime :
     private val dotplayExtractor by lazy { DotplayExtractor(client, headers) }
     private val videaExtractor by lazy { VideaExtractor(client, headers) }
     private val videasExtractor by lazy { VideasExtractor(client, headers) }
+    private val gofileExtractor by lazy { GofileExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -345,6 +347,7 @@ abstract class WitAnime :
             "hgcloud" in host || "hglink" in host -> hgcloudVideos(url, title)
             "mediafire" in host -> mediaFireExtractor.videosFromUrl(url, title)
                 .filterNot { it.videoUrl.contains(".zip", ignoreCase = true) }
+            "gofile.io" in host -> gofileExtractor.videosFromUrl(url, title)
             DOOD_REGEX.containsMatchIn(host) -> doodExtractor.videosFromUrl(url)
             "ok.ru" in host || "odnoklassniki" in host -> okruExtractor.videosFromUrl(url)
             "dailymotion" in host || "dai.ly" in host -> dailymotionExtractor.videosFromUrl(url)
