@@ -508,7 +508,9 @@ abstract class WitAnime :
         private val TOKEN_REGEX = Regex("""[a-f0-9]{64}""")
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""")
         private val DOOD_REGEX = Regex("""dood|ds2play|d000d""")
-        private val ARCHIVE_REGEX = Regex("""\.(?:zip|rar|7z)\b""", RegexOption.IGNORE_CASE)
+
+        // Only as the last extension: episode.rar.mp4 is a video
+        private val ARCHIVE_REGEX = Regex("""\.(?:zip|rar|7z)(?!\.?\w)""", RegexOption.IGNORE_CASE)
         private val MP4_REGEX = Regex("""https?://[^\s"'<>]+\.mp4[^\s"'<>]*""")
         private val GOOGLE_DRIVE_ID_REGEX = Regex("""(?:/d/|[?&]id=)([\w-]+)""")
 

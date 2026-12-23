@@ -15,9 +15,9 @@ class MediaFireExtractor(
     private val headers: Headers,
 ) {
     suspend fun videosFromUrl(url: String, title: String = "MediaFire"): List<Video> {
+        val fileUrl = fileUrl(url) ?: return emptyList()
         // Always over HTTPS, also when the page has an old http:// link
-        val fileUrl = fileUrl(url)?.replaceFirst("http://", "https://") ?: return emptyList()
-        return listOf(Video(videoUrl = fileUrl, videoTitle = title, headers = headers))
+        return listOf(Video(videoUrl = "https://" + fileUrl.substringAfter("://"), videoTitle = title, headers = headers))
     }
 
     private suspend fun fileUrl(url: String): String? {
@@ -25,7 +25,8 @@ class MediaFireExtractor(
         document.directUrl()?.let { return it }
         // The button may lead to a second MediaFire page that has the file.
         val next = document.selectFirst("a#downloadButton")?.absUrl("href")?.toHttpUrlOrNull()
-            ?.takeIf { it.host == "mediafire.com" || it.host == "www.mediafire.com" }
+            // Not another file server, whose answer would be the whole file
+            ?.takeIf { it.host == "mediafire.com" || (it.host.endsWith(".mediafire.com") && !it.host.startsWith("download")) }
             ?: return null
         return page(next.toString()).directUrl()
     }

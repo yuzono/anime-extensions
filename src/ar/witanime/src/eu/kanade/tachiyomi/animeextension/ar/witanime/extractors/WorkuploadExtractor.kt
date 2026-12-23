@@ -92,6 +92,8 @@ class WorkuploadExtractor(private val client: OkHttpClient, private val headers:
     companion object {
         private const val BASE_URL = "https://workupload.com"
         private const val MAX_RANGE = 100_000
-        private val ARCHIVE_REGEX = Regex("""\.(?:zip|rar|7z)\b""", RegexOption.IGNORE_CASE)
+
+        // Only as the last extension: episode.rar.mp4 is a video
+        private val ARCHIVE_REGEX = Regex("""\.(?:zip|rar|7z)(?!\.?\w)""", RegexOption.IGNORE_CASE)
     }
 }
