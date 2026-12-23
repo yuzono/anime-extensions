@@ -38,6 +38,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 @Source
@@ -47,7 +48,8 @@ abstract class WitAnime :
 
     override val supportsLatest = true
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 2, period = 2.seconds) { it.host == baseUrl.toHttpUrl().host }
+    // The watch API allows 20 requests a minute; stay under that so resolving servers does not 429.
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 15, period = 1.minutes, interval = 1.seconds) { it.host == baseUrl.toHttpUrl().host }
 
     // The gate answers with a redirect to the hoster; it is read, not followed.
     private val noRedirectClient by lazy {
@@ -328,7 +330,8 @@ abstract class WitAnime :
             "dailymotion" in host || "dai.ly" in host -> dailymotionExtractor.videosFromUrl(url)
             "streamtape" in host -> streamtapeExtractor.videosFromUrl(url)
             ".m3u8" in url -> playlistUtils.extractFromHls(url, "$baseUrl/", videoNameGen = { "$title - $it" })
-            ".mp4" in url -> listOf(Video(videoUrl = url, videoTitle = title, headers = headers))
+            ".zip" in url -> emptyList()
+            ".mp4" in url || ".mkv" in url -> listOf(Video(videoUrl = url, videoTitle = title, headers = headers))
             else -> universalExtractor.videosFromUrl(url, headers, prefix = "$title - ")
         }
     }
