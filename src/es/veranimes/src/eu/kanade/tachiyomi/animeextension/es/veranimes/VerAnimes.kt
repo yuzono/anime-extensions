@@ -25,6 +25,8 @@ import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.catchingFlatMap
+import keiyoushi.utils.catchingFlatMapBlocking
 import keiyoushi.utils.decodeHexToString
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
@@ -165,8 +167,10 @@ abstract class VerAnimes :
         val serversDocument = client.newCall(request).awaitSuccess().useAsJsoup()
 
         return serversDocument.select("li")
-            .map {
-                val link = it.attr("encrypt").decodeHexToString()
+            .mapNotNull {
+                val link = try {
+                    it.attr("encrypt").decodeHexToString()
+                } catch (_: Exception) { return@mapNotNull null }
                 Hoster(hosterUrl = link, hosterName = it.attr("title"))
             }.distinctBy { it.hosterUrl }
     }
