@@ -14,6 +14,7 @@ import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.DotplayExtractor
+import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.YonaplayExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
@@ -92,6 +93,7 @@ abstract class WitAnime :
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val fourSharedExtractor by lazy { FourSharedExtractor(client) }
     private val mediaFireExtractor by lazy { MediaFireExtractor(client, headers) }
+    private val yonaplayExtractor by lazy { YonaplayExtractor(client, headers) }
     private val dotplayExtractor by lazy { DotplayExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
@@ -301,11 +303,7 @@ abstract class WitAnime :
 
     // Yonaplay is a server picker: try its embeds in order until one plays.
     private suspend fun yonaplayVideos(url: String, title: String): List<Video> {
-        val embeds = client.get(url).asJsoup().select(".OD li[onclick]").map {
-            it.attr("onclick").substringAfter("go_to_player('").substringBefore("'")
-                .let { embed -> if (embed.startsWith("//")) "https:$embed" else embed }
-        }
-        for (embed in embeds) {
+        for (embed in yonaplayExtractor.embedsFromUrl(url)) {
             val videos = runCatching { extractVideos(embed, title) }.getOrNull()
             if (!videos.isNullOrEmpty()) return videos
         }
