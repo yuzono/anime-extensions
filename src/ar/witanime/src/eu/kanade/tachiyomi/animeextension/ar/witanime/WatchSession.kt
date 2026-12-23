@@ -189,6 +189,8 @@ class WatchSession {
 
         private val OPEN_SCRIPT = """
             (function() {
+                // The script can run before the page has replaced about:blank, where the site's paths don't resolve
+                if (!document.querySelector('meta[name=referrer]')) return '';
                 if (window.witError !== undefined) return window.witError;
                 window.witError = '';
                 fetch(__SOURCE__, { method: 'POST', headers: { Accept: 'application/json', 'X-CSRF-TOKEN': __CSRF__ } })
