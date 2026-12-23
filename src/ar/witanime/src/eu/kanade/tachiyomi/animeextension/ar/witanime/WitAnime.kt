@@ -29,8 +29,12 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.network.HttpException
+import eu.kanade.tachiyomi.network.await
+import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
@@ -44,9 +48,12 @@ import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
+import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -61,8 +68,19 @@ abstract class WitAnime :
     // The watch API allows 20 requests a minute; stay under that so resolving servers does not 429.
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 15, period = 1.minutes, interval = 1.seconds) { it.host == baseUrl.toHttpUrl().host }
 
-    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .set("Referer", "$baseUrl/")
+    // The gate answers with a redirect to the hoster; it is read, not followed.
+    private val noRedirectClient by lazy {
+        client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    }
+
+    override fun headersBuilder(): Headers.Builder {
+        val builder = super.headersBuilder()
+        // sec-ch-ua must name the same Chrome major version as the User-Agent.
+        CHROME_VERSION_REGEX.find(builder.build()["User-Agent"].orEmpty())?.groupValues?.get(1)?.let { version ->
+            builder.set("sec-ch-ua", "\"Google Chrome\";v=\"$version\", \"Not/A)Brand\";v=\"24\", \"Chromium\";v=\"$version\"")
+        }
+        return builder.set("Referer", "$baseUrl/")
+    }
 
     private val watchSession by lazy { WatchSession() }
 
@@ -233,11 +251,15 @@ abstract class WitAnime :
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val watchUrl = baseUrl + episode.url
-        val sources = watchSession.sources(watchUrl)
+        val page = withFallback(
+            direct = { directPage(watchUrl) },
+            webView = { watchSession.sources(watchUrl).let { WatchPage(it, it.csrfToken, webView = true) } },
+        )
+        val sources = page.sources
 
         // Anikku only starts, or falls back to, a lazy video that is marked preferred.
         fun hosters(entries: Map<String, List<SourceDto>>, download: Boolean, preferred: Boolean) = entries
-            .flatMap { (quality, list) -> list.filter { TOKEN_REGEX.matches(it.token) }.map { quality to it } }
+            .flatMap { (quality, list) -> list.filter { TOKEN_REGEX.matches(it.token) && it.label.lowercase() !in UNSUPPORTED_SERVERS }.map { quality to it } }
             .groupBy { (_, source) -> serverName(source, download) }
             .map { (name, list) ->
                 Hoster(
@@ -247,7 +269,7 @@ abstract class WitAnime :
                             videoTitle = "$name - $quality",
                             resolution = QUALITY_RESOLUTION[quality],
                             preferred = preferred,
-                            internalData = TokenData(source.token, download, watchUrl, sources.csrfToken).toJsonString(),
+                            internalData = TokenData(source.token, download, watchUrl, page.csrfToken, page.webView).toJsonString(),
                             initialized = false,
                         )
                     },
@@ -256,6 +278,36 @@ abstract class WitAnime :
 
         val streams = hosters(sources.streams, download = false, preferred = true)
         return streams + hosters(sources.files, download = true, preferred = streams.isEmpty())
+    }
+
+    private class WatchPage(val sources: SourcesDto, val csrfToken: String, val webView: Boolean)
+
+    private suspend fun directPage(watchUrl: String): WatchPage {
+        val document = client.get(watchUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
+        val csrfToken = document.selectFirst("meta[name=csrf-token]")?.attr("content")
+            ?.takeIf { it.isNotEmpty() } ?: error("The episode page has no CSRF token")
+        val sourcesUrl = SOURCES_REGEX.find(document.html())?.groupValues?.get(1)?.replace("\\/", "/")?.let { baseUrl + it }
+            ?: (watchUrl.trimEnd('/') + "/sources")
+        val sources = client.post(sourcesUrl, ajaxHeaders(watchUrl, csrfToken), EMPTY_BODY).parseAs<SourcesDto>()
+        return WatchPage(sources, csrfToken, webView = false)
+    }
+
+    /**
+     * Runs the request the way the user picked. By default the WebView only steps in when the site refuses the
+     * direct request, not when it asks to slow down (429) or there is no connection: neither would go better there.
+     */
+    private suspend fun <T> withFallback(
+        method: String = preferences.getString(PREF_METHOD_KEY, PREF_METHOD_DEFAULT)!!,
+        direct: suspend () -> T,
+        webView: suspend () -> T,
+    ): T {
+        if (method == METHOD_WEBVIEW) return webView()
+        return try {
+            direct()
+        } catch (e: Exception) {
+            if (e is CancellationException || e is IOException || (e as? HttpException)?.code == 429 || method == METHOD_DIRECT) throw e
+            webView()
+        }
     }
 
     private fun serverName(source: SourceDto, download: Boolean) = buildString {
@@ -285,7 +337,10 @@ abstract class WitAnime :
         val data = video.internalData.parseAs<TokenData>()
         val kind = if (data.download) "download" else "stream"
 
-        val hosterUrl = watchSession.hosterUrl(data.watchUrl, kind, data.token, data.csrfToken)
+        val webView = suspend { watchSession.hosterUrl(data.watchUrl, kind, data.token, data.csrfToken) }
+        // A server list from the WebView means that the site refused the direct request, or that the user turned it off.
+        val hosterUrl = if (data.webView) webView() else withFallback(direct = { directHosterUrl(data, kind) }, webView = webView)
+
         val videos = if ("yonaplay" in hosterUrl.toHttpUrl().host) {
             yonaplayVideos(hosterUrl, video.videoTitle)
         } else {
@@ -305,6 +360,23 @@ abstract class WitAnime :
             if (!videos.isNullOrEmpty()) return videos
         }
         return emptyList()
+    }
+
+    private suspend fun directHosterUrl(data: TokenData, kind: String): String {
+        // Unlocks the token for this session; the gate then redirects to the hoster.
+        client.post("$baseUrl/watch/$kind-source/${data.token}", ajaxHeaders(data.watchUrl, data.csrfToken), EMPTY_BODY).close()
+
+        // The gate refuses requests that carry a Referer, as the site loads it with no-referrer.
+        val request = Request.Builder()
+            .url("$baseUrl/watch/$kind-gate/${data.token}")
+            .headers(headers.newBuilder().removeAll("Referer").build())
+            .build()
+        return noRedirectClient.newCall(request).await().use { response ->
+            response.header("Location")?.let { response.request.url.resolve(it)?.toString() }?.let { return it }
+            if (!response.isSuccessful) throw HttpException(response.code)
+            response.asJsoup().selectFirst("iframe[src], video[src], source[src]")?.absUrl("src")
+                ?: error("The gate has no hoster link")
+        }
     }
 
     private suspend fun hgcloudVideos(url: String, title: String): List<Video> {
@@ -364,6 +436,13 @@ abstract class WitAnime :
         headers.newBuilder().set("Accept", "application/json").build()
     }
 
+    private fun ajaxHeaders(referer: String, csrfToken: String) = headers.newBuilder()
+        .set("Accept", "application/json")
+        .set("Referer", referer)
+        .set("Origin", baseUrl)
+        .set("X-CSRF-TOKEN", csrfToken)
+        .build()
+
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addListPreference(
@@ -382,14 +461,28 @@ abstract class WitAnime :
             entries = listOf("Videa", "Yonaplay", "Hgcloud", "Mp4upload", "Mega"),
             entryValues = listOf("Videa", "Yonaplay", "Hgcloud", "Mp4upload", "Mega"),
         )
+        screen.addListPreference(
+            key = PREF_METHOD_KEY,
+            default = PREF_METHOD_DEFAULT,
+            title = "طريقة تحميل السيرفرات",
+            summary = "%s",
+            entries = listOf("تلقائي", "مباشر فقط", "WebView فقط"),
+            entryValues = listOf(METHOD_AUTO, METHOD_DIRECT, METHOD_WEBVIEW),
+        )
     }
 
     companion object {
+        private val CHROME_VERSION_REGEX = Regex("""Chrome/(\d+)""")
+        private val EMPTY_BODY = ByteArray(0).toRequestBody()
+        private val SOURCES_REGEX = Regex("""sourcesUrl:\s*'([^']+)'""")
         private val TOKEN_REGEX = Regex("""[a-f0-9]{64}""")
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""")
         private val DOOD_REGEX = Regex("""dood|ds2play|d000d""")
         private val MP4_REGEX = Regex("""https?://[^\s"'<>]+\.mp4[^\s"'<>]*""")
         private val GOOGLE_DRIVE_ID_REGEX = Regex("""(?:/d/|[?&]id=)([\w-]+)""")
+
+        // Download hosts without an extractor
+        private val UNSUPPORTED_SERVERS = setOf("linkbox", "transfer")
         private val QUALITY_RESOLUTION = mapOf("4K" to 2160, "FHD" to 1080, "HD" to 720, "SD" to 480)
 
         private const val LEGACY_QUALITY_KEY = "preferred_quality"
@@ -397,5 +490,11 @@ abstract class WitAnime :
         private const val PREF_QUALITY_DEFAULT = "FHD"
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "Videa"
+
+        private const val PREF_METHOD_KEY = "pref_method"
+        private const val METHOD_AUTO = "auto"
+        private const val METHOD_DIRECT = "direct"
+        private const val METHOD_WEBVIEW = "webview"
+        private const val PREF_METHOD_DEFAULT = METHOD_AUTO
     }
 }

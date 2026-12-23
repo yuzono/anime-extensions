@@ -26,7 +26,7 @@ import uy.kohesive.injekt.injectLazy
 import java.io.IOException
 
 /**
- * Talks to the watch API from the app's WebView, because the site doesn't serve it to the app's HTTP
+ * Talks to the watch API from the app's WebView, for when the site doesn't serve it to the app's HTTP
  * client. The WebView keeps its own User-Agent and headers, which name it as a WebView of this app, and
  * the site's page runs unchanged, its check for app WebViews included: if the site refuses, so do we.
  */
@@ -35,7 +35,7 @@ class WatchSession {
     private val mutex = Mutex()
 
     /** Opens the watch page and returns the servers its player loaded. */
-    suspend fun sources(watchUrl: String): PageSourcesDto = run(READ_SOURCES_SCRIPT, watchUrl.toHttpUrl().host) { loadUrl(watchUrl) }.parseAs()
+    suspend fun sources(watchUrl: String): SourcesDto = run(READ_SOURCES_SCRIPT, watchUrl.toHttpUrl().host) { loadUrl(watchUrl) }.parseAs()
 
     /** Unlocks a server's token and opens its gate, as the page does, and returns the hoster url it redirects to. */
     suspend fun hosterUrl(watchUrl: String, kind: String, token: String, csrfToken: String): String {
@@ -163,7 +163,7 @@ class WatchSession {
         private const val TIMEOUT_MS = 30_000L
         private const val POLL_MS = 300L
         private const val MINUTE_MS = 60_000L
-        private const val SERVERS_PER_MINUTE = 3
+        private const val SERVERS_PER_MINUTE = 5
         private const val LIMIT_MESSAGE = "WIT ANIME limits how many servers can be opened. Try again in a minute"
 
         // Reads the state of the page's own player once it has asked for its servers

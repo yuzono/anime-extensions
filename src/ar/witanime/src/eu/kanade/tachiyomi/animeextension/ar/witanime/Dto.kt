@@ -13,8 +13,9 @@ class NewEpisodesDto(
 
 // An empty group comes as [] instead of {}.
 @Serializable
-class PageSourcesDto(
-    val csrfToken: String,
+class SourcesDto(
+    // Only set by the WebView; the site itself doesn't send it here.
+    val csrfToken: String = "",
     private val players: JsonElement? = null,
     private val downloads: JsonElement? = null,
 ) {
@@ -38,4 +39,5 @@ class TokenData(
     val download: Boolean,
     val watchUrl: String,
     val csrfToken: String,
+    val webView: Boolean = false,
 )
