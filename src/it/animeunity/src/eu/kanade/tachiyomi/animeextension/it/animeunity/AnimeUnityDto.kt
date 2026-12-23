@@ -119,6 +119,7 @@ class EpisodesDto(
     class EpisodeDto(
         val number: String,
         val videos: List<VideoDto>,
+        @SerialName("created_at") val createdAt: String? = null,
     ) {
         @Serializable
         class VideoDto(
