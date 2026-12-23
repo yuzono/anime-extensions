@@ -60,4 +60,4 @@ class GenreFilter :
         GENRES.map { it.first }.toTypedArray(),
     ) {
     fun toSlug(): String = GENRES[state].second
-    }
+}
