@@ -7,11 +7,20 @@ import com.dylibso.chicory.runtime.Instance
 import com.dylibso.chicory.wasm.ChicoryException
 import com.dylibso.chicory.wasm.Parser
 import com.dylibso.chicory.wasm.types.MemoryLimits
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Signature provider that uses the Chicory WASM runtime to execute
@@ -27,8 +36,11 @@ class ChicorySignatureProvider(
     companion object {
         private const val TAG = "ChicorySigProvider"
 
-        /** WASM execution is synchronous and not interruptible; the timeout bounds how long the caller waits for it. */
+        /** Deadline for WASM init + generation on the dedicated worker thread. */
         private const val WASM_TIMEOUT_MS = 30_000L
+
+        /** Grace period for the worker to actually stop after interruption. */
+        private const val INTERRUPT_GRACE_MS = 2_000L
     }
 
     override val name: String = "ChicoryInterpreter"
@@ -41,6 +53,19 @@ class ChicorySignatureProvider(
 
     @Volatile
     private var isClosed = false
+
+    @Volatile
+    private var wasmExecutor: ExecutorService = newWasmExecutor()
+
+    private fun newWasmExecutor(): ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "hanime-wasm").apply { isDaemon = true }
+    }
+
+    @Synchronized
+    private fun replaceWasmExecutor() {
+        wasmExecutor.shutdownNow()
+        wasmExecutor = newWasmExecutor()
+    }
 
     /** Guards concurrent initialization attempts in [getSignature]. */
     private val initMutex = Mutex()
@@ -121,26 +146,6 @@ class ChicorySignatureProvider(
      * Attempt to re-initialize the WASM runtime after a failure.
      * Tears down the current instance and rebuilds from scratch.
      */
-    private suspend fun reinitialize() {
-        Log.d(TAG, "reinitialize() — called, will tear down and rebuild WASM instance")
-        withContext(Dispatchers.Default) {
-            initMutex.withLock {
-                // Tear down existing instance
-                Log.d(TAG, "reinitialize() — tearing down existing instance: isInitialized=$isInitialized, instance=${instance != null}, glue=${glue != null}")
-                isInitialized = false
-                instance = null
-                glue?.fullReset()
-                Log.d(TAG, "reinitialize() — glue fullReset done, isClosed=$isClosed")
-                glue = null
-                if (!isClosed) {
-                    Log.d(TAG, "reinitialize() — attempting fresh initialization")
-                    initialize()
-                } else {
-                    Log.w(TAG, "reinitialize() — provider is closed, skipping re-initialization")
-                }
-            }
-        }
-    }
 
     override suspend fun getSignature(): Signature {
         Log.d(TAG, "getSignature() — entry, isClosed=$isClosed, isInitialized=$isInitialized")
@@ -148,25 +153,57 @@ class ChicorySignatureProvider(
             Log.e(TAG, "getSignature() — provider is closed, cannot generate signature")
             throw SignatureException("Cannot generate signature — provider has been closed")
         }
-        initMutex.withLock {
-            if (!isInitialized) {
-                Log.d(TAG, "getSignature() — initialization needed, calling initialize()")
-                withContext(Dispatchers.Default) { initialize() }
-            } else {
-                Log.d(TAG, "getSignature() — already initialized, proceeding")
+
+        // Init + generation run on a dedicated worker so the deadline can
+        // interrupt the executing thread (Chicory checks interruption during
+        // execution) instead of only cancelling the awaiting coroutine.
+        val stopped = CountDownLatch(1)
+        val future = wasmExecutor.submit<Signature> {
+            try {
+                initializeAndGenerate()
+            } finally {
+                stopped.countDown()
             }
         }
-
-        return withTimeoutOrNull(WASM_TIMEOUT_MS) { generateSignatureWithRetry() }
-            ?: throw SignatureException("WASM signature generation timed out after ${WASM_TIMEOUT_MS}ms")
+        try {
+            return withTimeout(WASM_TIMEOUT_MS) { withContext(Dispatchers.IO) { future.get() } }
+        } catch (e: TimeoutCancellationException) {
+            future.cancel(true)
+            val workerStopped = withContext(NonCancellable + Dispatchers.IO) {
+                stopped.await(INTERRUPT_GRACE_MS, TimeUnit.MILLISECONDS)
+            }
+            if (!workerStopped) replaceWasmExecutor()
+            throw SignatureException("WASM signature generation timed out after ${WASM_TIMEOUT_MS}ms")
+        } catch (e: CancellationException) {
+            future.cancel(true)
+            throw e
+        } catch (e: ExecutionException) {
+            throw (e.cause as? SignatureException)
+                ?: SignatureException("WASM signature generation failed: ${e.cause?.message}", e.cause)
+        }
     }
 
-    private suspend fun generateSignatureWithRetry(): Signature = withContext(Dispatchers.Default) {
+    private fun initializeAndGenerate(): Signature {
+        if (isClosed) throw SignatureException("Cannot generate signature — provider has been closed")
+        runBlocking {
+            initMutex.withLock {
+                if (!isInitialized) {
+                    Log.d(TAG, "getSignature() — initialization needed, calling initialize()")
+                    initialize()
+                } else {
+                    Log.d(TAG, "getSignature() — already initialized, proceeding")
+                }
+            }
+        }
+        return generateWithRetry()
+    }
+
+    private fun generateWithRetry(): Signature {
         val currentInstance = instance ?: throw SignatureException("WASM instance unavailable — provider may have been closed")
         val currentGlue = glue ?: throw SignatureException("WASM glue unavailable — provider may have been closed")
         Log.d(TAG, "getSignature() — generating signature")
 
-        try {
+        return try {
             val sig = generateSignature(currentInstance, currentGlue)
             Log.d(TAG, "getSignature() — signature generated (length=${sig.signature.length}), time=${sig.time}")
             sig
@@ -176,7 +213,15 @@ class ChicorySignatureProvider(
             if (isClosed) throw e
             try {
                 Log.d(TAG, "getSignature() — attempting re-initialization after failure")
-                reinitialize()
+                runBlocking {
+                    initMutex.withLock {
+                        isInitialized = false
+                        instance = null
+                        glue?.fullReset()
+                        glue = null
+                        if (!isClosed) initialize()
+                    }
+                }
                 val newInstance = instance
                     ?: throw SignatureException("WASM instance unavailable after re-initialization")
                 val newGlue = glue
@@ -277,6 +322,7 @@ class ChicorySignatureProvider(
         // This must happen-before the field nulling below.
         isClosed = true
         isInitialized = false
+        wasmExecutor.shutdownNow()
 
         // Null out heavy resources without acquiring the mutex.
         // If a getSignature() call is in progress, it holds its own references
