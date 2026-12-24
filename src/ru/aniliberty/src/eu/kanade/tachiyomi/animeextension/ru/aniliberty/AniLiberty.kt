@@ -77,7 +77,7 @@ abstract class AniLiberty : AniSource() {
             ?.let { builder.addQueryParameter("f[genres]", it.joinToString(",")) }
         firstInstanceOrNull<YearFromFilter>()?.state?.toIntOrNull()?.takeIf { it >= 1900 }
             ?.let { builder.addQueryParameter("f[years][from_year]", it.toString()) }
-        firstInstanceOrNull<YearToFilter>()?.state?.toIntOrNull()
+        firstInstanceOrNull<YearToFilter>()?.state?.toIntOrNull()?.takeIf { it >= 1900 }
             ?.let { builder.addQueryParameter("f[years][to_year]", it.toString()) }
     }
 
@@ -103,6 +103,7 @@ abstract class AniLiberty : AniSource() {
     ): SAnimeUpdate {
         val release = if (fetchDetails || fetchEpisodes) {
             apiGet(apiUrl("/anime/releases/${anime.url}")).parseAs<Release>()
+                .takeIf { it.id.toString() == anime.url }
         } else {
             null
         }
@@ -146,6 +147,7 @@ abstract class AniLiberty : AniSource() {
         val parts = hoster.internalData.split('|')
         if (parts.size != 2) return emptyList()
         val release = apiGet(apiUrl("/anime/releases/${parts[0]}")).parseAs<Release>()
+            .takeIf { it.id.toString() == parts[0] } ?: return emptyList()
         val episode = release.episodes.firstOrNull { it.id == parts[1] } ?: return emptyList()
         return episode.toVideos(headers)
     }
