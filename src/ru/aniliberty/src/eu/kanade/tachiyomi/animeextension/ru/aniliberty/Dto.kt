@@ -95,10 +95,6 @@ class FranchiseRelease(
     val release: Release? = null,
 )
 
-internal val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.ROOT).apply {
-    timeZone = TimeZone.getTimeZone("UTC")
-}
-
 internal class AnimeFields(
     val id: String,
     val title: String,
@@ -108,38 +104,46 @@ internal class AnimeFields(
     val description: String?,
 )
 
-internal fun Release.mappedFields(baseUrl: String): AnimeFields = AnimeFields(
-    id = id.toString(),
-    title = name?.main?.takeIf { it.isNotBlank() }
+internal fun Release.mappedFieldsOrNull(baseUrl: String): AnimeFields? {
+    val title = name?.main?.takeIf { it.isNotBlank() }
         ?: name?.english?.takeIf { it.isNotBlank() }
-        ?: throw Exception("AniLiberty release $id has no title"),
-    posterUrl = poster?.bestSrc()?.let { if (it.startsWith("http")) it else baseUrl + it },
-    genre = genres.mapNotNull { it.name }.joinToString().ifBlank { null },
-    status = when (isOngoing) {
-        true -> SAnime.ONGOING
-        false -> SAnime.COMPLETED
-        null -> SAnime.UNKNOWN
-    },
-    description = buildString {
-        this@mappedFields.year?.let { append("Год: $it\n") }
-        this@mappedFields.type?.value?.let { append("Тип: $it\n") }
-        this@mappedFields.season?.value?.let { append("Сезон: $it\n") }
-        this@mappedFields.episodesTotal?.let { append("Эпизодов: $it\n") }
-        if (isNotEmpty()) append('\n')
-        append(this@mappedFields.description?.trim().orEmpty())
-    }.trim().ifBlank { null },
-)
-
-fun Release.toSAnime(baseUrl: String): SAnime = mappedFields(baseUrl).let { fields ->
-    SAnime.create().apply {
-        url = fields.id
-        title = fields.title
-        thumbnail_url = fields.posterUrl
-        genre = fields.genre
-        status = fields.status
-        description = fields.description
-    }
+        ?: return null
+    return AnimeFields(
+        id = id.toString(),
+        title = title,
+        posterUrl = poster?.bestSrc()?.let { if (it.startsWith("http")) it else baseUrl + it },
+        genre = genres.mapNotNull { it.name }.joinToString().ifBlank { null },
+        status = when (isOngoing) {
+            true -> SAnime.ONGOING
+            false -> SAnime.COMPLETED
+            null -> SAnime.UNKNOWN
+        },
+        description = buildString {
+            this@mappedFieldsOrNull.year?.let { append("Год: $it\n") }
+            this@mappedFieldsOrNull.type?.value?.let { append("Тип: $it\n") }
+            this@mappedFieldsOrNull.season?.value?.let { append("Сезон: $it\n") }
+            this@mappedFieldsOrNull.episodesTotal?.let { append("Эпизодов: $it\n") }
+            if (isNotEmpty()) append('\n')
+            append(this@mappedFieldsOrNull.description?.trim().orEmpty())
+        }.trim().ifBlank { null },
+    )
 }
+
+internal fun Release.mappedFields(baseUrl: String): AnimeFields = mappedFieldsOrNull(baseUrl)
+    ?: throw Exception("AniLiberty release $id has no title")
+
+private fun AnimeFields.toSAnime(): SAnime = SAnime.create().apply {
+    url = this@toSAnime.id
+    title = this@toSAnime.title
+    thumbnail_url = this@toSAnime.posterUrl
+    genre = this@toSAnime.genre
+    status = this@toSAnime.status
+    description = this@toSAnime.description
+}
+
+fun Release.toSAnimeOrNull(baseUrl: String): SAnime? = mappedFieldsOrNull(baseUrl)?.toSAnime()
+
+fun Release.toSAnime(baseUrl: String): SAnime = mappedFields(baseUrl).toSAnime()
 
 internal class EpisodeFields(
     val url: String,
@@ -148,14 +152,19 @@ internal class EpisodeFields(
     val dateUpload: Long,
 )
 
-internal fun Release.mappedEpisodes(): List<EpisodeFields> = episodes.map { episode ->
-    EpisodeFields(
-        url = "$id|${episode.id}",
-        name = episode.displayName(type?.value),
-        number = episode.ordinal ?: 0f,
-        dateUpload = dateFormat.tryParse(episode.publishedAt),
-    )
-}.sortedByDescending { it.number }
+internal fun Release.mappedEpisodes(): List<EpisodeFields> {
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.ROOT).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+    return episodes.map { episode ->
+        EpisodeFields(
+            url = "$id|${episode.id}",
+            name = episode.displayName(type?.value),
+            number = episode.ordinal ?: 0f,
+            dateUpload = dateFormat.tryParse(episode.publishedAt),
+        )
+    }.sortedByDescending { it.number }
+}
 
 fun Release.toEpisodes(): List<SEpisode> = mappedEpisodes().map { fields ->
     SEpisode.create().apply {

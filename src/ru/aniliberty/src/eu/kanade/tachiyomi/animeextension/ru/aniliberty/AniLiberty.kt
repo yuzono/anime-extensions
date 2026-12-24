@@ -19,6 +19,7 @@ import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Response
+import java.io.IOException
 
 @Source
 abstract class AniLiberty : AniSource() {
@@ -37,14 +38,16 @@ abstract class AniLiberty : AniSource() {
     // =============================== Latest ===============================
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = catalog(page, SORT_LATEST, AnimeFilterList())
-    
+
+    // =============================== Search ===============================
+
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (query.isNotBlank()) {
             if (page > 1) return AnimesPage(emptyList(), false)
             val url = apiUrl("/app/search/releases").newBuilder()
                 .addQueryParameter("query", query.trim())
                 .build()
-            return AnimesPage(apiGet(url).parseAs<List<Release>>().map { it.toSAnime(baseUrl) }, false)
+            return AnimesPage(apiGet(url).parseAs<List<Release>>().mapNotNull { it.toSAnimeOrNull(baseUrl) }, false)
         }
         val sorting = filters.firstInstanceOrNull<SortFilter>()?.toApiValue() ?: SORT_LATEST
         return catalog(page, sorting, filters)
@@ -60,7 +63,7 @@ abstract class AniLiberty : AniSource() {
         val response = apiGet(url).parseAs<CatalogResponse>()
         val pagination = response.meta?.pagination
         return AnimesPage(
-            animes = response.data.map { it.toSAnime(baseUrl) },
+            animes = response.data.mapNotNull { it.toSAnimeOrNull(baseUrl) },
             hasNextPage = pagination != null && pagination.currentPage < pagination.totalPages,
         )
     }
@@ -104,7 +107,7 @@ abstract class AniLiberty : AniSource() {
             null
         }
         return SAnimeUpdate(
-            anime = if (fetchDetails) release?.toSAnime(baseUrl) ?: anime else anime,
+            anime = if (fetchDetails) release?.toSAnimeOrNull(baseUrl) ?: anime else anime,
             episodes = if (fetchEpisodes) release?.toEpisodes() ?: episodes else episodes,
         )
     }
@@ -120,10 +123,13 @@ abstract class AniLiberty : AniSource() {
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val franchises = runCatching {
             apiGet(apiUrl("/anime/franchises/release/${anime.url}")).parseAs<List<Franchise>>()
-        }.getOrDefault(emptyList())
+        }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            emptyList()
+        }
         val releases = franchises.firstOrNull()?.franchiseReleases
             ?.sortedBy { it.sortOrder ?: 0 }
-            ?.mapNotNull { it.release?.toSAnime(baseUrl) }
+            ?.mapNotNull { it.release?.toSAnimeOrNull(baseUrl) }
             ?.filter { it.url != anime.url }
             .orEmpty()
         return listOf(Related("Франшиза", releases)).filter { it.animes.isNotEmpty() }
@@ -148,10 +154,19 @@ abstract class AniLiberty : AniSource() {
     private fun apiUrl(path: String): HttpUrl = "$apiRoot$path".toHttpUrl()
 
     private suspend fun apiGet(url: HttpUrl): Response = try {
-        client.get(url)
+        client.get(url, ensureSuccess = false).let { response ->
+            if (response.isSuccessful) {
+                response
+            } else {
+                response.close()
+                throw Exception("AniLiberty API returned ${response.code} for ${url.encodedPath}")
+            }
+        }
     } catch (e: CancellationException) {
         throw e
-    } catch (_: Exception) {
+    } catch (_: IOException) {
+        // Only connectivity failures are retried on the mirror, so a rejected primary
+        // request (e.g. a search query) is not forwarded to a second origin.
         client.get(url.newBuilder().host(API_MIRROR_HOST).build())
     }
 
