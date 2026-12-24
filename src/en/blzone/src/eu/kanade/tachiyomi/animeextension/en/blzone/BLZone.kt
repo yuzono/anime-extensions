@@ -23,6 +23,7 @@ import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -43,13 +44,6 @@ abstract class BLZone :
 
     private val preferences by getPreferencesLazy()
 
-    companion object {
-        private const val PREF_SERVER_KEY = "preferred_server"
-        private const val PREF_SERVER_DEFAULT = "Filemoon"
-        private val SERVER_LIST = arrayOf("Filemoon", "StreamTape", "MixDrop", "VidGuard", "MP4", "Voe", "Byse")
-        private val EPISODE_NUMBER_REGEX = Regex("""Episode (\d+)""", RegexOption.IGNORE_CASE)
-    }
-
     // ---- FILTERS ----
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(TypeFilter())
 
@@ -65,7 +59,6 @@ abstract class BLZone :
 
     open class UriPartFilter(displayName: String, private val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
         fun toUriPart() = vals[state].second
-        fun isEmpty() = vals[state].second == ""
         fun isDefault() = state == 0
     }
 
@@ -76,21 +69,18 @@ abstract class BLZone :
 
     private fun popularParse(response: Response): AnimesPage {
         val document = response.asJsoup()
-        val animeList = mutableListOf<SAnime>()
-        animeList.addAll(
-            document.select("#dt-tvshows .item.tvshows, #dt-movies .item.tvshows")
-                .map { popularAnimeFromElement(it) },
-        )
+        val animeList = document.select("#dt-tvshows .item.tvshows, #dt-movies .item.tvshows")
+            .map { popularAnimeFromElement(it) }
         return AnimesPage(animeList, hasNextPage = false)
     }
 
     private fun popularAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         val poster = element.selectFirst(".poster")
-        val link = poster?.selectFirst("a")?.attr("href")!!
-        val img = poster.selectFirst("img")
-        anime.title = img?.attr("alt") ?: element.selectFirst("h3 a")?.text()!!
-        anime.thumbnail_url = img?.attr("src")
+        val link = poster?.selectFirst("a")?.absUrl("href") ?: element.selectFirst("h3 a")?.absUrl("href")!!
+        val img = poster?.selectFirst("img")
+        anime.title = img?.attr("alt")?.takeIf { it.isNotBlank() } ?: element.selectFirst("h3 a")!!.text()
+        anime.thumbnail_url = img?.absUrl("src")
         anime.setUrlWithoutDomain(link)
         return anime
     }
@@ -98,27 +88,24 @@ abstract class BLZone :
     // ---- LATEST ----
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val animePageUrl = if (page == 1) "$baseUrl/anime/" else "$baseUrl/anime/page/$page/"
-        return client.newCall(GET(animePageUrl, headers))
-            .await()
-            .use(::latestParse)
+        val latest = client.newCall(GET(animePageUrl, headers)).await().use(::latestParse)
+        if (page != 1) return latest
+
+        val dorama = try {
+            client.newCall(GET("$baseUrl/dorama/", headers)).await().use { response ->
+                response.asJsoup().select(".items.full .item.tvshows").map(::latestAnimeFromElement)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            emptyList()
+        }
+        return AnimesPage(latest.animes + dorama, latest.hasNextPage)
     }
 
     private fun latestParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = document.select(".items.full .item.tvshows")
-            .map { latestAnimeFromElement(it) }.toMutableList()
-
-        if (response.request.url.encodedPath.endsWith("/anime/")) {
-            runCatching {
-                client.newCall(GET("$baseUrl/dorama/", headers)).execute()
-                    .use { response ->
-                        response.asJsoup()
-                            .select(".items.full .item.tvshows")
-                            .map { latestAnimeFromElement(it) }
-                            .let { animeList.addAll(it) }
-                    }
-            }
-        }
+            .map { latestAnimeFromElement(it) }
         return AnimesPage(animeList, hasNextPage = hasNextPage(document))
     }
 
@@ -145,7 +132,7 @@ abstract class BLZone :
                 addQueryParameter("s", query.trim())
             }
             .build()
-        return GET(url.toString(), headers)
+        return GET(url, headers)
     }
 
     private fun searchParse(response: Response): AnimesPage {
@@ -157,9 +144,9 @@ abstract class BLZone :
     private fun searchAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         val img = element.selectFirst(".thumbnail img")
-        val link = element.selectFirst(".thumbnail a")?.attr("href")!!
-        anime.title = img?.attr("alt") ?: element.selectFirst(".title a")?.text()!!
-        anime.thumbnail_url = img?.attr("src")
+        val link = element.selectFirst(".thumbnail a")?.absUrl("href") ?: element.selectFirst(".title a")?.absUrl("href")!!
+        anime.title = img?.attr("alt")?.takeIf { it.isNotBlank() } ?: element.selectFirst(".title a")!!.text()
+        anime.thumbnail_url = img?.absUrl("src")
         anime.setUrlWithoutDomain(link)
         return anime
     }
@@ -193,8 +180,8 @@ abstract class BLZone :
         (document.selectFirst(".sheader .data h1")?.text() ?: poster?.attr("alt"))?.let {
             anime.title = it
         }
-        anime.thumbnail_url = poster?.attr("src")
-        anime.genre = document.select(".sheader .sgeneros a").joinToString { it.text() }
+        anime.thumbnail_url = poster?.absUrl("src")
+        anime.genre = document.select(".sheader .sgeneros a").eachText().joinToString()
         val desc = document.selectFirst(".sbox .wp-content p")?.text()
             ?.takeIf { it.isNotBlank() }
         val altTitle = document.selectFirst(".custom_fields b.variante:contains(Original Title) + span.valor")?.text()
@@ -213,7 +200,7 @@ abstract class BLZone :
 
     private fun episodeFromElement(element: Element): SEpisode {
         val ep = SEpisode.create()
-        val link = element.selectFirst(".episodiotitle a")?.attr("href")!!
+        val link = element.selectFirst(".episodiotitle a")?.absUrl("href")!!
         ep.setUrlWithoutDomain(link)
         ep.name = element.selectFirst(".episodiotitle a")?.text() ?: "Episode"
         val episodeNum = EPISODE_NUMBER_REGEX.find(ep.name)?.groupValues?.getOrNull(1)
@@ -229,7 +216,7 @@ abstract class BLZone :
     private val mp4UploadExtractor by lazy { Mp4uploadExtractor(client) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
 
-    // ---- VIDEO LIST PARSE ----
+    // ---- HOSTER LIST ----
     private fun hostersParse(response: Response): List<Hoster> {
         val document = response.asJsoup()
         val serverNames = document.select("#playeroptionsul li span.title").map { it.text() }
@@ -243,21 +230,21 @@ abstract class BLZone :
             val iframe = box.selectFirst("iframe.metaframe")
             val src = iframe?.attr("src")?.trim().orEmpty()
             if (src.isBlank()) return@mapIndexedNotNull null
-            val videoUrl = if (src.contains("/diclaimer/?url=")) {
+            val embedUrl = if (src.contains("/diclaimer/?url=")) {
                 URLDecoder.decode(src.substringAfter("/diclaimer/?url="), UTF_8.name())
             } else {
                 src
             }
-            Hoster(hosterName = matchedServerName, hosterUrl = videoUrl)
+            Hoster(hosterUrl = embedUrl, hosterName = matchedServerName)
         }
     }
 
-    // ---- GET VIDEO LIST ----
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url)).await().use(::hostersParse)
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).await().use(::hostersParse)
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = try {
         withContext(Dispatchers.IO) { serverVideoResolver(hoster.hosterUrl) }
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         emptyList()
     }
 
@@ -266,10 +253,11 @@ abstract class BLZone :
         // Byse is Filemoon's platform and rotates its hosts
         url.toHttpUrlOrNull()?.host?.startsWith("byse") == true -> filemoonExtractor.videosFromUrl(url.toEmbedUrl(), "Byse - ")
         url.contains("streamtape") -> streamtapeExtractor.videosFromUrl(url, "StreamTape")
-        url.contains("mixdrop") -> mixDropExtractor.videosFromUrl(url, "en")
+        url.contains("mixdrop") || url.contains("mxdrop") -> mixDropExtractor.videosFromUrl(url, "en")
         url.contains("vgembed") -> vidGuardExtractor.videosFromUrl(url, "VidGuard")
         url.contains("mp4upload") -> mp4UploadExtractor.videosFromUrl(url, headers)
         url.contains("voe") -> voeExtractor.videosFromUrl(url, "Voe")
+        url.contains("fsst.online") || url.contains("ruplay") -> resolveRuplay(url)
         else -> emptyList()
     }
 
@@ -280,9 +268,50 @@ abstract class BLZone :
         return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
+    private fun resolveRuplay(url: String): List<Video> {
+        return try {
+            val body = client.newCall(GET(url, headers)).execute().use { it.body.string() }
+            val fileContent = body
+                .substringAfter("Playerjs({", "")
+                .substringAfter("file:\"", "")
+                .substringBefore("\"", "")
+            if (fileContent.isBlank()) return emptyList()
+
+            fileContent
+                .split(",")
+                .mapNotNull { file ->
+                    val videoUrl = file.substringAfter("]").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val quality = file.substringAfter("[", "").substringBefore("]").ifEmpty { "Default" }
+                    val order = quality.filter { it.isDigit() }.toIntOrNull() ?: 0
+                    Triple(videoUrl, quality, order)
+                }
+                .sortedByDescending { it.third }
+                .map { (videoUrl, quality) ->
+                    val videoHeaders = headers.newBuilder()
+                        .set("Referer", videoUrl)
+                        .build()
+                    Video(
+                        videoUrl = videoUrl,
+                        videoTitle = "Ruplay - $quality",
+                        headers = videoHeaders,
+                    )
+                }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            emptyList()
+        }
+    }
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        return sortedWith(
+            compareByDescending { it.hosterName.contains(preferredServer, ignoreCase = true) },
+        )
+    }
+
     override fun List<Video>.sortVideos(): List<Video> {
         val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
-        return this.sortedWith(
+        return sortedWith(
             compareByDescending { it.videoTitle.contains(preferredServer, ignoreCase = true) },
         )
     }
@@ -296,5 +325,12 @@ abstract class BLZone :
             setDefaultValue(PREF_SERVER_DEFAULT)
             summary = "%s"
         }.also(screen::addPreference)
+    }
+
+    companion object {
+        private const val PREF_SERVER_KEY = "preferred_server"
+        private const val PREF_SERVER_DEFAULT = "Filemoon"
+        private val SERVER_LIST = arrayOf("Filemoon", "StreamTape", "MixDrop", "VidGuard", "MP4", "Voe", "Byse", "Ruplay")
+        private val EPISODE_NUMBER_REGEX = Regex("""Episode (\d+)""", RegexOption.IGNORE_CASE)
     }
 }
