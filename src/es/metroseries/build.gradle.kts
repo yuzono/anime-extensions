@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "MetroSeries"
-    versionCode = 40
+    versionCode = 41
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -17,13 +17,5 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:burstcloudextractor"))
-    implementation(project(":lib:mp4uploadextractor"))
-    implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:voeextractor"))
-    implementation(project(":lib:youruploadextractor"))
     implementation(project(":lib:fastreamextractor"))
-    implementation(project(":lib:upstreamextractor"))
-    implementation(project(":lib:filemoonextractor"))
-    implementation(project(":lib:universalextractor"))
 }
