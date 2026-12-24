@@ -11,21 +11,26 @@ open class OptionFilter(displayName: String, private val options: Array<Pair<Str
 class SectionFilter(intl: Intl) : OptionFilter(intl["filter_section"], sections(intl))
 class ProviderFilter(intl: Intl) : OptionFilter(intl["filter_provider"], arrayOf(intl["option_all_feminine"] to "") + PROVIDERS)
 class GenreFilter(intl: Intl) : OptionFilter(intl["filter_genre"], arrayOf(intl["option_all_masculine"] to "") + GENRES)
-class TagFilter(intl: Intl) : OptionFilter(intl["filter_tag"], arrayOf(intl["option_all_feminine"] to "") + TAGS)
 
-fun filterList(intl: Intl) = AnimeFilterList(
+// The site finds a tag in any language, but only names it in the one it was written in.
+class TagFilter(intl: Intl, language: String) : OptionFilter(intl["filter_tag"], arrayOf(intl["option_all_feminine"] to "") + if (language.startsWith("es")) SPANISH_TAGS else ENGLISH_TAGS)
+
+fun filterList(intl: Intl, language: String) = AnimeFilterList(
     AnimeFilter.Header(intl["filter_single_note"]),
-    SectionFilter(intl),
     ProviderFilter(intl),
     GenreFilter(intl),
-    TagFilter(intl),
+    TagFilter(intl, language),
+    SectionFilter(intl),
 )
 
+const val POPULAR_PATH = "/?sort=popular"
+
 private fun sections(intl: Intl) = arrayOf(
-    intl["section_popular"] to "sort=popular",
-    intl["section_recent"] to "",
-    intl["section_movies_series"] to "type=movie-series",
-    intl["section_anime"] to "type=anime",
+    intl["section_popular"] to POPULAR_PATH,
+    intl["section_featured"] to "/featured",
+    intl["section_all"] to "/",
+    intl["section_movies_series"] to "/?type=movie-series",
+    intl["section_anime"] to "/?type=anime",
 )
 
 private val PROVIDERS = arrayOf(
@@ -55,7 +60,7 @@ private val GENRES = arrayOf(
     "Suspenso" to "thriller", "Terror" to "horror",
 )
 
-private val TAGS = arrayOf(
+private val SPANISH_TAGS = arrayOf(
     "Minidrama" to "minidrama", "Contraataque" to "contraataque", "Venganza" to "venganza", "Romance" to "romance",
     "Urbano" to "urbano", "Alta sociedad" to "alta-sociedad", "Masculino" to "masculino", "Femenino" to "femenino",
     "De cero a héroe" to "de-cero-a-heroe", "Moderno" to "moderno", "Fantasía" to "fantasia", "Aventura" to "aventura",
@@ -65,4 +70,58 @@ private val TAGS = arrayOf(
     "Segunda oportunidad" to "segunda-oportunidad", "Realeza" to "realeza", "Triángulo amoroso" to "triangulo-amoroso",
     "Traición" to "traicion", "Mafia" to "mafia", "Embarazo" to "embarazo", "Reconciliación" to "reconciliacion",
     "Drama histórico" to "drama-historico", "Suspense" to "suspense",
+    "Actualidad" to "actualidad", "Un romance complicado" to "un-romance-complicado", "Amor moderno" to "amor-moderno",
+    "Familia y ética" to "familia-y-etica", "Fuerte Plomo Femenino" to "fuerte-plomo-femenino", "Jefa" to "jefa",
+    "Superpoder" to "superpoder", "Tensión romántica" to "tension-romantica",
+    "Crecimiento femenino" to "crecimiento-femenino", "Lazos familiares" to "lazos-familiares",
+    "Amor difícil" to "amor-dificil", "Bofetada en la cara" to "bofetada-en-la-cara", "Juventud" to "juventud",
+    "Director general" to "director-general", "Almas gemelas" to "almas-gemelas",
+    "Protagonista femenina fuerte" to "protagonista-femenina-fuerte", "Superpoderes" to "superpoderes",
+    "Imaginación urbana" to "imaginacion-urbana", "Identidad secreta" to "identidad-secreta",
+    "Familia adinerada" to "familia-adinerada", "High society" to "high-society", "Hombre lobo" to "hombre-lobo-2",
+    "Heredera" to "heredera", "Niños monos" to "ninos-monos", "Imaginación masculina" to "imaginacion-masculina",
+    "Superación" to "superacion", "Identidades equivocadas" to "identidades-equivocadas",
+    "Haciéndose el tonto" to "haciendose-el-tonto", "Imaginación" to "imaginacion", "Urban" to "urban",
+    "Fantasía urbana" to "fantasia-urbana", "Alpha" to "alpha", "Dulce mimo" to "dulce-mimo",
+    "Hombre lobo alfa" to "hombre-lobo-alfa", "Revenge" to "revenge", "Dulce" to "dulce", "Romántico" to "romantico",
+    "Amantes por contrato" to "amantes-por-contrato", "Id. oculta" to "id-oculta", "Heroína" to "heroina",
+    "Amor a primera vista" to "amor-a-primera-vista", "Multimillonario" to "multimillonario",
+    "Romance del período" to "romance-del-periodo", "Vida de matrimonio" to "vida-de-matrimonio",
+    "Fantasy" to "fantasy", "Antigüedad" to "antiguedad", "Drama familiar" to "drama-familiar",
+    "Gángster" to "gangster", "Amor dulce" to "amor-dulce", "Harén" to "haren", "Tangled romance" to "tangled-romance",
+    "Desequilibrio de poder" to "desequilibrio-de-poder", "Drama del período" to "drama-del-periodo",
+)
+
+private val ENGLISH_TAGS = arrayOf(
+    "Drama" to "drama", "Revenge" to "revenge", "Counterattack" to "counterattack", "Romance" to "romance",
+    "High Society" to "high-society", "Modern" to "modern", "Fantasy" to "fantasy", "Urban" to "urban", "CEO" to "ceo",
+    "Zero to Hero" to "zero-to-hero", "Hidden Identity" to "hidden-identity", "Time Travel" to "time-travel",
+    "Strong Female Lead" to "strong-female-lead", "Family" to "family", "Male Lead" to "male-lead-2",
+    "Tangled romance" to "tangled-romance", "Modern day" to "modern-day", "Tit for Tat" to "tit-for-tat",
+    "System" to "system", "Rebirth" to "rebirth", "Urban Life" to "urban-life", "Boss lady" to "boss-lady",
+    "Mafia" to "mafia", "Family Bonds" to "family-bonds", "Family & ethics" to "family-ethics-2",
+    "Secret Identity" to "secret-identity", "Second Chance" to "second-chance", "Betrayal" to "betrayal",
+    "Romantic tension" to "romantic-tension", "Love After Marriage" to "love-after-marriage", "Werewolf" to "werewolf",
+    "Elite Families" to "elite-families", "Payback" to "payback", "Female Growth" to "female-growth",
+    "Superpowers" to "superpowers", "Sweet Romance" to "sweet-romance", "Modern Love" to "modern-love",
+    "Heiress" to "heiress", "Angsty Love" to "angsty-love", "Comeback" to "comeback", "Youth" to "youth",
+    "Love Triangle" to "love-triangle", "Billionaire" to "billionaire", "Underdog Rise" to "underdog-rise",
+    "Reconciliation" to "reconciliation", "Woman" to "woman", "Reversal of Fortune" to "reversal-of-fortune",
+    "Cute Kids" to "cute-kids", "Super Power" to "super-power", "Female" to "female",
+    "Identity Twist" to "identity-twist", "Thriller" to "thriller", "Fated Lovers" to "fated-lovers",
+    "Dark Romance" to "dark-romance", "Ancient" to "ancient", "Playing Dumb" to "playing-dumb",
+    "Mistaken identities" to "mistaken-identities", "Adventure" to "adventure", "The Comeback" to "the-comeback",
+    "Forbidden Love" to "forbidden-love", "Grassroots" to "grassroots", "Flash Marriage" to "flash-marriage",
+    "Contemporary" to "contemporary", "Plot" to "plot", "Contract Lovers" to "contract-lovers",
+    "Family Drama" to "family-drama", "Royalty" to "royalty", "Alpha" to "alpha", "Redemption" to "redemption",
+    "Sweet Love" to "sweet-love", "Modern Romance" to "modern-romance",
+)
+
+/** The languages of the site, whose value goes in its lang parameter. */
+val LANGUAGES = arrayOf(
+    "Español" to "es-ES", "English" to "en-US", "Bahasa Indonesia" to "id-ID", "日本語" to "ja-JP", "한국어" to "ko-KR",
+    "繁體中文" to "zh-TW", "ภาษาไทย" to "th-TH", "Deutsch" to "de-DE", "Português" to "pt-PT", "Français" to "fr-FR",
+    "العربية" to "ar-SA", "Tiếng Việt" to "vi-VN", "Русский" to "ru-RU", "Italiano" to "it-IT", "Türkçe" to "tr-TR",
+    "Filipino" to "tl-PH", "Melayu" to "ms-MY", "हिन्दी" to "hi-IN", "தமிழ்" to "ta-IN", "తెలుగు" to "te-IN",
+    "বাংলা" to "bn-BD", "Polski" to "pl-PL",
 )
