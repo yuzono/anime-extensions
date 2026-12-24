@@ -25,6 +25,7 @@ class Release(
     val description: String? = null,
     val genres: List<Genre> = emptyList(),
     @SerialName("is_ongoing") val isOngoing: Boolean? = null,
+    @SerialName("is_in_production") val isInProduction: Boolean? = null,
     @SerialName("episodes_total") val episodesTotal: Int? = null,
     val episodes: List<Episode> = emptyList(),
 )
@@ -114,10 +115,10 @@ internal fun Release.mappedFieldsOrNull(baseUrl: String): AnimeFields? {
         title = title,
         posterUrl = poster?.bestSrc().resolveAssetUrl(baseUrl),
         genre = genres.mapNotNull { it.name }.joinToString().ifBlank { null },
-        status = when (isOngoing) {
-            true -> SAnime.ONGOING
-            false -> SAnime.COMPLETED
-            null -> SAnime.UNKNOWN
+        status = when {
+            isOngoing == true || isInProduction == true -> SAnime.ONGOING
+            isOngoing == false -> SAnime.COMPLETED
+            else -> SAnime.UNKNOWN
         },
         description = buildString {
             this@mappedFieldsOrNull.year?.let { append("Год: $it\n") }

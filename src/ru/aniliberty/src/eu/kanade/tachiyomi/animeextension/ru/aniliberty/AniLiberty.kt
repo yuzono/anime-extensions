@@ -127,11 +127,12 @@ abstract class AniLiberty : AniSource() {
             if (e is CancellationException) throw e
             emptyList()
         }
-        val releases = franchises.firstOrNull()?.franchiseReleases
-            ?.sortedBy { it.sortOrder ?: 0 }
-            ?.mapNotNull { it.release?.toSAnimeOrNull(baseUrl) }
-            ?.filter { it.url != anime.url }
-            .orEmpty()
+        val releases = franchises.flatMap { franchise ->
+            franchise.franchiseReleases
+                .sortedBy { it.sortOrder ?: 0 }
+                .mapNotNull { it.release?.toSAnimeOrNull(baseUrl) }
+        }.distinctBy { it.url }
+            .filter { it.url != anime.url }
         return listOf(Related("Франшиза", releases)).filter { it.animes.isNotEmpty() }
     }
 
