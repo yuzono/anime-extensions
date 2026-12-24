@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Anime-Stream"
-    versionCode = 4
+    versionCode = 5
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -14,5 +14,10 @@ yuzono {
         lang = "de"
         id = 314593699490737069L
         baseUrl = "https://anime-stream.to"
+    }
+
+    deeplink {
+        path("/anime-serien/..*")
+        path("/anime-filme/..*")
     }
 }
