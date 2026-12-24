@@ -2,9 +2,9 @@ package eu.kanade.tachiyomi.animeextension.es.animeonlineninja
 
 import android.util.Base64
 import androidx.preference.PreferenceScreen
-import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.luluextractor.LuluExtractor
+import aniyomi.lib.megaextractor.MegaExtractor
 import aniyomi.lib.mixdropextractor.MixDropExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.savefileextractor.SavefileExtractor
@@ -13,6 +13,7 @@ import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
+import aniyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -22,26 +23,33 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.lib.i18n.Intl
+import keiyoushi.network.get
+import keiyoushi.source.model.SAnimeSeasonUpdate
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import okhttp3.CacheControl
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
-import okhttp3.Response
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 @Source
 abstract class AnimeOnlineNinja : DooPlay() {
@@ -55,7 +63,7 @@ abstract class AnimeOnlineNinja : DooPlay() {
         )
     }
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/tendencias/page/$page/", headers)
+    override fun popularAnimeUrl(page: Int) = "$baseUrl/tendencias/page/$page/"
 
     override fun popularAnimeSelector() = latestUpdatesSelector()
 
@@ -66,25 +74,24 @@ abstract class AnimeOnlineNinja : DooPlay() {
 
     override fun latestUpdatesNextPageSelector() = "div.pagination > *:last-child:not(span):not(.current)"
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         if (query.isNotBlank()) {
-            val url = "$baseUrl/page/$page/".toHttpUrl().newBuilder().addQueryParameter("s", query.trim()).build()
-            return GET(url, headers)
+            return "$baseUrl/page/$page/".toHttpUrl().newBuilder().addQueryParameter("s", query.trim()).build().toString()
         }
         val path = listOf(
             filters.firstInstance<YearFilter>().path,
             filters.firstInstance<GenreFilter>().path,
             filters.firstInstance<SectionFilter>().path,
         ).first { it.isNotEmpty() }
-        return GET("$baseUrl/$path/page/$page/", headers)
+        return "$baseUrl/$path/page/$page/"
     }
 
     override val fetchGenres = false
 
     override fun getFilterList() = filterList(intl)
 
-    // The site uses the DooPlay icon font instead of FontAwesome.
-    override val animeMenuSelector = "div.pag_episodes div.item a[href] i.icon-bars"
+    // Older episode pages use the DooPlay icon font for the series link, newer ones FontAwesome.
+    override val animeMenuSelector = "div.pag_episodes div.item a[href] i.icon-bars, div.pag_episodes div.item a[href] i.fa-bars"
 
     override val episodeMovieText get() = intl["movie_episode"]
 
@@ -98,25 +105,72 @@ abstract class AnimeOnlineNinja : DooPlay() {
 
     // Series pages group their episodes by season, which the app shows as separate entries; films stay single-episode.
     private fun SAnime.withFetchType() = apply {
-        fetch_type = if (url.startsWith("/$SERIES_PATH/")) FetchType.Seasons else FetchType.Episodes
+        val isSeries = url.startsWith("/$SERIES_PATH/") && "#$SEASON_FRAGMENT" !in url
+        fetch_type = if (isSeries) FetchType.Seasons else FetchType.Episodes
     }
 
-    override suspend fun getSeasonList(anime: SAnime): List<SAnime> {
-        val document = client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().useAsJsoup()
-        return document.select(seasonListSelector).mapNotNull { season ->
-            val number = season.selectFirst("span.se-t")?.text()?.toIntOrNull() ?: return@mapNotNull null
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate {
+        if (!fetchDetails && !fetchSeasons) return SAnimeSeasonUpdate(anime, seasons)
+        val document = client.get(getAnimeUrl(anime), CacheControl.FORCE_NETWORK).useAsJsoup()
+        val details = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url }.withFetchType() else anime
+        return SAnimeSeasonUpdate(details, if (fetchSeasons) seasonList(document, details) else seasons)
+    }
+
+    private fun seasonList(document: Document, anime: SAnime): List<SAnime> = document.select(seasonListSelector)
+        .mapNotNull { season ->
+            val number = season.seasonNumber() ?: return@mapNotNull null
             SAnime.create().apply {
                 url = "${anime.url}#$SEASON_FRAGMENT$number"
-                title = season.selectFirst("span.title")?.ownText()?.ifEmpty { null } ?: intl.format("season_name", number)
+                title = seasonTitle(anime.title, season, number)
                 thumbnail_url = anime.thumbnail_url
+                // The app may show a season without fetching its details, so it starts with the series' ones.
+                description = anime.description
+                genre = anime.genre
+                status = anime.status
+                author = anime.author
+                artist = anime.artist
                 season_number = number.toDouble()
                 fetch_type = FetchType.Episodes
             }
         }.sortedByDescending { it.season_number }
+
+    private fun Element.seasonNumber() = selectFirst("span.se-t")?.text()?.toIntOrNull()
+
+    // The player shows the entry's title, so a season keeps its series' name in front of the season's.
+    private fun seasonTitle(seriesTitle: String, season: Element, number: Int): String {
+        val name = season.selectFirst("span.title")?.ownText()?.ifEmpty { null } ?: intl.format("season_name", number)
+        return "$seriesTitle - $name"
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = getRealAnimeDoc(response.useAsJsoup())
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val document = getRealAnimeDoc(client.get(getAnimeUrl(anime), CacheControl.FORCE_NETWORK).useAsJsoup())
+        // A season entry is its series page with the season number in the url fragment.
+        val season = anime.url.substringAfter("#$SEASON_FRAGMENT", "").toIntOrNull()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) seasonDetails(document, anime, season) else anime,
+            episodes = if (fetchEpisodes) seasonEpisodes(document, season) else episodes,
+        )
+    }
+
+    private fun seasonDetails(document: Document, anime: SAnime, season: Int?): SAnime {
+        val details = animeDetailsParse(document).apply { url = anime.url }.withFetchType()
+        val seasonElement = document.select(seasonListSelector).firstOrNull { it.seasonNumber() == season }
+        if (seasonElement != null && season != null) details.title = seasonTitle(details.title, seasonElement, season)
+        return details
+    }
+
+    private fun seasonEpisodes(document: Document, wanted: Int?): List<SEpisode> {
         val seasons = document.select(seasonListSelector)
         if (seasons.isEmpty()) {
             return listOf(
@@ -127,9 +181,8 @@ abstract class AnimeOnlineNinja : DooPlay() {
                 },
             )
         }
-        val wanted = response.request.url.fragment?.removePrefix(SEASON_FRAGMENT)
         return seasons
-            .filter { wanted == null || it.selectFirst("span.se-t")?.text() == wanted }
+            .filter { wanted == null || it.seasonNumber() == wanted }
             .flatMap { season -> season.select(episodeListSelector()).map(::seasonEpisode) }
             .sortedByDescending { it.episode_number }
     }
@@ -156,15 +209,71 @@ abstract class AnimeOnlineNinja : DooPlay() {
 
     override val additionalInfoItems = listOf("Título", "Temporadas", "Episodios", "Duración media")
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val document = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().useAsJsoup()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
         return document.select("ul#playeroptionsul li[data-post]").parallelCatchingFlatMap { player ->
             val label = player.selectFirst("span.title")?.text().orEmpty()
             hostersFromEmbed(playerEmbedUrl(player), label)
+        }.filterNot { isBehindChallenge(it.internalData) }
+            .parallelCatchingFlatMap { hoster -> if (isAvailable(hoster.internalData)) listOf(hoster) else emptyList() }
+    }
+
+    // These hosts answer every embed with Cloudflare's interactive check, which only a person can pass.
+    private fun isBehindChallenge(url: String): Boolean {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return false
+        return CHALLENGE_HOSTS.any { it in host }
+    }
+
+    private val probeClient by lazy { client.newBuilder().callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build() }
+
+    // A mirror whose host is gone or whose file was deleted would only show up as a server without
+    // videos. Anything else, a Cloudflare check or a slow host included, stays.
+    private suspend fun isAvailable(url: String): Boolean = try {
+        val pageUrl = probeUrl(url)
+        val page = probeClient.newCall(GET(pageUrl, headers.newBuilder().set("Referer", url).build())).await().use { response ->
+            if (response.code in GONE_CODES) return false
+            Jsoup.parse(response.peekBody(PROBE_PAGE_BYTES).string(), pageUrl)
+        }
+        val player = if (page.selectFirst(EMBED_FORM_SELECTOR) != null) postEmbedForm(page) else page
+        !player.isRemovalNotice()
+    } catch (e: UnknownHostException) {
+        false
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        true
+    }
+
+    // Filemoon and UPNShare pages are scripts that always load; only their APIs tell whether the file exists.
+    private fun probeUrl(url: String): String {
+        val embed = url.toHttpUrl()
+        return when (serverOf(url)) {
+            "Filemoon" -> "https://${embed.host}/api/videos/${embed.pathSegments.getOrNull(1)}/embed/details"
+            "UPNShare" -> "https://${embed.host}/api/public/resolve?file1=${embed.fragment?.substringBefore("&")}&host=${embed.host}"
+            else -> url
         }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    // XFileSharing hosts (Uqload, SaveFiles) only tell whether the file still exists once their embed form is posted.
+    private suspend fun postEmbedForm(page: Document): Document {
+        val pageUrl = page.location().toHttpUrl()
+        val form = FormBody.Builder()
+            .add("op", "embed")
+            .add("file_code", pageUrl.pathSegments.last().removeSuffix(".html").substringAfterLast('-'))
+            .add("auto", "1")
+            .add("referer", "")
+            .build()
+        val formHeaders = headers.newBuilder().set("Referer", pageUrl.toString()).build()
+        return probeClient.newCall(POST("https://${pageUrl.host}/dl", formHeaders, form)).await().useAsJsoup()
+    }
+
+    // Removal notices are short pages; on a real player page these words only show up inside scripts.
+    private fun Document.isRemovalNotice(): Boolean {
+        val text = body().text()
+        return REMOVAL_TEXT.containsMatchIn(title()) || (text.length < NOTICE_TEXT_LENGTH && REMOVAL_TEXT.containsMatchIn(text))
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val url = hoster.internalData
         return hostVideos(url, hoster.hosterName) ?: universalExtractor.videosFromUrl(url, headers, prefix = "${hoster.hosterName} ")
     }
@@ -184,10 +293,18 @@ abstract class AnimeOnlineNinja : DooPlay() {
 
     private suspend fun hostersFromEmbed(url: String, label: String): List<Hoster> {
         if (serverOf(url) == null) {
-            val document = client.newCall(GET(url, headers)).awaitSuccess().useAsJsoup()
-            document.selectFirst("script#msp-data")?.data()?.let { return multiServerHosters(it.parseAs()) }
+            multiServerData(url)?.let { return multiServerHosters(it) }
         }
         return listOf(hoster(label, url))
+    }
+
+    // An embed that can't be read here still gets its own hoster, which the WebView extractor may play.
+    private suspend fun multiServerData(url: String): MultiServerData? = try {
+        client.newCall(GET(url, headers)).awaitSuccess().useAsJsoup().selectFirst("script#msp-data")?.data()?.parseAs()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     /**
@@ -195,7 +312,7 @@ abstract class AnimeOnlineNinja : DooPlay() {
      * before base64-encoding it.
      */
     private fun multiServerHosters(player: MultiServerData): List<Hoster> = player.langs.flatMap { language ->
-        language.items.map { hoster("${language.code} ${it.name}", decodeLink(it.url, player.pk)) }
+        language.items.map { hoster("${language.code} ${it.name}", decodeLink(it.url, player.pk).withLiveDomain()) }
     }
 
     // Mirrors without a dedicated extractor fall back to a WebView, which is too heavy to run for every
@@ -211,6 +328,9 @@ abstract class AnimeOnlineNinja : DooPlay() {
                 .thenByDescending { it.hosterName.contains(server, true) },
         )
     }
+
+    // luluvdo.com no longer resolves; lulustream.com redirects to Lulu's current domain.
+    private fun String.withLiveDomain() = replace("://luluvdo.com/", "://lulustream.com/")
 
     private fun decodeLink(encoded: String, key: String): String {
         val bytes = Base64.decode(encoded, Base64.DEFAULT)
@@ -232,9 +352,14 @@ abstract class AnimeOnlineNinja : DooPlay() {
             "Mp4Upload" -> mp4uploadExtractor.videosFromUrl(url, headers, prefix = "$label ")
             "StreamTape" -> streamTapeExtractor.videosFromUrl(url, label)
             "MixDrop" -> mixDropExtractor.videosFromUrl(url, prefix = "$label ")
-            "DoodStream" -> doodExtractor.videosFromUrl(url, label, false)
             "SaveFiles" -> savefileExtractor.videosFromUrl(url, "$label ")
             "Lulu" -> luluExtractor.videosFromUrl(url, "$label ")
+            "Voe" -> voeExtractor.videosFromUrl(url, "$label ")
+            "Mega" -> megaExtractor.videosFromUrl(url, "$label ").map { it.withSoftwareDecoding() }
+            "Hexload" -> hexloadExtractor.videosFromUrl(url, "$label ")
+            "UPNShare" -> unsExtractor.videosFromUrl(url, "$label ")
+            "EarnVids" -> unsExtractor.videosFromEmbed(url, label)
+            "HLS" -> listOf(Video(videoUrl = url, videoTitle = "$label HLS", headers = zillaHeaders(url)))
             else -> null
         }
     }
@@ -246,9 +371,23 @@ abstract class AnimeOnlineNinja : DooPlay() {
     private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
     private val mixDropExtractor by lazy { MixDropExtractor(client) }
-    private val doodExtractor by lazy { DoodExtractor(client) }
     private val savefileExtractor by lazy { SavefileExtractor(client, preferences) }
     private val luluExtractor by lazy { LuluExtractor(client, headers) }
+    private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val megaExtractor by lazy { MegaExtractor(client, headers) }
+    private val hexloadExtractor by lazy { HexloadExtractor(client, headers) }
+    private val unsExtractor by lazy { UnsExtractor(client, headers) }
+
+    // Zilla only serves its playlist parts to requests that look like its own player.
+    private fun zillaHeaders(url: String) = headers.newBuilder()
+        .set("Referer", "https://${url.toHttpUrl().host}/")
+        .set("Sec-Fetch-Site", "same-origin")
+        .set("Sec-Fetch-Mode", "cors")
+        .set("Sec-Fetch-Dest", "empty")
+        .build()
+
+    // MEGA streams are decrypted by a local server, which hardware decoders often fail to keep up with.
+    private fun Video.withSoftwareDecoding() = copy(mpvArgs = mpvArgs.filterNot { it.first == "hwdec" } + ("hwdec" to "no"))
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -282,6 +421,7 @@ abstract class AnimeOnlineNinja : DooPlay() {
         )
     }
 
+    override val prefQualityTitle by lazy { intl["pref_quality_title"] }
     override val prefQualityValues = arrayOf("480p", "720p", "1080p")
     override val prefQualityEntries = prefQualityValues
 
@@ -299,11 +439,20 @@ abstract class AnimeOnlineNinja : DooPlay() {
 
     companion object {
         private const val SERIES_PATH = "anime"
+        private const val PROBE_TIMEOUT_SECONDS = 10L
+        private const val PROBE_PAGE_BYTES = 64 * 1024L
+        private const val NOTICE_TEXT_LENGTH = 300
+        private const val EMBED_FORM_SELECTOR = "form#F1[action=/dl]"
+        private val REMOVAL_TEXT = Regex("deleted|removed|no longer available|not found", RegexOption.IGNORE_CASE)
+
+        // 52x come from Cloudflare when the host behind it is down.
+        private val GONE_CODES = setOf(404, 410, 521, 522, 523, 525, 530)
+        private val CHALLENGE_HOSTS = listOf("dood", "d000d", "d0000d", "ds2play", "ds2video", "playmogo")
         private const val SEASON_FRAGMENT = "temporada-"
         private const val PREF_LANG_KEY = "preferred_lang"
         private const val PREF_LANG_DEFAULT = "SUB"
         private const val PREF_SERVER_KEY = "preferred_server"
-        private const val PREF_SERVER_DEFAULT = "StreamWish"
+        private const val PREF_SERVER_DEFAULT = "Filemoon"
 
         private val SERVERS = linkedMapOf(
             "StreamWish" to listOf("streamwish", "wish", "vibuxer", "swdyu", "iplayerhls", "streamgg"),
@@ -313,9 +462,15 @@ abstract class AnimeOnlineNinja : DooPlay() {
             "Mp4Upload" to listOf("mp4upload"),
             "StreamTape" to listOf("streamtape", "stape", "shavetape"),
             "MixDrop" to listOf("mixdrop", "mxdrop"),
-            "DoodStream" to listOf("dood", "d000d", "d0000d", "ds2play", "ds2video"),
             "SaveFiles" to listOf("savefiles"),
-            "Lulu" to listOf("luluvid", "lulustream", "luluvdo"),
+            "Lulu" to listOf("luluvid", "lulustream", "luluvdo", "lplaygo", "luplaylu"),
+            // VOE hides behind ever-changing redirect domains; these are the ones the site uses.
+            "Voe" to listOf("voe", "juliaeachsomeone", "loritrainingstate"),
+            "Mega" to listOf("mega.nz"),
+            "Hexload" to listOf("hexload"),
+            "UPNShare" to listOf("uns.bio", "upnshare"),
+            "EarnVids" to listOf("morencius", "vidhigh"),
+            "HLS" to listOf("zilla-networks"),
         )
     }
 }

@@ -20,16 +20,18 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:doodextractor"))
     implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:i18n"))
     implementation(project(":lib:luluextractor"))
+    implementation(project(":lib:megaextractor"))
     implementation(project(":lib:mixdropextractor"))
     implementation(project(":lib:mp4uploadextractor"))
+    implementation(project(":lib:playlistutils"))
     implementation(project(":lib:savefileextractor"))
     implementation(project(":lib:streamtapeextractor"))
     implementation(project(":lib:streamwishextractor"))
     implementation(project(":lib:universalextractor"))
     implementation(project(":lib:uqloadextractor"))
     implementation(project(":lib:vidhideextractor"))
+    implementation(project(":lib:voeextractor"))
 }
