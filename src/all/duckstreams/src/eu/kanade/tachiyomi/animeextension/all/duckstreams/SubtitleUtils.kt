@@ -152,7 +152,7 @@ internal fun subtitleTracks(
         if (subtitle.forced == true) add("Forced")
         if (subtitle.hearingImpaired == true) add("SDH")
     }
-    val label = if (flags.isEmpty()) baseLabel else "$baseLabel [${flags.joinToString(", ")}]"
+    val label = if (flags.isEmpty()) baseLabel else "$baseLabel [${flags.joinToString()}]"
     Track(url.toString(), label)
 }
 

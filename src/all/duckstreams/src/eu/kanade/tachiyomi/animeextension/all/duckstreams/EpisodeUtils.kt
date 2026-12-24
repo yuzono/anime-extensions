@@ -277,7 +277,6 @@ internal fun buildEpisodeList(
     episodeOffset: Int = 0,
     selectedSeason: Int? = null,
     groupBySeason: Boolean = false,
-    anymexSeasonsHack: Boolean = false,
 ): List<SEpisode> {
     val rawVideos = meta?.videos.orEmpty()
     val isAnime = meta?.genres?.any { it.equals("Anime", ignoreCase = true) } == true ||
@@ -370,10 +369,7 @@ internal fun buildEpisodeList(
         }
         val title = episodeTitle(video, "Episode $displayNumber")
 
-        // Display formatting: when AnymeX seasons hack is enabled on flat grouped lists, prefix
-        // titles with "S{season} E{ep} - " so AnymeXExtensionRuntimeBridge's regex detects seasons.
         val episodeName = when {
-            anymexSeasonsHack && groupBySeason && selectedSeason == null -> "S$season E$displayNumber - $title"
             useSeasonLocalNumbers -> title
             isAnime && regular.size >= 60 -> if (title == "Episode $number") title else "Episode $number - $title"
             isAnime -> title
@@ -406,7 +402,6 @@ internal fun buildEpisodeList(
         val videoId = video.id.takeIf(String::isNotBlank) ?: "${media.baseId}:$season:$episode"
         val title = episodeTitle(video, "Special $episode")
         val specialName = when {
-            anymexSeasonsHack && groupBySeason && selectedSeason == null -> "S0 E$episode - $title"
             isAnime || useSeasonLocalNumbers -> {
                 if (title == "Special $episode" || title.startsWith("Special ", ignoreCase = true)) {
                     title
@@ -775,7 +770,7 @@ internal fun streamReleaseGroup(stream: StreamDto): String? {
     if (filename != null) {
         BRACKET_GROUP.findAll(filename).forEach { match ->
             val group = match.groupValues[1].trim()
-            if (group.isEmpty() || group.lowercase(Locale.US) in GROUP_TAGS) return@forEach
+            if (group.isEmpty() || group.lowercase(Locale.ROOT) in GROUP_TAGS) return@forEach
             if (group.length > 30 || HASH_OR_DIGITS.matches(group)) return@forEach
             return group
         }
@@ -809,7 +804,7 @@ internal fun formatStreamVideoTitle(
     val seen = mutableSetOf<String>()
     fun raw(value: String?): String? {
         val text = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
-        return text.takeIf { seen.add(it.lowercase(Locale.US)) }
+        return text.takeIf { seen.add(it.lowercase(Locale.ROOT)) }
     }
 
     val sourceType = if (isTorrent) "Torrent" else "HTTP"

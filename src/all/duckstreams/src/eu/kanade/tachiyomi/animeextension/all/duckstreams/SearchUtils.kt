@@ -39,12 +39,12 @@ internal fun catalogRequestUrl(
 
 internal fun String.isMediaType(): Boolean = normalizeCatalogMediaType(this) != null || equals("anime", ignoreCase = true)
 
-internal fun String.normalizedTitle(): String = lowercase(Locale.US)
+internal fun String.normalizedTitle(): String = lowercase(Locale.ROOT)
     .split(TITLE_SEPARATOR)
     .filter(String::isNotBlank)
     .joinToString(" ")
 
-internal fun String.compactTitle(): String = lowercase(Locale.US).filter(Char::isLetterOrDigit)
+internal fun String.compactTitle(): String = lowercase(Locale.ROOT).filter(Char::isLetterOrDigit)
 
 internal fun String.matchesExactTitle(other: String): Boolean {
     val normalized = normalizedTitle()

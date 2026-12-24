@@ -34,7 +34,7 @@ object ExtraTypeSerializer : KSerializer<ExtraType> {
 }
 
 @Serializable
-data class CatalogDto(
+class CatalogDto(
     val id: String = "",
     val type: String = "",
     val name: String? = null,
@@ -45,13 +45,13 @@ data class CatalogDto(
     var transportUrl: String = "",
 ) {
     @Serializable
-    data class LastVideoDto(
+    class LastVideoDto(
         val id: String = "",
         val released: String? = null,
     )
 
     @Serializable
-    data class ExtraDto(
+    class ExtraDto(
         @SerialName("name")
         val type: ExtraType,
         val isRequired: Boolean? = null,

@@ -54,7 +54,7 @@ internal data class AddonLoadResult(
 
     fun requireStreamAddon(): AddonDto {
         val primary = primaryStreamEntry
-            ?: throw IllegalStateException("No stream manifest URL configured. Set your Duck Streams manifest URL in DuckStreams settings.")
+            ?: throw IllegalStateException("No stream manifest URL configured. Set your stream manifest URL in extension settings.")
         primary.addon?.let { return it }
         val failure = primary.failure
         val detail = failure?.let { "${it.kind.label}: ${it.summary}" } ?: "Unknown error"

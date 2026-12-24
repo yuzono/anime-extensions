@@ -39,7 +39,7 @@ object AddonResourceSerializer : KSerializer<AddonResource> {
 }
 
 @Serializable
-data class ResourceDto(
+class ResourceDto(
     val name: AddonResource,
     val types: List<String>? = null,
     val idPrefixes: List<String>? = null,

@@ -64,6 +64,8 @@ private val SUBTITLE_MARKER_REGEX = Regex("(?i)^[\\s\\]\\[(){}._-]*(?:sub|subs|s
 private val AMBIGUOUS_SHORT_CODES = setOf("hi", "he", "it", "no")
 private val LANGUAGE_CODE_REGEX = Regex("[a-z]{2,3}")
 private val DUAL_AUDIO_REGEX = Regex("(?i)\\b(?:dual[ -]?audio|multi[ -]?audio)\\b")
+private val EXPLICIT_LANG_BEFORE_REGEX = Regex("(?i)(?:language|lang|audio|dub)\\s*[:=]?\\s*$")
+private val EXPLICIT_LANG_AFTER_REGEX = Regex("(?i)^\\s*(?:audio|dub)\\b")
 
 internal fun detectStreamLanguages(texts: List<String>): List<StreamLanguage> {
     val found = LinkedHashMap<String, StreamLanguage>()
@@ -77,8 +79,8 @@ internal fun detectStreamLanguages(texts: List<String>): List<StreamLanguage> {
                 val afterText = text.substring(match.range.last + 1)
                 val after = afterText.take(1)
                 val wrapped = before in setOf("[", "(", "{", "_") && after in setOf("]", ")", "}", "_")
-                val explicitContext = Regex("(?i)(?:language|lang|audio|dub)\\s*[:=]?\\s*$")
-                    .containsMatchIn(beforeText) || Regex("(?i)^\\s*(?:audio|dub)\\b").containsMatchIn(afterText)
+                val explicitContext = EXPLICIT_LANG_BEFORE_REGEX.containsMatchIn(beforeText) ||
+                    EXPLICIT_LANG_AFTER_REGEX.containsMatchIn(afterText)
                 if (!wrapped && !explicitContext) continue
             }
             val followingText = text.substring(match.range.last + 1)

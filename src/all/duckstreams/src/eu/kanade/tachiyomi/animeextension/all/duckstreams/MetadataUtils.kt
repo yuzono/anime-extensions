@@ -26,7 +26,7 @@ internal data class MediaUrl(
 internal val MetaDto.resolvedImdbId: String?
     get() = imdbId?.trim()?.takeIf(String::isNotEmpty) ?: imdbIdSnake?.trim()?.takeIf(String::isNotEmpty)
 
-internal fun normalizeCatalogMediaType(type: String): String? = when (type.lowercase(Locale.US)) {
+internal fun normalizeCatalogMediaType(type: String): String? = when (type.lowercase(Locale.ROOT)) {
     "movie", "anime.movie" -> "movie"
     "series", "anime", "anime.series" -> "series"
     else -> null
@@ -127,7 +127,7 @@ internal fun parseMediaUrl(raw: String): MediaUrl? {
 internal fun formatImdbRating(rating: JsonElement?): String? {
     val value = (rating as? JsonPrimitive)?.contentOrNull?.trim()?.toDoubleOrNull() ?: return null
     if (!value.isFinite() || value !in 0.0..10.0) return null
-    return String.format(Locale.US, "IMDb: %.1f/10", value)
+    return String.format(Locale.ROOT, "IMDb: %.1f/10", value)
 }
 
 internal fun metadataDescription(

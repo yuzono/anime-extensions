@@ -64,7 +64,7 @@ internal fun manifestCapabilities(manifest: ManifestDto): String {
         if (AddonResource.META in resources) add("meta")
         if (manifest.catalogs.isNotEmpty()) add("catalogs")
     }
-    return capabilities.joinToString(", ").ifEmpty { "no supported resources" }
+    return capabilities.joinToString().ifEmpty { "no supported resources" }
 }
 
 internal fun sanitizeUrlForDiagnostics(raw: String): String {
@@ -176,7 +176,7 @@ internal fun describeUnsupportedManifestResource(
         return "$addonLabel '${manifest.name}' does not provide $resourceName for '$entryType'."
     }
     val prefixes = manifest.supportedIdPrefixes(resourceType, entryType).orEmpty()
-    val supportedText = if (prefixes.isEmpty()) "none" else prefixes.joinToString(", ")
+    val supportedText = if (prefixes.isEmpty()) "none" else prefixes.joinToString()
     val prefixLabel = formatIdPrefixLabel(id)
     return "$addonLabel '${manifest.name}' does not support $prefixLabel IDs for '$entryType' $resourceName (supports: $supportedText)."
 }

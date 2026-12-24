@@ -5,7 +5,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 @Serializable
-data class AddonDto(
+class AddonDto(
     val transportUrl: String,
     val manifest: ManifestDto,
 ) {
@@ -20,7 +20,7 @@ data class AddonDto(
 }
 
 @Serializable
-data class ManifestDto(
+class ManifestDto(
     val name: String = "Addon",
     val types: List<String> = emptyList(),
 

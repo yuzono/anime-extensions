@@ -66,13 +66,13 @@ internal fun parseBitrateMbps(text: String): Double? {
     }.takeIf { it > 0 }
 }
 
-internal fun formatBitrateMbps(mbps: Double): String = String.format(Locale.US, "%.1f Mbps", mbps)
+internal fun formatBitrateMbps(mbps: Double): String = String.format(Locale.ROOT, "%.1f Mbps", mbps)
 
 internal fun formatReadableSize(bytes: Long): String = when {
-    bytes >= 1_000_000_000_000L -> String.format(Locale.US, "%.2f TB", bytes / 1_000_000_000_000.0)
-    bytes >= 1_000_000_000L -> String.format(Locale.US, "%.1f GB", bytes / 1_000_000_000.0)
-    bytes >= 1_000_000L -> String.format(Locale.US, "%.1f MB", bytes / 1_000_000.0)
-    else -> String.format(Locale.US, "%.0f KB", bytes / 1_000.0)
+    bytes >= 1_000_000_000_000L -> String.format(Locale.ROOT, "%.2f TB", bytes / 1_000_000_000_000.0)
+    bytes >= 1_000_000_000L -> String.format(Locale.ROOT, "%.1f GB", bytes / 1_000_000_000.0)
+    bytes >= 1_000_000L -> String.format(Locale.ROOT, "%.1f MB", bytes / 1_000_000.0)
+    else -> String.format(Locale.ROOT, "%.0f KB", bytes / 1_000.0)
 }
 
 /**
