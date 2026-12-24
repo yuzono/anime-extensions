@@ -118,7 +118,7 @@ internal fun Release.mappedFieldsOrNull(baseUrl: String): AnimeFields? {
         status = when {
             isOngoing == true -> SAnime.ONGOING
             isInProduction == true -> SAnime.ONGOING
-            isOngoing == false && isInProduction == false -> SAnime.COMPLETED
+            isOngoing == false && isInProduction == false && episodesTotal != null && episodesTotal > 0 -> SAnime.COMPLETED
             else -> SAnime.UNKNOWN
         },
         description = buildString {
