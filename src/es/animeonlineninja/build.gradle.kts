@@ -13,7 +13,7 @@ yuzono {
 
     source {
         lang = "es"
-        baseUrl = "https://www.veranime.ninja"
+        baseUrl = "https://veranime.ninja"
         // Keeps the id of the former AnimeOnline.Ninja source so existing libraries carry over.
         id = 2765997893095141044L
     }
