@@ -15,6 +15,7 @@ import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.CancellationException
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
@@ -114,7 +115,10 @@ abstract class Mikai : AniSource() {
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val similar = runCatching {
             client.get("$apiUrl/anime/${anime.titleId()}").parseAs<AnimeResponse>().result?.similar
-        }.getOrNull().orEmpty()
+        }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            null
+        }.orEmpty()
         return listOf(Related("Схожі", similar.mapNotNull { it.toSAnimeOrNull() }))
             .filter { it.animes.isNotEmpty() }
     }
@@ -140,7 +144,13 @@ abstract class Mikai : AniSource() {
         val episode = release.episodes.firstOrNull { it.number?.formatNumber() == parts[2] } ?: return emptyList()
         return episode.sources.flatMap { source ->
             val url = source.embedUrl?.takeIf { it.isNotBlank() } ?: return@flatMap emptyList()
-            universalExtractor.videosFromUrl(url, embedHeaders(source.provider), prefix = source.provider ?: "Mikai")
+            try {
+                universalExtractor.videosFromUrl(url, embedHeaders(source.provider), prefix = source.provider ?: "Mikai")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
         }.distinctBy { it.videoUrl }
     }
 
