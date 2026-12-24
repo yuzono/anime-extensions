@@ -41,5 +41,5 @@ private val PACK_SEASON_ONLY = Regex(
 )
 private val EXPLICIT_EPISODE_LABEL = Regex("(?i)(?<![a-z0-9])S0*\\d{1,2}[\\s._-]*E0*\\d{1,4}(?!\\d)")
 private val PACK_EPISODE_RANGE = Regex(
-    "(?i)E0*\\d{1,4}\\s*[-~]\\s*(?:S0*\\d{1,2}[\\s._-]*)?E0*\\d{1,4}(?![0-9a-z])|\\b\\d{1,4}\\s*[-~]\\s*\\d{1,4}\\b",
+    "(?i)E0*\\d{1,4}\\s*[-~]\\s*(?:S0*\\d{1,2}[\\s._-]*)?E?0*\\d{1,4}(?![0-9a-z])|\\b\\d{1,4}\\s*[-~]\\s*\\d{1,4}\\b",
 )

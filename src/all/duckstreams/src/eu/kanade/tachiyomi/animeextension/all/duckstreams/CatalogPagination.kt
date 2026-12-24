@@ -50,6 +50,7 @@ internal suspend fun <T> paginateCatalogs(
     pageSize: Int,
     process: (List<T>) -> List<T>,
     fetchChunk: suspend (CatalogDto, Int) -> CatalogChunk<T>,
+    keySelector: (T) -> Any? = { it },
 ): PagedCatalogEntries<T> {
     if (catalogs.isEmpty()) return PagedCatalogEntries(emptyList(), false)
 
@@ -57,33 +58,43 @@ internal suspend fun <T> paginateCatalogs(
     val offset = (safePage - 1) * pageSize
     val target = offset + pageSize
     val states = catalogs.map { catalog -> CatalogState<T>(catalog) }
-    var processed = emptyList<T>()
+    val accumulated = mutableListOf<T>()
+    val seenProcessedKeys = mutableSetOf<Any?>()
     var rounds = 0
 
     while (true) {
-        processed = process(interleaveCatalogEntries(states.map { it.entries }))
         val anyActive = states.any { !it.exhausted }
-        if (processed.size >= target || !anyActive || rounds >= MAX_CATALOG_ROUNDS) break
+        if (accumulated.size >= target || !anyActive || rounds >= MAX_CATALOG_ROUNDS) break
 
         val active = states.filter { !it.exhausted }
         val chunks = active.mapBounded(MAX_CONCURRENT_CATALOG_FETCHES) { state ->
             state to fetchChunk(state.catalog, state.nextSkip)
         }
+        val roundEntriesByState = HashMap<CatalogState<T>, List<T>>(chunks.size)
         for ((state, chunk) in chunks) {
             val wasFirstChunk = state.nextSkip == 0
             state.nextSkip += chunk.rawCount
             val newKeys = chunk.rawKeys.filter { state.seenRawKeys.add(it) }
             state.entries += chunk.entries
+            roundEntriesByState[state] = chunk.entries
             if (chunk.rawCount <= 0 || !chunk.hasMore || (!wasFirstChunk && newKeys.isEmpty())) {
                 state.exhausted = true
+            }
+        }
+        // Interleave and process only the newly fetched round, then append unseen entries so
+        // earlier page positions never shift when later chunks pass filtering.
+        val roundInterleaved = interleaveCatalogEntries(states.map { roundEntriesByState[it].orEmpty() })
+        for (entry in process(roundInterleaved)) {
+            if (seenProcessedKeys.add(keySelector(entry))) {
+                accumulated += entry
             }
         }
         rounds++
     }
 
-    val pageEntries = processed.drop(offset).take(pageSize)
-    val hasMore = processed.size > offset + pageEntries.size ||
-        (processed.size >= target && states.any { !it.exhausted })
+    val pageEntries = accumulated.drop(offset).take(pageSize)
+    val hasMore = accumulated.size > offset + pageEntries.size ||
+        (accumulated.size >= target && states.any { !it.exhausted })
     return PagedCatalogEntries(pageEntries, hasMore)
 }
 

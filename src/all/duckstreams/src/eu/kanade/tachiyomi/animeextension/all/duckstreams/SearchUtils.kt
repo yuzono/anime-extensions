@@ -24,14 +24,14 @@ internal fun catalogRequestUrl(
     } else {
         val extras = buildString {
             append("search=")
-            append(query.trim())
+            append(encodeUriValue(query.trim()))
             if (skip > 0) {
                 append("&skip=")
                 append(skip)
             }
         }
         builder.addPathSegment(catalogId)
-            .addPathSegment("$extras.json")
+            .addEncodedPathSegment("$extras.json")
     }
 
     return builder.build()

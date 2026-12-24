@@ -60,6 +60,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.seconds
 
 internal data class CanonicalMetaResult(
@@ -357,6 +358,7 @@ abstract class DuckStreams :
             fetchChunk = { catalog, skip ->
                 fetchCatalogPage(resolved.manifest, resolved.baseUrl, catalog, query, skip, filters)
             },
+            keySelector = { parseMediaUrl(it.url)?.let(::catalogIdentityKey) ?: it.url },
         )
         return AnimesPage(paged.entries, paged.hasMore)
     }
@@ -482,8 +484,11 @@ abstract class DuckStreams :
 
     private suspend fun getCatalogResult(url: HttpUrl, key: String): CatalogListDto {
         catalogCache.get(key)?.let { return it }
+        val generation = cacheGeneration.get()
         val result = fetchJsonString(url).parseAs<CatalogListDto>()
-        catalogCache.put(key, result)
+        if (cacheGeneration.get() == generation) {
+            catalogCache.put(key, result)
+        }
         return result
     }
 
@@ -687,12 +692,16 @@ abstract class DuckStreams :
             .addPathSegment(type)
             .addPathSegment("$id.json")
             .build()
-        val key = metaCacheKey(manifestUrl, type, id)
+        // Key by the resolved provider manifest so Cinemeta fallback results never poison AIOMetadata's key.
+        val key = metaCacheKey(resolved.manifestUrl, type, id)
         metaCache.get(key)?.let { return CanonicalMetaResult(meta = it) }
 
+        val generation = cacheGeneration.get()
         return try {
             val meta = fetchJsonString(url).parseAs<MetaResultDto>().meta
-            if (meta != null) metaCache.put(key, meta)
+            if (meta != null && cacheGeneration.get() == generation) {
+                metaCache.put(key, meta)
+            }
             CanonicalMetaResult(meta = meta)
         } catch (e: CancellationException) {
             throw e
@@ -725,7 +734,7 @@ abstract class DuckStreams :
         var episodeMedia = media
         if (meta.needsAnimeNumbering(media)) {
             val verifiedAnime = findVerifiedAnimeEntry(
-                title = anime.title,
+                title = meta.name.ifBlank { anime.title },
                 currentMeta = meta,
             )
             if (verifiedAnime != null) {
@@ -761,7 +770,7 @@ abstract class DuckStreams :
                 "No episodes found for ${episodeMedia.describeIdentity()}. " +
                     "Refusing to guess an episode mapping.",
             )
-        }
+        }.asReversed()
     }
 
     private suspend fun seriesMeta(type: String, baseId: String): MetaDto? = getMeta(metadataManifestUrl(), type, baseId)
@@ -804,6 +813,7 @@ abstract class DuckStreams :
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
     private suspend fun fetchEpisodeVideos(episode: SEpisode): List<Video> {
+        val requestGeneration = cacheGeneration.get()
         val media = parseMediaUrl(episode.url)
             ?: throw IllegalStateException("This episode has no playable stream id.")
         if (media.type == "series" && (media.season == null || media.episode == null)) {
@@ -911,11 +921,11 @@ abstract class DuckStreams :
             .takeIf(String::isNotBlank) ?: streamLanguage
         val (subtitles, releaseSubtitles) = coroutineScope {
             val shared: Deferred<List<Track>> = async {
-                fetchSubtitles(subtitleAddons, media.type, requestIds, null)
+                fetchSubtitles(subtitleAddons, media.type, requestIds, null, requestGeneration)
             }
             val targeted: Map<String, Deferred<List<Track>>> = releaseExtrasKeys.associate { extras ->
                 extras.cacheKey() to async {
-                    fetchSubtitles(subtitleAddons, media.type, requestIds, extras)
+                    fetchSubtitles(subtitleAddons, media.type, requestIds, extras, requestGeneration)
                 }
             }
             val resolved: Map<String, List<Track>> = targeted.mapValues { (_, deferred) -> deferred.await() }
@@ -997,7 +1007,9 @@ abstract class DuckStreams :
         mediaType: String,
         requestIds: List<String>,
         extras: ReleaseSubtitleExtras?,
+        requestGeneration: Long,
     ): List<Track> {
+        if (cacheGeneration.get() != requestGeneration) return emptyList()
         val normalizedExtras = extras?.normalizedOrNull()
         val requests = buildList {
             for (addon in subtitleAddons) {
@@ -1014,6 +1026,7 @@ abstract class DuckStreams :
         }
 
         return requests.mapBounded(MAX_CONCURRENT_SUBTITLE_REQUESTS) { request ->
+            if (cacheGeneration.get() != requestGeneration) return@mapBounded emptyList()
             val url = subtitleRequestUrl(
                 addonBaseUrl = request.addonBaseUrl,
                 mediaType = mediaType,
@@ -1053,9 +1066,12 @@ abstract class DuckStreams :
 
     private suspend fun getSubtitleTracksCached(url: HttpUrl, key: String): List<Track> {
         subtitleCache.get(key)?.let { return it }
+        val generation = cacheGeneration.get()
         val result = fetchJsonString(url).parseAs<SubtitleResultDto>()
         val tracks = subtitleTracks(result, url)
-        subtitleCache.put(key, tracks)
+        if (cacheGeneration.get() == generation) {
+            subtitleCache.put(key, tracks)
+        }
         return tracks
     }
 
@@ -1092,6 +1108,7 @@ abstract class DuckStreams :
             .build()
         val key = streamCacheKey(addon.getTransportUrl().toString(), media)
 
+        val generation = cacheGeneration.get()
         return try {
             fetchAndCacheStreams(
                 streamCache = streamCache,
@@ -1102,6 +1119,7 @@ abstract class DuckStreams :
                 parseStreams = { responseText ->
                     parseStreamResponse(responseText, media)
                 },
+                shouldCache = { cacheGeneration.get() == generation },
             )
         } catch (e: CancellationException) {
             throw e
@@ -1284,11 +1302,14 @@ abstract class DuckStreams :
         }
 
         val epoch = httpCacheBypass.currentEpoch()
+        val generation = cacheGeneration.get()
         return try {
             val manifest = parseManifestJson(fetchJsonString(url, markRefreshedOnSuccess = false))
             httpCacheBypass.markRefreshed(url.toString(), epoch)
             val resolved = ResolvedManifest(normalized, base, manifest)
-                .also { manifestCache.put(manifestUrl, it) }
+            if (cacheGeneration.get() == generation) {
+                manifestCache.put(manifestUrl, resolved)
+            }
             ManifestLoadResult(resolved = resolved)
         } catch (e: CancellationException) {
             throw e
@@ -1314,13 +1335,15 @@ abstract class DuckStreams :
             return ManifestLoadResult(failure = primaryFailure)
         }
         val epoch = httpCacheBypass.currentEpoch()
+        val generation = cacheGeneration.get()
         return try {
             val fallback = parseManifestJson(fetchJsonString(fallbackUrl, markRefreshedOnSuccess = false))
             httpCacheBypass.markRefreshed(fallbackUrl.toString(), epoch)
-            val resolved = ResolvedManifest(LEGACY_CINEMETA_MANIFEST, fallbackBase, fallback).also {
+            val resolved = ResolvedManifest(LEGACY_CINEMETA_MANIFEST, fallbackBase, fallback)
+            if (cacheGeneration.get() == generation) {
                 // Keep the fallback short-lived so a brief AIOMetadata outage does not pin Cinemeta
                 // for the full manifest TTL; the next request after a minute retries the primary.
-                manifestCache.put(manifestUrl, it, FALLBACK_MANIFEST_CACHE_TTL_MS)
+                manifestCache.put(manifestUrl, resolved, FALLBACK_MANIFEST_CACHE_TTL_MS)
             }
             ManifestLoadResult(resolved = resolved)
         } catch (e: CancellationException) {
@@ -1336,6 +1359,7 @@ abstract class DuckStreams :
     }
 
     private fun clearSessionCaches() {
+        cacheGeneration.incrementAndGet()
         manifestCache.clear()
         metaCache.clear()
         catalogCache.clear()
@@ -1374,6 +1398,7 @@ abstract class DuckStreams :
     private val SharedPreferences.minResolution: Int
         get() = minResolutionName.toIntOrNull() ?: 0
 
+    private val cacheGeneration = AtomicLong(0L)
     private val manifestCache = TtlCache<String, ResolvedManifest>(MANIFEST_CACHE_TTL_MS, 16)
     private val metaCache = TtlCache<String, MetaDto>(META_CACHE_TTL_MS, 64)
     private val catalogCache = TtlCache<String, CatalogListDto>(CATALOG_CACHE_TTL_MS, 64)

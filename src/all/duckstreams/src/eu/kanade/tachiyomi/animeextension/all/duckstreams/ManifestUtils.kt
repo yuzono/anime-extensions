@@ -83,7 +83,10 @@ internal fun sanitizeUrlForDiagnostics(raw: String): String {
         parsed.encodedPassword.isNotEmpty() ||
         parsed.encodedQuery != null ||
         parsed.encodedFragment != null ||
-        (parsed.encodedPathSegments.size > 1 && parsed.encodedPathSegments.any { it.isNotEmpty() })
+        (
+            parsed.encodedPathSegments.any { it.isNotEmpty() } &&
+                parsed.encodedPathSegments != listOf("manifest.json")
+            )
     return if (!hasSensitiveSegments) {
         val cleanPath = parsed.encodedPath.ifEmpty { "/" }
         "$scheme://${parsed.host}$portSuffix$cleanPath"

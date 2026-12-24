@@ -295,7 +295,8 @@ internal fun buildEpisodeList(
     } else {
         rawVideos.map { video ->
             val sourceSeason = video.season ?: 1
-            if (singleSeason != null && sourceSeason == 1) video.copy(season = singleSeason) else video
+            val resolvedSeason = if (singleSeason != null && sourceSeason == 1) singleSeason else sourceSeason
+            if (video.season == resolvedSeason) video else video.copy(season = resolvedSeason)
         }
     }
     val repaired = repairCanonicalSeasonOneCoordinates(videos, isAnime, media.baseId, perSeasonEntry = singleSeason != null)

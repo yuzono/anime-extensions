@@ -115,6 +115,7 @@ class AddonManager internal constructor(
     private var cachedAt = 0L
     private var cachedState: AddonLoadResult? = null
     private var bypassHttpCacheNextLoad = false
+    private var cacheGeneration = 0L
 
     context(source: AniSource)
     internal suspend fun loadAddons(): AddonLoadResult = loadAddonsWithCacheControl(
@@ -144,16 +145,21 @@ class AddonManager internal constructor(
         val value = readAddonsPref()
         val now = clock()
         var forceNetwork = false
-        synchronized(lock) {
+        val generation = synchronized(lock) {
             val cached = cachedState
             if (value == cachedPrefValue && cached != null && now - cachedAt < CACHE_TTL_MS) {
                 return cached
             }
             forceNetwork = bypassHttpCacheNextLoad
+            cacheGeneration
         }
 
         val fetched = loadFromPref(value, forceNetwork, fetchManifestText, json)
         synchronized(lock) {
+            // Do not commit results from a load that started before invalidate() ran.
+            if (generation != cacheGeneration) {
+                return fetched
+            }
             // Only cache blank configs or clean loads; never pin failed primary/optional manifest
             // requests across retries. Keep HTTP cache bypass armed after failures so retries do not
             // receive stale cached error JSON from OkHttp.
@@ -182,6 +188,7 @@ class AddonManager internal constructor(
 
     fun invalidate() {
         synchronized(lock) {
+            cacheGeneration++
             cachedPrefValue = null
             cachedAt = 0L
             cachedState = null

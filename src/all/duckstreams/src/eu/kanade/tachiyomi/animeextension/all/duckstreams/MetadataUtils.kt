@@ -101,11 +101,12 @@ internal fun parseMediaUrl(raw: String): MediaUrl? {
     val baseId = parts[2].takeIf(String::isNotBlank) ?: return null
     if (parts.size == 3) return MediaUrl(type, metadataType, baseId)
 
-    val episodePartIndex = parts.indexOfFirst { EPISODE_PART.matches(it) }
-    val seasonPartIndex = parts.indexOfFirst { SEASON_PART.matches(it) }
+    val suffix = parts.drop(3)
+    val episodeSuffixIndex = suffix.indexOfFirst { EPISODE_PART.matches(it) }
+    val seasonSuffixIndex = suffix.indexOfFirst { SEASON_PART.matches(it) }
     val coordinateIndex = when {
-        episodePartIndex >= 0 -> episodePartIndex
-        seasonPartIndex >= 0 -> seasonPartIndex
+        episodeSuffixIndex >= 0 -> 3 + episodeSuffixIndex
+        seasonSuffixIndex >= 0 -> 3 + seasonSuffixIndex
         else -> return null
     }
     val videoId = parts.drop(coordinateIndex + 1).firstNotNullOfOrNull { VIDEO_ID_PART.matchEntire(it)?.groupValues?.get(1) }

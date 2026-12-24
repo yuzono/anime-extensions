@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.all.duckstreams
 
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 
 internal data class StreamCandidate(
@@ -121,10 +122,34 @@ internal fun filterStreamCandidates(
     )
 }
 
+private fun normalizeStreamUrlKey(url: String): String {
+    val parsed = url.toHttpUrlOrNull() ?: return url.substringBefore(':').lowercase(Locale.ROOT) + ":" + url.substringAfter(':', "")
+    return buildString {
+        append(parsed.scheme.lowercase(Locale.ROOT))
+        append("://")
+        append(parsed.host.lowercase(Locale.ROOT))
+        val defaultPort = (parsed.scheme.equals("https", true) && parsed.port == 443) ||
+            (parsed.scheme.equals("http", true) && parsed.port == 80)
+        if (!defaultPort) {
+            append(':')
+            append(parsed.port)
+        }
+        append(parsed.encodedPath)
+        parsed.encodedQuery?.let {
+            append('?')
+            append(it)
+        }
+        parsed.encodedFragment?.let {
+            append('#')
+            append(it)
+        }
+    }
+}
+
 internal fun dedupeStreamCandidates(candidates: List<StreamCandidate>): List<StreamCandidate> = candidates
     .groupBy {
         listOf(
-            it.video.videoUrl.lowercase(Locale.ROOT),
+            normalizeStreamUrlKey(it.video.videoUrl),
             it.infoHash?.lowercase(Locale.ROOT).orEmpty(),
             it.fileIdx?.toString().orEmpty(),
             it.resolution.toString(),
@@ -133,12 +158,20 @@ internal fun dedupeStreamCandidates(candidates: List<StreamCandidate>): List<Str
     }
     .values
     .map { duplicates ->
-        duplicates.maxWithOrNull(
+        val best = duplicates.maxWithOrNull(
             compareBy<StreamCandidate> { it.bitrateMbps ?: 0.0 }
                 .thenBy { it.sizeBytes ?: 0L }
                 .thenBy { it.attachedSubtitleTracks.size }
                 .thenBy { if (it.releaseExtras != null) 1 else 0 },
         )!!
+        val mergedSubtitles = duplicates
+            .flatMap { it.attachedSubtitleTracks }
+            .distinctBy { it.url.trimEnd('/') to (languageCode(it.lang) ?: it.lang.lowercase(Locale.ROOT)) }
+        if (mergedSubtitles.size == best.attachedSubtitleTracks.size) {
+            best
+        } else {
+            best.copy(attachedSubtitleTracks = mergedSubtitles)
+        }
     }
 
 internal fun sortStreamCandidates(candidates: List<StreamCandidate>): List<StreamCandidate> = candidates.sortedWith(
