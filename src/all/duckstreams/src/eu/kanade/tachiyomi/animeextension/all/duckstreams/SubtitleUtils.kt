@@ -166,9 +166,8 @@ internal fun finalizeSubtitleTracks(tracks: List<Track>, language: String): List
     val priority = languagePriority(language)
     val seen = HashSet<Pair<String, String>>()
     return tracks.filter { track ->
-        val url = track.url.trimEnd('/')
         val languageKey = languageCode(track.lang) ?: track.lang.lowercase(Locale.ROOT)
-        seen.add(url to languageKey)
+        seen.add(track.url to languageKey)
     }.sortedBy { track -> languagePriorityRank(track.lang, priority) }
 }
 

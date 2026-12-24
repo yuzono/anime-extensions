@@ -148,7 +148,7 @@ internal fun dedupeStreamCandidates(candidates: List<StreamCandidate>): List<Str
         )!!
         val mergedSubtitles = duplicates
             .flatMap { it.attachedSubtitleTracks }
-            .distinctBy { it.url.trimEnd('/') to (languageCode(it.lang) ?: it.lang.lowercase(Locale.ROOT)) }
+            .distinctBy { it.url to (languageCode(it.lang) ?: it.lang.lowercase(Locale.ROOT)) }
         best.copy(attachedSubtitleTracks = mergedSubtitles)
     }
 
