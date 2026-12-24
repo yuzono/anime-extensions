@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.fr.frenchanime
 
 import aniyomi.lib.doodextractor.DoodExtractor
+import aniyomi.lib.luluextractor.LuluExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.sibnetextractor.SibnetExtractor
 import aniyomi.lib.streamhubextractor.StreamHubExtractor
@@ -11,16 +12,11 @@ import aniyomi.lib.vidmolyextractor.VidMolyExtractor
 import aniyomi.lib.vidoextractor.VidoExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
 import aniyomi.lib.vudeoextractor.VudeoExtractor
-import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.datalifeengine.DataLifeEngine
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.util.asJsoup
+import eu.kanade.tachiyomi.multisrc.datalifeengine.VidaraExtractor
 import keiyoushi.annotation.Source
-import okhttp3.Request
-import okhttp3.Response
-import org.jsoup.nodes.Element
+import org.jsoup.nodes.Document
 
 @Source
 abstract class FrenchAnime : DataLifeEngine() {
@@ -58,30 +54,22 @@ abstract class FrenchAnime : DataLifeEngine() {
 
     // ============================== Popular ===============================
 
-    override fun popularRequest(page: Int): Request = GET("$baseUrl/animes-vostfr/page/$page/")
+    override fun popularAnimeUrl(page: Int): String = "$baseUrl/animes-vostfr/page/$page/"
 
     // ============================== Episodes ==============================
 
-    override fun episodesParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        val episodeList = mutableListOf<SEpisode>()
-
+    override fun episodeListParse(document: Document): List<SEpisode> {
         val epsData = document.selectFirst("div.eps")?.text() ?: return emptyList()
-        epsData.split(" ").filter { it.isNotBlank() }.forEach {
-            val data = it.split("!", limit = 2)
-            val episode = SEpisode.create()
-            episode.episode_number = data[0].toFloatOrNull() ?: 0F
-            episode.name = "Episode ${data[0]}"
-            episode.url = data[1]
-            episodeList.add(episode)
-        }
-
-        return episodeList.reversed()
+        return epsData.split(" ").mapNotNull { token ->
+            val match = EPISODE_REGEX.matchEntire(token) ?: return@mapNotNull null
+            val (label, urls) = match.destructured
+            SEpisode.create().apply {
+                episode_number = label.toFloatOrNull() ?: 0F
+                name = "Episode $label"
+                url = urls.split(",").joinToString(",") { if (it.startsWith("//")) "https:$it" else it }
+            }
+        }.reversed()
     }
-
-    override fun episodeListSelector(): String = throw UnsupportedOperationException()
-
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
 
     // ============================ Video Links =============================
     private val doodExtractor by lazy { DoodExtractor(client) }
@@ -95,41 +83,27 @@ abstract class FrenchAnime : DataLifeEngine() {
     private val streamHubExtractor by lazy { StreamHubExtractor(client) }
     private val vidmolyExtractor by lazy { VidMolyExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
+    private val luluExtractor by lazy { LuluExtractor(client, headers) }
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = episode.url.split(",").filter { it.isNotBlank() }.map { url ->
-        Hoster(hosterUrl = url, hosterName = serverName(url))
-    }
+    override val servers = listOf(
+        Server("dood", "d0000d", "vide0") { doodExtractor.videosFromUrl(it) },
+        Server("upstream") { upstreamExtractor.videosFromUrl(it) },
+        Server("vudeo") { vudeoExtractor.videosFromUrl(it) },
+        Server("uqload") { uqloadExtractor.videosFromUrl(it) },
+        Server("guccihide", "streamhide", "streamvid") { vidHideExtractor.videosFromUrl(it) },
+        Server("vido") { vidoExtractor.videosFromUrl(it) },
+        Server("sibnet") { sibnetExtractor.videosFromUrl(it) },
+        Server("ok.ru") { okruExtractor.videosFromUrl(it) },
+        Server("streamhub.gg") { streamHubExtractor.videosFromUrl(it) },
+        Server("vidmoly") { vidmolyExtractor.videosFromUrl(it) },
+        Server("voe", "allisonargueworker") { voeExtractor.videosFromUrl(it) },
+        Server("vidara") { vidaraExtractor.videosFromUrl(it, "Vidara - ") },
+        Server("lulu", "lplaygo", "luplaylu") { luluExtractor.videosFromUrl(it, "") },
+    )
 
-    private fun serverName(url: String): String = when {
-        "dood" in url || "d0000d" in url -> "Dood"
-        "upstream" in url -> "Upstream"
-        "vudeo" in url -> "Vudeo"
-        "uqload" in url -> "Uqload"
-        "guccihide" in url || "streamhide" in url || "streamvid" in url -> "StreamHide"
-        "vido" in url -> "Vido"
-        "sibnet" in url -> "Sibnet"
-        "ok.ru" in url -> "Okru"
-        "streamhub.gg" in url -> "StreamHub"
-        "vidmoly" in url -> "VidMoly"
-        "voe.sx" in url -> "Voe"
-        else -> "Player"
-    }
-
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val url = hoster.hosterUrl
-        return when {
-            "dood" in url || "d0000d" in url -> doodExtractor.videosFromUrl(url)
-            "upstream" in url -> upstreamExtractor.videosFromUrl(url)
-            "vudeo" in url -> vudeoExtractor.videosFromUrl(url)
-            "uqload" in url -> uqloadExtractor.videosFromUrl(url)
-            "guccihide" in url || "streamhide" in url || "streamvid" in url -> vidHideExtractor.videosFromUrl(url)
-            "vido" in url -> vidoExtractor.videosFromUrl(url)
-            "sibnet" in url -> sibnetExtractor.videosFromUrl(url)
-            "ok.ru" in url -> okruExtractor.videosFromUrl(url)
-            "streamhub.gg" in url -> streamHubExtractor.videosFromUrl(url)
-            "vidmoly" in url -> vidmolyExtractor.videosFromUrl(url)
-            "voe.sx" in url -> voeExtractor.videosFromUrl(url)
-            else -> emptyList()
-        }
+    companion object {
+        // "<label>!<url>,<url>…"; some entries lack the "!" ("11https://…")
+        private val EPISODE_REGEX = Regex("""([^!/:]+?)!?((?:https?:)?//.+)""")
     }
 }

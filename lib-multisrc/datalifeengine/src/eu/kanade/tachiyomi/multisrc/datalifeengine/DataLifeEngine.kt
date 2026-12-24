@@ -6,21 +6,19 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -34,6 +32,11 @@ abstract class DataLifeEngine :
 
     // ============================== Popular ===============================
 
+    protected abstract fun popularAnimeUrl(page: Int): String
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get(popularAnimeUrl(page))
+        .use { parseAnimesPage(it.asJsoup()) }
+
     protected open fun popularAnimeSelector(): String = "div#dle-content > div.mov"
 
     protected open fun popularAnimeNextPageSelector(): String = "span.navigation > span:not(.nav_ext) + a"
@@ -44,72 +47,48 @@ abstract class DataLifeEngine :
         title = "${element.selectFirst("a[href]")!!.text()} ${element.selectFirst("span.block-sai")?.text() ?: ""}"
     }
 
-    protected open fun popularRequest(page: Int): Request = GET(baseUrl)
-
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
-
-    protected open fun popularParse(response: Response): AnimesPage = response.asJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
+    private fun parseAnimesPage(document: Document): AnimesPage = AnimesPage(
+        document.select(popularAnimeSelector()).map(::popularAnimeFromElement),
+        document.selectFirst(popularAnimeNextPageSelector()) != null,
+    )
 
     // =============================== Search ===============================
 
     // TODO: Implement the *actual* search filters from : https://${baseUrl}/index.php?do=search
-    protected open fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
-        val subPageFilter = filterList.find { it is SubPageFilter } as SubPageFilter
+        val genreFilter = filterList.firstInstance<GenreFilter>()
+        val subPageFilter = filterList.firstInstance<SubPageFilter>()
 
-        return when {
+        val response = when {
             query.isNotBlank() -> {
                 if (query.length < 4) throw Exception("La recherche est suspendue! La chaîne de recherche est vide ou contient moins de 4 caractères.")
 
-                val postHeaders = headers.newBuilder()
-                    .add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-                    .add("Content-Type", "application/x-www-form-urlencoded")
-                    .add("Host", baseUrl.toHttpUrl().host)
-                    .add("Origin", baseUrl)
-                    .add("Referer", "$baseUrl/")
+                // The origin answers a POST from the app with 403 "Access denied"; the same search as a GET passes.
+                val searchUrl = "$baseUrl/index.php".toHttpUrl().newBuilder()
+                    .addQueryParameter("do", "search")
+                    .addQueryParameter("subaction", "search")
+                    .apply {
+                        if (page > 1) {
+                            addQueryParameter("search_start", page.toString())
+                            addQueryParameter("full_search", "0")
+                            addQueryParameter("result_from", "11")
+                        }
+                    }
+                    .addQueryParameter("story", query)
                     .build()
-
-                val cleanQuery = query.replace(" ", "+")
-                if (page == 1) {
-                    val postBody = "do=search&subaction=search&story=$cleanQuery".toRequestBody("application/x-www-form-urlencoded".toMediaType())
-                    POST("$baseUrl/", body = postBody, headers = postHeaders)
-                } else {
-                    val postBody = "do=search&subaction=search&search_start=$page&full_search=0&result_from=11&story=$cleanQuery".toRequestBody("application/x-www-form-urlencoded".toMediaType())
-                    POST("$baseUrl/index.php?do=search", body = postBody, headers = postHeaders)
-                }
+                client.get(searchUrl)
             }
 
-            genreFilter.state != 0 -> {
-                GET("$baseUrl${genreFilter.toUriPart()}page/$page/")
-            }
+            genreFilter.state != 0 -> client.get("$baseUrl${genreFilter.toUriPart()}page/$page/")
 
-            subPageFilter.state != 0 -> {
-                GET("$baseUrl${subPageFilter.toUriPart()}page/$page/")
-            }
+            subPageFilter.state != 0 -> client.get("$baseUrl${subPageFilter.toUriPart()}page/$page/")
 
-            else -> popularRequest(page)
+            else -> return getPopularAnime(page)
         }
+
+        return response.use { parseAnimesPage(it.asJsoup()) }
     }
-
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
-
-    protected open fun searchParse(response: Response): AnimesPage = response.asJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
-
-    protected open fun searchAnimeSelector(): String = popularAnimeSelector()
-
-    protected open fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
-
-    protected open fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
-
-    private fun Document.toAnimesPage(
-        selector: String,
-        nextPageSelector: String?,
-        fromElement: (Element) -> SAnime,
-    ): AnimesPage = AnimesPage(
-        animes = select(selector).map(fromElement),
-        hasNextPage = nextPageSelector?.let { selectFirst(it) } != null,
-    )
 
     // ============================== Filters ===============================
 
@@ -138,33 +117,8 @@ abstract class DataLifeEngine :
     private open class UriPartFilter(displayName: String, val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
         fun toUriPart() = vals[state].second
     }
+
     // =========================== Anime Details ============================
-
-    protected open fun detailsRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
-
-    protected open fun animeDetailsParse(document: Document): SAnime = throw UnsupportedOperationException()
-
-    private fun animeDetailsParse(response: Response, baseAnime: SAnime): SAnime {
-        val document = response.asJsoup()
-        return SAnime.create().apply {
-            title = baseAnime.title
-            thumbnail_url = baseAnime.thumbnail_url
-            description = document.selectFirst("div.mov-desc span[itemprop=description]")?.text() ?: ""
-            genre = document.select("div.mov-desc span[itemprop=genre] a").joinToString(", ") {
-                it.text()
-            }
-        }
-    }
-
-    // ============================== Episodes ==============================
-
-    protected open fun episodeRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
-
-    protected open fun episodeListSelector(): String = throw UnsupportedOperationException()
-
-    protected open fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
-
-    protected open fun episodesParse(response: Response): List<SEpisode> = response.asJsoup().select(episodeListSelector()).map(::episodeFromElement)
 
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
@@ -172,21 +126,64 @@ abstract class DataLifeEngine :
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
-        var updatedAnime = anime
-        var updatedEpisodes = episodes
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
 
-        if (fetchDetails) {
-            client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
-                updatedAnime = animeDetailsParse(response, anime)
-            }
-        }
-        if (fetchEpisodes) {
-            client.newCall(episodeRequest(anime)).awaitSuccess().use { response ->
-                updatedEpisodes = episodesParse(response)
-            }
-        }
-        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+        val document = client.get("$baseUrl${anime.url}", CacheControl.FORCE_NETWORK).use { it.asJsoup() }
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
+            episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
+        )
     }
+
+    private fun animeDetailsParse(document: Document, baseAnime: SAnime): SAnime = SAnime.create().apply {
+        url = baseAnime.url
+        title = baseAnime.title
+        thumbnail_url = baseAnime.thumbnail_url
+        description = (document.selectFirst("[itemprop=description]") ?: document.movInfo("Synopsis"))?.text()
+        genre = document.movInfo("Genre")?.select("a")?.joinToString { it.text() }
+    }
+
+    /** The value next to the "[label]:" label of the info list. */
+    private fun Document.movInfo(label: String): Element? = select("div.mov-label")
+        .firstOrNull { it.text().startsWith(label, ignoreCase = true) }
+        ?.nextElementSibling()
+
+    // ============================== Episodes ==============================
+
+    /**
+     * Parses the episodes from the anime page. Each [SEpisode.url] is a comma-separated list of the
+     * episode's embed urls, one per server.
+     */
+    protected abstract fun episodeListParse(document: Document): List<SEpisode>
+
+    override fun getEpisodeUrl(episode: SEpisode): String = episode.url.substringBefore(",")
+
+    // ============================ Video Links =============================
+
+    /** An embed server: the keywords that identify its urls, and its extractor. */
+    protected class Server(
+        private vararg val keywords: String,
+        val videosFromUrl: suspend (String) -> List<Video>,
+    ) {
+        fun matches(url: String) = keywords.any { url.contains(it) }
+    }
+
+    /** The supported servers, in matching order. Embeds of other servers are skipped. */
+    protected abstract val servers: List<Server>
+
+    private fun serverFor(url: String): Server? = servers.firstOrNull { it.matches(url) }
+
+    /** The episode's embed urls. By default, [SEpisode.url] is the comma-separated list of them. */
+    protected open suspend fun embedUrls(episode: SEpisode): List<String> = episode.url.split(",")
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = embedUrls(episode)
+        .filter { it.isNotBlank() && serverFor(it) != null }
+        .distinct()
+        .map { Hoster(hosterUrl = it, hosterName = it.toHttpUrlOrNull()?.host ?: it) }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = serverFor(hoster.hosterUrl)
+        ?.videosFromUrl(hoster.hosterUrl)
+        .orEmpty()
 
     // ============================= Utilities ==============================
 
@@ -197,6 +194,12 @@ abstract class DataLifeEngine :
             { it.episode_number },
         ),
     ).reversed()
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val server = preferences.getString("preferred_server", "Upstream")!!
+        val keywords = SERVER_KEYWORDS[server] ?: listOf(server)
+        return sortedByDescending { hoster -> keywords.any { hoster.hosterUrl.contains(it, true) } }
+    }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString("preferred_quality", "720")!!
@@ -230,8 +233,8 @@ abstract class DataLifeEngine :
         val videoServerPref = ListPreference(screen.context).apply {
             key = "preferred_server"
             title = "Preferred server"
-            entries = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "Doodstream", "Sibnet", "Okru")
-            entryValues = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "dood", "sibnet", "okru")
+            entries = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "Doodstream", "Sibnet", "Okru", "VidMoly", "Vidara", "MixDrop", "Voe", "Lulustream")
+            entryValues = arrayOf("Upstream", "Vido", "StreamVid", "StreamHide", "Uqload", "Vudeo", "dood", "sibnet", "okru", "vidmoly", "vidara", "mixdrop", "voe", "lulu")
             setDefaultValue("Upstream")
             summary = "%s"
 
@@ -245,5 +248,17 @@ abstract class DataLifeEngine :
 
         screen.addPreference(videoQualityPref)
         screen.addPreference(videoServerPref)
+    }
+
+    companion object {
+        // Embed url keywords of each "preferred_server" value
+        private val SERVER_KEYWORDS = mapOf(
+            "StreamHide" to listOf("streamhide", "guccihide"),
+            "dood" to listOf("dood", "d0000d", "vide0", "playmogo"),
+            "okru" to listOf("ok.ru"),
+            "mixdrop" to listOf("mixdrop", "miixdrop", "mxdrop"),
+            "voe" to listOf("voe", "allisonargueworker"),
+            "lulu" to listOf("lulu", "lplaygo", "luplaylu"),
+        )
     }
 }
