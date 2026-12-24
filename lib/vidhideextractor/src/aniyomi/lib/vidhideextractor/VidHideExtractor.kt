@@ -33,7 +33,8 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * @param streamInterceptor adds the EarnVids player's `tiktok` streams, which only play through it.
- * They are much faster than its plain ones. The source must also list it in `streamInterceptors`.
+ * They are much faster than its plain ones. It also makes the segments of older embed pages playable
+ * when they hide MPEG-TS behind an image header. The source must also list it in `streamInterceptors`.
  */
 class VidHideExtractor(
     private val client: OkHttpClient,
@@ -107,7 +108,7 @@ class VidHideExtractor(
         val playlists = extractVideoUrl(script, url)
         val subtitleList = extractSubtitles(script, url)
 
-        return playlists.parallelCatchingFlatMap { videoUrl ->
+        val videos = playlists.parallelCatchingFlatMap { videoUrl ->
             playlistUtils.extractFromHls(
                 videoUrl,
                 referer = url,
@@ -115,6 +116,9 @@ class VidHideExtractor(
                 subtitleList = subtitleList,
             )
         }
+        // Old embed pages also hide MPEG-TS segments behind an image header
+        streamInterceptor?.addPlaylists(videos)
+        return videos
     }
 
     private fun extractVideoUrl(script: String, baseUrl: String): List<String> = sourceRegex
