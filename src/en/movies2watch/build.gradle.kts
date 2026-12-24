@@ -6,26 +6,18 @@ plugins {
 
 yuzono {
     name = "Movies2Watch"
-    versionCode = 17
-    contentWarning = ContentWarning.SAFE
+    versionCode = 1
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl {
-            mirrors(
-                "https://movies2watchz.net",
-                "https://movies2watch.vc",
-            )
-        }
+        baseUrl = "https://movies2watchz.net"
     }
 }
 
 dependencies {
-    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:hlsdash"))
+    implementation(project(":lib:universalextractor"))
     implementation(project(":lib:vidmolyextractor"))
-    implementation(project(":lib:byseextractor"))
-    implementation(project(":lib:doodextractor"))
-    implementation(project(":lib:streamtapeextractor"))
-    implementation(project(":lib:filemoonextractor"))
 }

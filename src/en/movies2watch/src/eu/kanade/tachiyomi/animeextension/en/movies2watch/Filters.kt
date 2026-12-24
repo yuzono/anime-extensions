@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.movies2watch
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
+import java.util.Calendar
 
 object Filters {
     open class UriPartFilter(
@@ -8,7 +9,6 @@ object Filters {
         private val vals: Array<Pair<String, String>>,
     ) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
         fun toUriPart() = vals[state].second
-        fun isDefault() = state == 0
     }
 
     class TypeFilter :
@@ -118,38 +118,8 @@ object Filters {
     class YearFilter :
         UriPartFilter(
             "Release Year",
-            arrayOf(
-                Pair("All years", ""),
-                Pair("2026", "2026"),
-                Pair("2025", "2025"),
-                Pair("2024", "2024"),
-                Pair("2023", "2023"),
-                Pair("2022", "2022"),
-                Pair("2021", "2021"),
-                Pair("2020", "2020"),
-                Pair("2019", "2019"),
-                Pair("2018", "2018"),
-                Pair("2017", "2017"),
-                Pair("2016", "2016"),
-                Pair("2015", "2015"),
-                Pair("2014", "2014"),
-                Pair("2013", "2013"),
-                Pair("2012", "2012"),
-                Pair("2011", "2011"),
-                Pair("2010", "2010"),
-                Pair("2009", "2009"),
-                Pair("2008", "2008"),
-                Pair("2007", "2007"),
-                Pair("2006", "2006"),
-                Pair("2005", "2005"),
-                Pair("2004", "2004"),
-                Pair("2003", "2003"),
-                Pair("2002", "2002"),
-                Pair("2001", "2001"),
-                Pair("2000", "2000"),
-                Pair("1990s", "1990"),
-                Pair("1980s", "1980"),
-            ),
+            arrayOf(Pair("All years", "")) +
+                (Calendar.getInstance().get(Calendar.YEAR) downTo 1900).map { Pair(it.toString(), it.toString()) },
         )
 
     class RatingFilter :
@@ -169,6 +139,7 @@ object Filters {
         UriPartFilter(
             "Sort By",
             arrayOf(
+                Pair("Default", ""),
                 Pair("Last updated", "updated"),
                 Pair("IMDb rating", "rating"),
                 Pair("Release year", "year"),
