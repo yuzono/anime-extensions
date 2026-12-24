@@ -149,11 +149,7 @@ internal fun dedupeStreamCandidates(candidates: List<StreamCandidate>): List<Str
         val mergedSubtitles = duplicates
             .flatMap { it.attachedSubtitleTracks }
             .distinctBy { it.url.trimEnd('/') to (languageCode(it.lang) ?: it.lang.lowercase(Locale.ROOT)) }
-        if (mergedSubtitles.size == best.attachedSubtitleTracks.size) {
-            best
-        } else {
-            best.copy(attachedSubtitleTracks = mergedSubtitles)
-        }
+        best.copy(attachedSubtitleTracks = mergedSubtitles)
     }
 
 internal fun sortStreamCandidates(candidates: List<StreamCandidate>): List<StreamCandidate> = candidates.sortedWith(
