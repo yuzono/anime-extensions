@@ -11,12 +11,19 @@ import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
 import keiyoushi.lib.i18n.Intl
 import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonRequestBody
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -24,7 +31,11 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class DramaDunyam : AniSource() {
@@ -47,14 +58,23 @@ abstract class DramaDunyam : AniSource() {
 
     private fun api(path: String) = "$siteRoot/api/$path".toHttpUrl().newBuilder().addQueryParameter("lang", "es")
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3).addInterceptor(::renewViewingTicket)
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3)
+        .addInterceptor(::renewViewingTicket)
+        .dns(::lookupIpv4)
+
+    // The play endpoint can answer 403 over IPv6, and OkHttp tries those addresses first
+    private fun lookupIpv4(hostname: String): List<InetAddress> {
+        val addresses = network.client.dns.lookup(hostname)
+        return addresses.filterIsInstance<Inet4Address>().ifEmpty { addresses }
+    }
 
     // Most of the API answers 412 without the viewing ticket cookie, which the site's own scripts
     // obtain from /api/config and renew the same way once it expires.
+    // The play endpoint uses its own ticket instead, see playback().
     private fun renewViewingTicket(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val response = chain.proceed(request)
-        if (response.code != 412) return response
+        if (response.code != 412 || request.url.encodedPath.startsWith(PLAY_PATH)) return response
         response.close()
         chain.proceed(GET(api("config").build(), headers)).close()
         val retried = chain.proceed(request)
@@ -110,6 +130,7 @@ abstract class DramaDunyam : AniSource() {
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
         val series = seriesDetails(anime.url)
         return SAnimeUpdate(
             anime = if (fetchDetails) series.toSAnime(siteRoot) else anime,
@@ -137,23 +158,59 @@ abstract class DramaDunyam : AniSource() {
         val seriesUrl = episode.url.substringBefore("/episodio-")
         val number = episode.url.substringAfterLast("-")
         val seriesId = seriesDetails(seriesUrl).id
-        val playback = client.get("$siteRoot/play/$seriesId/$number", playHeaders(episode), CacheControl.FORCE_NETWORK).parseAs<PlaybackDto>()
+        val referer = "$baseUrl/series/${seriesUrl.substringAfterLast('/')}/episode-$number"
+        val playback = playback("$siteRoot$PLAY_PATH$seriesId/$number", referer)
         val streamUrl = playback.url ?: return emptyList()
         val video = Video(
             videoUrl = streamUrl,
             videoTitle = "Drama Dunyam",
             headers = streamHeaders,
-            subtitleTracks = playback.subtitles.map { Track(it.src, it.language.uppercase()) },
+            subtitleTracks = playback.subtitles.map { Track(resolveSiteUrl(it.src), it.language.uppercase()) },
         )
         return listOf(Hoster(hosterUrl = streamUrl, hosterName = "Drama Dunyam", videoList = listOf(video)))
     }
 
-    // The player endpoint only answers same-origin requests made from the episode page.
-    private fun playHeaders(episode: SEpisode) = headers.newBuilder()
-        .set("Referer", baseUrl + episode.url)
-        .set("Sec-Fetch-Site", "same-origin")
-        .set("X-DD-Native-MP4", "1")
-        .build()
+    // The site prepares some episodes on demand: it answers "bekle" (wait) with a delay until the link
+    // is ready, and 412 when the play ticket cookie is missing or expired.
+    private suspend fun playback(playUrl: String, referer: String): PlaybackDto {
+        val playHeaders = headers.newBuilder()
+            .set("Accept", "application/json")
+            .set("Referer", referer)
+            .build()
+        val deadline = System.currentTimeMillis() + PLAY_WAIT_MILLIS
+        var ticketRenewed = false
+        while (true) {
+            val response = playClient.get(playUrl, playHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false)
+            if (response.code == 412 && !ticketRenewed) {
+                response.close()
+                renewPlayTicket()
+                ticketRenewed = true
+                continue
+            }
+            if (!response.isSuccessful) {
+                response.close()
+                throw IOException(intl.format("play_link_unavailable", "HTTP ${response.code}"))
+            }
+            val playback = response.parseAs<PlaybackDto>()
+            if (playback.isReady) return playback
+            if (!playback.isPending || System.currentTimeMillis() >= deadline) {
+                throw IOException(intl.format("play_link_unavailable", playback.status ?: "?"))
+            }
+            delay(playback.waitSeconds.coerceIn(1, 5).seconds)
+        }
+    }
+
+    private suspend fun renewPlayTicket() = playTicketLock.withLock {
+        val challenge = playClient.get("$siteRoot$TICKET_PATH", headers, CacheControl.FORCE_NETWORK).parseAs<TicketChallenge>()
+        val nonce = withContext(Dispatchers.Default) { solvePlayTicket(challenge.seed, challenge.difficulty) }
+        playClient.post("$siteRoot$TICKET_PATH", headers, TicketAnswer(challenge.seed, nonce.toString()).toJsonRequestBody()).close()
+    }
+
+    private val playClient by lazy { client.newBuilder().callTimeout(15, TimeUnit.SECONDS).build() }
+
+    private val playTicketLock = Mutex()
+
+    private fun resolveSiteUrl(url: String) = if (url.startsWith("/")) siteRoot + url else url
 
     private val streamHeaders get() = headers.newBuilder()
         .set("Referer", "$siteRoot/")
@@ -162,5 +219,8 @@ abstract class DramaDunyam : AniSource() {
 
     companion object {
         private const val PAGE_SIZE = 48
+        private const val PLAY_PATH = "/api/play/"
+        private const val TICKET_PATH = "/api/b"
+        private const val PLAY_WAIT_MILLIS = 30_000L
     }
 }

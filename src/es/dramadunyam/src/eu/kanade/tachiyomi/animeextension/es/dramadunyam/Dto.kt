@@ -49,10 +49,27 @@ class SeriesDto(
 }
 
 @Serializable
-class PlaybackDto(
-    val url: String? = null,
-    @SerialName("altyazilar") val subtitles: List<SubtitleDto> = emptyList(),
+class TicketChallenge(
+    @SerialName("s") val seed: String,
+    @SerialName("z") val difficulty: Int,
 )
+
+@Serializable
+class TicketAnswer(
+    @SerialName("s") val seed: String,
+    @SerialName("n") val nonce: String,
+)
+
+@Serializable
+class PlaybackDto(
+    @SerialName("durum") val status: String? = null,
+    @SerialName("bekle") val waitSeconds: Int = 2,
+    val url: String? = null,
+    @SerialName("alt") val subtitles: List<SubtitleDto> = emptyList(),
+) {
+    val isReady get() = status == "hazir" && url != null
+    val isPending get() = status == "bekle"
+}
 
 @Serializable
 class SubtitleDto(
