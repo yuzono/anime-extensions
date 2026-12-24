@@ -37,9 +37,7 @@ abstract class AniLiberty : AniSource() {
     // =============================== Latest ===============================
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = catalog(page, SORT_LATEST, AnimeFilterList())
-
-    // =============================== Search ===============================
-
+    
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (query.isNotBlank()) {
             if (page > 1) return AnimesPage(emptyList(), false)
