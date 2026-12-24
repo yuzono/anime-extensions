@@ -101,15 +101,12 @@ abstract class AniLiberty : AniSource() {
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
-        val release = if (fetchDetails || fetchEpisodes) {
-            apiGet(apiUrl("/anime/releases/${anime.url}")).parseAs<Release>()
-                .takeIf { it.id.toString() == anime.url }
-        } else {
-            null
-        }
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val release = apiGet(apiUrl("/anime/releases/${anime.url}")).parseAs<Release>()
+        if (release.id.toString() != anime.url) throw Exception("AniLiberty release id mismatch")
         return SAnimeUpdate(
-            anime = if (fetchDetails) release?.toSAnimeOrNull(baseUrl) ?: anime else anime,
-            episodes = if (fetchEpisodes) release?.toEpisodes() ?: episodes else episodes,
+            anime = if (fetchDetails) release.toSAnime(baseUrl) else anime,
+            episodes = if (fetchEpisodes) release.toEpisodes() else episodes,
         )
     }
 
