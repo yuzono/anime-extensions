@@ -47,7 +47,7 @@ class StatusFilter :
         "Статус",
         listOf(
             "Онгоинг" to "IS_ONGOING",
-            "Завершён" to "IS_NOT_ONGOING",
+            "Не онгоинг" to "IS_NOT_ONGOING",
         ),
     )
 

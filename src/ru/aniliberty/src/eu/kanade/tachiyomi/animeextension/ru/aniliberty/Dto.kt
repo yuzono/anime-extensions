@@ -233,4 +233,4 @@ internal fun Episode.displayName(releaseType: String?): String {
     return name?.takeIf { it.isNotBlank() }?.let { "$base. $it" } ?: base
 }
 
-internal fun Poster.bestSrc(): String? = optimized?.src ?: src
+internal fun Poster.bestSrc(): String? = optimized?.src?.takeIf { it.isNotBlank() } ?: src

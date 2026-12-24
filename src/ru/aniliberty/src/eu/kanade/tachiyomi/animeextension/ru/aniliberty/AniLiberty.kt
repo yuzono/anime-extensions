@@ -75,7 +75,7 @@ abstract class AniLiberty : AniSource() {
             ?.let { builder.addQueryParameter("f[publish_statuses]", it.joinToString(",")) }
         firstInstanceOrNull<GenreFilter>()?.selectedValues()?.takeIf { it.isNotEmpty() }
             ?.let { builder.addQueryParameter("f[genres]", it.joinToString(",")) }
-        firstInstanceOrNull<YearFromFilter>()?.state?.toIntOrNull()
+        firstInstanceOrNull<YearFromFilter>()?.state?.toIntOrNull()?.takeIf { it >= 1900 }
             ?.let { builder.addQueryParameter("f[years][from_year]", it.toString()) }
         firstInstanceOrNull<YearToFilter>()?.state?.toIntOrNull()
             ?.let { builder.addQueryParameter("f[years][to_year]", it.toString()) }
