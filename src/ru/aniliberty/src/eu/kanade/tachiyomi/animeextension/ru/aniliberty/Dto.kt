@@ -112,7 +112,7 @@ internal fun Release.mappedFieldsOrNull(baseUrl: String): AnimeFields? {
     return AnimeFields(
         id = id.toString(),
         title = title,
-        posterUrl = poster?.bestSrc()?.let { if (it.startsWith("http")) it else baseUrl + it },
+        posterUrl = poster?.bestSrc().resolveAssetUrl(baseUrl),
         genre = genres.mapNotNull { it.name }.joinToString().ifBlank { null },
         status = when (isOngoing) {
             true -> SAnime.ONGOING
@@ -188,16 +188,25 @@ fun Episode.toVideos(headers: Headers): List<Video> {
     )
 }
 
-private val STREAM_HOST_SUFFIXES = listOf("aniliberty.top", "anilibria.app", "libria.fun")
+private val ALLOWED_HOST_SUFFIXES = listOf("aniliberty.top", "anilibria.app", "libria.fun")
 
-private fun String.isAllowedStreamUrl(): Boolean {
+private fun String.isAllowedUrl(): Boolean {
     val url = toHttpUrlOrNull() ?: return false
-    return url.scheme == "https" && STREAM_HOST_SUFFIXES.any { suffix ->
+    return url.scheme == "https" && ALLOWED_HOST_SUFFIXES.any { suffix ->
         url.host == suffix || url.host.endsWith(".$suffix")
     }
 }
 
-internal fun String?.toVideo(title: String, resolution: Int, headers: Headers, timestamps: List<TimeStamp>): Video? = this?.takeIf { it.isAllowedStreamUrl() }?.let {
+private fun String?.resolveAssetUrl(baseUrl: String): String? {
+    val value = this?.takeIf { it.isNotBlank() } ?: return null
+    val absolute = when {
+        value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true) -> value
+        else -> baseUrl.trimEnd('/') + if (value.startsWith("/")) value else "/$value"
+    }
+    return absolute.takeIf { it.isAllowedUrl() }
+}
+
+internal fun String?.toVideo(title: String, resolution: Int, headers: Headers, timestamps: List<TimeStamp>): Video? = this?.takeIf { it.isAllowedUrl() }?.let {
     Video(
         videoUrl = it,
         videoTitle = title,
