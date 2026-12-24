@@ -61,7 +61,8 @@ private val LANGUAGE_TOKEN_REGEX = Regex(
     "(?i)(?<![a-z0-9])([a-z]{2,3}|english|japanese|chinese|mandarin|korean|hindi|french|german|spanish|italian|portuguese|brazilian|russian|arabic|dutch|polish|turkish|thai|vietnamese|indonesian|malay|swedish|danish|norwegian|finnish|ukrainian|hebrew|greek|persian|bengali|tamil|urdu|romanian|czech|hungarian|croatian|serbian)(?![a-z0-9])",
 )
 private val SUBTITLE_MARKER_REGEX = Regex("(?i)^[ \\t\\]\\[(){}._-]*(?:sub|subs|subtitle|subtitles)\\b")
-private val SUBTITLE_SECTION_PREFIX_REGEX = Regex("(?i)^\\s*(?:sub|subs|subtitle|subtitles)\\s*[:=-]")
+private val SUBTITLE_SECTION_MARKER_REGEX = Regex("(?i)(?:^|[\\s|;,/(\\[])(?:sub|subs|subtitle|subtitles)\\s*[:=-]")
+private val AUDIO_SECTION_MARKER_REGEX = Regex("(?i)(?:^|[\\s|;,/(\\[])(?:audio|dub|language|lang)\\s*[:=-]")
 private val AMBIGUOUS_SHORT_CODES = setOf("hi", "he", "it", "no")
 private val LANGUAGE_CODE_REGEX = Regex("[a-z]{2,3}")
 private val DUAL_AUDIO_REGEX = Regex("(?i)\\b(?:dual[ -]?audio|multi[ -]?audio)\\b")
@@ -87,7 +88,9 @@ internal fun detectStreamLanguages(texts: List<String>): List<StreamLanguage> {
             val lineStart = text.lastIndexOf('\n', (match.range.first - 1).coerceAtLeast(0))
                 .let { idx -> if (match.range.first == 0 || idx < 0) 0 else idx + 1 }
             val lineBefore = text.substring(lineStart, match.range.first)
-            if (SUBTITLE_SECTION_PREFIX_REGEX.containsMatchIn(lineBefore)) continue
+            val lastSubSection = SUBTITLE_SECTION_MARKER_REGEX.findAll(lineBefore).lastOrNull()?.range?.first ?: -1
+            val lastAudioSection = AUDIO_SECTION_MARKER_REGEX.findAll(lineBefore).lastOrNull()?.range?.first ?: -1
+            if (lastSubSection > lastAudioSection) continue
             val followingText = text.substring(match.range.last + 1)
             if (SUBTITLE_MARKER_REGEX.containsMatchIn(followingText)) continue
             if (code !in found) {

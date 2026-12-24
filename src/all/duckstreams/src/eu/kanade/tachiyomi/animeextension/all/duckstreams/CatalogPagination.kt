@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.all.duckstreams
 
 import eu.kanade.tachiyomi.animeextension.all.duckstreams.addon.dto.CatalogDto
+import java.util.IdentityHashMap
 
 internal data class CatalogChunk<T>(
     val entries: List<T>,
@@ -70,16 +71,16 @@ internal suspend fun <T> paginateCatalogs(
         val chunks = active.mapBounded(MAX_CONCURRENT_CATALOG_FETCHES) { state ->
             state to fetchChunk(state.catalog, state.nextSkip)
         }
-        val roundEntriesByState = HashMap<CatalogState<T>, List<T>>(chunks.size)
+        val roundEntriesByState = IdentityHashMap<CatalogState<T>, List<T>>(chunks.size)
         for ((state, chunk) in chunks) {
             val wasFirstChunk = state.nextSkip == 0
             state.nextSkip += chunk.rawCount
             val newKeys = chunk.rawKeys.filter { state.seenRawKeys.add(it) }
             state.entries += chunk.entries
-            roundEntriesByState[state] = chunk.entries
             if (chunk.rawCount <= 0 || !chunk.hasMore || (!wasFirstChunk && newKeys.isEmpty())) {
                 state.exhausted = true
             }
+            roundEntriesByState[state] = chunk.entries
         }
         // Interleave and process only the newly fetched round, then append unseen entries so
         // earlier page positions never shift when later chunks pass filtering.

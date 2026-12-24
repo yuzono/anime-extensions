@@ -147,7 +147,7 @@ internal suspend fun fetchAndCacheStreams(
     cacheKey: String,
     fetchStreamsJson: suspend (CacheControl) -> String,
     parseStreams: (String) -> List<StreamDto>,
-    shouldCache: () -> Boolean = { true },
+    commitCache: (() -> Unit) -> Unit = { write -> write() },
 ): List<StreamDto> {
     streamCache.get(cacheKey)?.let { cached ->
         if (summarizeRawStreams(cached).hasPlayableStreams) {
@@ -158,8 +158,9 @@ internal suspend fun fetchAndCacheStreams(
 
     val responseText = fetchStreamsJson(CacheControl.FORCE_NETWORK)
     val streams = parseStreams(responseText)
-    if (shouldCache()) {
-        if (summarizeRawStreams(streams).hasPlayableStreams) {
+    val hasPlayable = summarizeRawStreams(streams).hasPlayableStreams
+    commitCache {
+        if (hasPlayable) {
             streamCache.put(cacheKey, streams)
         } else {
             streamCache.remove(cacheKey)

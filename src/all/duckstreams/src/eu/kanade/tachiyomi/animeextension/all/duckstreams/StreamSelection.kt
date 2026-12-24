@@ -123,27 +123,9 @@ internal fun filterStreamCandidates(
 }
 
 private fun normalizeStreamUrlKey(url: String): String {
-    val parsed = url.toHttpUrlOrNull() ?: return url.substringBefore(':').lowercase(Locale.ROOT) + ":" + url.substringAfter(':', "")
-    return buildString {
-        append(parsed.scheme.lowercase(Locale.ROOT))
-        append("://")
-        append(parsed.host.lowercase(Locale.ROOT))
-        val defaultPort = (parsed.scheme.equals("https", true) && parsed.port == 443) ||
-            (parsed.scheme.equals("http", true) && parsed.port == 80)
-        if (!defaultPort) {
-            append(':')
-            append(parsed.port)
-        }
-        append(parsed.encodedPath)
-        parsed.encodedQuery?.let {
-            append('?')
-            append(it)
-        }
-        parsed.encodedFragment?.let {
-            append('#')
-            append(it)
-        }
-    }
+    url.toHttpUrlOrNull()?.let { return it.toString() }
+    val scheme = url.substringBefore(':').lowercase(Locale.ROOT)
+    return if (':' in url) "$scheme:${url.substringAfter(':')}" else url
 }
 
 internal fun dedupeStreamCandidates(candidates: List<StreamCandidate>): List<StreamCandidate> = candidates
