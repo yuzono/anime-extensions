@@ -19,6 +19,7 @@ import keiyoushi.utils.bodyString
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
+import kotlinx.coroutines.CancellationException
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.RequestBody
@@ -166,7 +167,13 @@ abstract class Anixart : AniSource() {
             for (episode in episodes) {
                 val url = episode.url?.takeIf { it.isNotBlank() } ?: continue
                 if (episode.number() != number || isRetiredPlayer(source.name, url)) continue
-                videos += resolvePlayer(source.name, url, episode.iframe, number)
+                videos += try {
+                    resolvePlayer(source.name, url, episode.iframe, number)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
             }
         }
         return videos.distinctBy { it.videoUrl }
@@ -184,7 +191,11 @@ abstract class Anixart : AniSource() {
                 else -> universalExtractor.videosFromUrl(url, playerHeaders, prefix = name)
             }
         }
-        val kind = if (url.contains(".mp4")) "MP4" else "HLS"
+        val kind = when {
+            url.contains(".mp4", ignoreCase = true) -> "MP4"
+            url.contains(".mpd", ignoreCase = true) -> "DASH"
+            else -> "HLS"
+        }
         return listOf(Video(videoUrl = url, videoTitle = "$name ($kind)", headers = playerHeaders))
     }
 

@@ -3,12 +3,11 @@ package eu.kanade.tachiyomi.animeextension.ru.anixart
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 
 class SortFilter :
-    AnimeFilter.Sort(
+    AnimeFilter.Select<String>(
         "Сортировка",
         arrayOf("По популярности", "По оценке", "По году"),
-        Selection(0, true),
     ) {
-    fun toApiValue(): Int = when (state?.index) {
+    fun toApiValue(): Int = when (state) {
         1 -> 1
         2 -> 2
         else -> 3
