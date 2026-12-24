@@ -47,7 +47,7 @@ abstract class AniLiberty : AniSource() {
             val url = apiUrl("/app/search/releases").newBuilder()
                 .addQueryParameter("query", query.trim())
                 .build()
-            return AnimesPage(apiGet(url).parseAs<List<Release>>().mapNotNull { it.toSAnimeOrNull(baseUrl) }, false)
+            return AnimesPage(apiGet(url, allowMirror = false).parseAs<List<Release>>().mapNotNull { it.toSAnimeOrNull(baseUrl) }, false)
         }
         val sorting = filters.firstInstanceOrNull<SortFilter>()?.toApiValue() ?: SORT_LATEST
         return catalog(page, sorting, filters)
@@ -153,7 +153,7 @@ abstract class AniLiberty : AniSource() {
 
     private fun apiUrl(path: String): HttpUrl = "$apiRoot$path".toHttpUrl()
 
-    private suspend fun apiGet(url: HttpUrl): Response = try {
+    private suspend fun apiGet(url: HttpUrl, allowMirror: Boolean = true): Response = try {
         client.get(url, ensureSuccess = false).let { response ->
             if (response.isSuccessful) {
                 response
@@ -164,9 +164,10 @@ abstract class AniLiberty : AniSource() {
         }
     } catch (e: CancellationException) {
         throw e
-    } catch (_: IOException) {
-        // Only connectivity failures are retried on the mirror, so a rejected primary
-        // request (e.g. a search query) is not forwarded to a second origin.
+    } catch (e: IOException) {
+        // A transport failure does not prove the primary never received the request,
+        // so text search stays with the primary instead of replaying the query.
+        if (!allowMirror) throw e
         client.get(url.newBuilder().host(API_MIRROR_HOST).build())
     }
 

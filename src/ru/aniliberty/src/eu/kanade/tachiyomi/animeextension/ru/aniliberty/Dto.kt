@@ -9,6 +9,7 @@ import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -187,7 +188,16 @@ fun Episode.toVideos(headers: Headers): List<Video> {
     )
 }
 
-internal fun String?.toVideo(title: String, resolution: Int, headers: Headers, timestamps: List<TimeStamp>): Video? = this?.takeIf { it.isNotBlank() }?.let {
+private val STREAM_HOST_SUFFIXES = listOf("aniliberty.top", "anilibria.app", "libria.fun")
+
+private fun String.isAllowedStreamUrl(): Boolean {
+    val url = toHttpUrlOrNull() ?: return false
+    return url.scheme == "https" && STREAM_HOST_SUFFIXES.any { suffix ->
+        url.host == suffix || url.host.endsWith(".$suffix")
+    }
+}
+
+internal fun String?.toVideo(title: String, resolution: Int, headers: Headers, timestamps: List<TimeStamp>): Video? = this?.takeIf { it.isAllowedStreamUrl() }?.let {
     Video(
         videoUrl = it,
         videoTitle = title,
