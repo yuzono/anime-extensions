@@ -59,8 +59,8 @@ abstract class Anixart : AniSource() {
             genres = filters.firstInstanceOrNull<GenreFilter>()?.selectedValues()?.takeIf { it.isNotEmpty() },
             categoryId = filters.firstInstanceOrNull<TypeFilter>()?.toApiValue(),
             statusId = filters.firstInstanceOrNull<StatusFilter>()?.toApiValue(),
-            startYear = filters.firstInstanceOrNull<YearFromFilter>()?.state?.toIntOrNull(),
-            endYear = filters.firstInstanceOrNull<YearToFilter>()?.state?.toIntOrNull(),
+            startYear = filters.firstInstanceOrNull<YearFromFilter>()?.state?.trim()?.toIntOrNull(),
+            endYear = filters.firstInstanceOrNull<YearToFilter>()?.state?.trim()?.toIntOrNull(),
         )
         return catalog(page, body)
     }
@@ -127,7 +127,10 @@ abstract class Anixart : AniSource() {
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val release = runCatching {
             apiGet("/release/${anime.url}").parseAs<ReleaseResponse>().release
-        }.getOrNull() ?: return emptyList()
+        }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            null
+        } ?: return emptyList()
         return listOfNotNull(
             release.relatedReleases.mapNotNull { it.toSAnimeOrNull() }
                 .takeIf { it.isNotEmpty() }
@@ -163,7 +166,10 @@ abstract class Anixart : AniSource() {
         for (source in sources) {
             val episodes = runCatching {
                 apiGet("/episode/$releaseId/$typeId/${source.id}").parseAs<EpisodesResponse>().episodes
-            }.getOrDefault(emptyList())
+            }.getOrElse { e ->
+                if (e is CancellationException) throw e
+                emptyList()
+            }
             for (episode in episodes) {
                 val url = episode.url?.takeIf { it.isNotBlank() } ?: continue
                 if (episode.number() != number || isRetiredPlayer(source.name, url)) continue
