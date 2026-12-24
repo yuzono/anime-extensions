@@ -116,8 +116,9 @@ internal fun Release.mappedFieldsOrNull(baseUrl: String): AnimeFields? {
         posterUrl = poster?.bestSrc().resolveAssetUrl(baseUrl),
         genre = genres.mapNotNull { it.name }.joinToString().ifBlank { null },
         status = when {
-            isOngoing == true || isInProduction == true -> SAnime.ONGOING
-            isOngoing == false -> SAnime.COMPLETED
+            isOngoing == true -> SAnime.ONGOING
+            isInProduction == true -> SAnime.ONGOING
+            isOngoing == false && isInProduction == false -> SAnime.COMPLETED
             else -> SAnime.UNKNOWN
         },
         description = buildString {
