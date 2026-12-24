@@ -6,12 +6,15 @@ class SortFilter :
     AnimeFilter.Sort(
         "Сортировка",
         arrayOf("Свежие", "По рейтингу", "По году"),
-        Selection(0, true),
+        Selection(0, false),
     ) {
-    fun toApiValue(): String = when (state?.index) {
-        1 -> "RATING_DESC"
-        2 -> "YEAR_DESC"
-        else -> "FRESH_AT_DESC"
+    fun toApiValue(): String {
+        val asc = state?.ascending == true
+        return when (state?.index) {
+            1 -> if (asc) "RATING_ASC" else "RATING_DESC"
+            2 -> if (asc) "YEAR_ASC" else "YEAR_DESC"
+            else -> if (asc) "FRESH_AT_ASC" else "FRESH_AT_DESC"
+        }
     }
 }
 
