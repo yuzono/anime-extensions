@@ -21,6 +21,9 @@ dependencies {
     implementation(project(":lib:i18n"))
     implementation(project(":lib:megaextractor"))
     implementation(project(":lib:mp4uploadextractor"))
-    implementation(project(":lib:universalextractor"))
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:voeextractor"))
+    implementation(project(":lib:youruploadextractor"))
 }
