@@ -6,13 +6,17 @@ class SortFilter :
     AnimeFilter.Sort(
         "Сортування",
         arrayOf("Оновлення", "Абетка", "Рейтинг", "Рік"),
-        Selection(0, true),
+        Selection(0, false),
     ) {
-    fun toQuery(): Pair<String, String> = when (state?.index) {
-        1 -> "name" to "asc"
-        2 -> "mal_rating" to "desc"
-        3 -> "year" to "desc"
-        else -> "updated" to "desc"
+    fun toQuery(): Pair<String, String> {
+        val order = if (state?.ascending == true) "asc" else "desc"
+        val field = when (state?.index) {
+            1 -> "name"
+            2 -> "mal_rating"
+            3 -> "year"
+            else -> "updated"
+        }
+        return field to order
     }
 }
 
