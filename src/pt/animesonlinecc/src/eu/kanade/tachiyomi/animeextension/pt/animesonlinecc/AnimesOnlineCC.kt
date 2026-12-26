@@ -9,12 +9,13 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
+import eu.kanade.tachiyomi.network.get
 import keiyoushi.annotation.Source
-import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import keiyoushi.utils.useAsJsoup
+import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import kotlin.coroutines.cancellation.CancellationException
 
 @Source
 abstract class AnimesOnlineCC : DooPlay() {
@@ -77,8 +78,9 @@ abstract class AnimesOnlineCC : DooPlay() {
         return player.ownerDocument()!!
             .selectFirst("a.options[href=\"#$id\"]")
             ?.text()
-            ?.trim()
+            .takeIf { it.equals("legendado", true) || it.equals("dublado", true) }
             .orEmpty()
+            .trim()
     }
 
     override val prefQualityValues = arrayOf("360p", "720p")
@@ -86,19 +88,20 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     private val bloggerExtractor by lazy { BloggerExtractor(client) }
 
-    override suspend fun hosterListParse(document: Document): List<Hoster> = document.select(playerOptionSelector).flatMapIndexed { index, player ->
-            runCatching {
-                playerVideoList(player, playerName(player).ifEmpty { "Player ${index + 1}" }, document.location())
-            }.getOrElse { if (it is CancellationException) throw it else emptyList() }
-    }.toHosterList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.get(baseUrl + episode.url, headers).use(::getVideoList).toHosterList()
 
-    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
-        val url = player.attr("src")
-        val language = name.takeIf { it.equals("legendado", true) || it.equals("dublado", true) }.orEmpty()
+    private fun getVideoList(response: Response): List<Video> {
+        val document = response.useAsJsoup()
+        val players = document.select(playerOptionSelector)
 
-        return when {
-            "blogger.com" in url -> bloggerExtractor.videosFromUrl(url, headers, language)
-            else -> emptyList()
+        return players.parallelCatchingFlatMapBlocking { player ->
+            val url = player.attr("src")
+            val language = playerName(player)
+
+            when {
+                "blogger.com" in url -> bloggerExtractor.videosFromUrl(url, headers, language)
+                else -> emptyList()
+            }
         }
     }
 
