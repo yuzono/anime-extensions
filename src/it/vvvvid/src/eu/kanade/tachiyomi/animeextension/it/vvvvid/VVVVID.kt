@@ -6,42 +6,69 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.network.addCookie
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import keiyoushi.utils.toJsonString
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
-import uy.kohesive.injekt.injectLazy
+import okhttp3.OkHttpClient
 
 @Source
 abstract class VVVVID :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
+    @Volatile
     private var connId = ""
+
+    @Volatile
     private var sessionId = ""
 
+    private val loginMutex = Mutex()
+
     private var currentPrimaryPage = "anime"
-    private var currentChannelId = ""
+    private var popularChannelId = ""
+    private var latestChannelId = ""
 
     override val supportsLatest = true
 
-    private val json: Json by injectLazy()
-
     private val preferences by getPreferencesLazy()
 
-    private fun getConnId() {
+    override fun OkHttpClient.Builder.configureClient() = addCookie {
+        if (sessionId.isEmpty()) emptyList() else listOf("JSESSIONID" to sessionId)
+    }
+
+    private val apiHeaders: Headers
+        get() = headers.newBuilder()
+            .add("Accept", "application/json, text/javascript, */*; q=0.01")
+            .add("Accept-Language", "en-US,en;q=0.5")
+            .add("Referer", "$baseUrl/")
+            .add("X-Requested-With", "XMLHttpRequest")
+            .build()
+
+    private suspend fun ensureConnId() {
+        if (connId.isNotEmpty()) return
+        loginMutex.withLock {
+            if (connId.isEmpty()) getConnId()
+        }
+    }
+
+    private suspend fun getConnId() {
         val headers = headers.newBuilder()
             .add("Accept", "application/json, text/javascript, */*; q=0.01")
             .add("Accept-Language", "en-US,en;q=0.5")
@@ -51,61 +78,51 @@ abstract class VVVVID :
             .add("X-Requested-With", "XMLHttpRequest")
             .build()
 
-        val body = """
-            {
-              "action": "login",
-              "email": "",
-              "password": "",
-              "facebookParams": "",
-              "isIframe": false,
-              "mobile": false,
-              "hls": true,
-              "dash": true,
-              "flash": false,
-              "webm": true,
-              "wv+mp4": true,
-              "wv+webm": true,
-              "pr+mp4": false,
-              "pr+webm": false,
-              "fp+mp4": false,
-              "device_id_seed": "${getRandomIntString()}"
-            }
-        """.trimIndent().toJsonRequestBody()
+        val body = LoginRequest(
+            action = "login",
+            email = "",
+            password = "",
+            facebookParams = "",
+            isIframe = false,
+            mobile = false,
+            hls = true,
+            dash = true,
+            flash = false,
+            webm = true,
+            wvMp4 = true,
+            wvWebm = true,
+            prMp4 = false,
+            prWebm = false,
+            fpMp4 = false,
+            deviceIdSeed = getRandomIntString(),
+        ).toJsonRequestBody()
 
-        val response = client.newCall(
-            POST("$baseUrl/user/login", body = body, headers = headers),
-        ).execute()
-        if (response.code != 200) error("Failed to log in")
-        val parsed = json.decodeFromString<LoginResponse>(response.body.string())
+        val response = client.post("$baseUrl/user/login", headers, body, ensureSuccess = false)
+        if (response.code != 200) {
+            response.close()
+            error("Failed to log in")
+        }
+        val parsed = response.parseAs<LoginResponse>()
 
-        connId = parsed.data.conn_id
+        // sessionId first: connId being set is what tells other callers the login is done
         sessionId = parsed.data.sessionId
+        connId = parsed.data.conn_id
     }
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request {
-        if (connId.isEmpty()) {
-            getConnId()
-        }
-
-        val headers = headers.newBuilder()
-            .add("Accept", "application/json, text/javascript, */*; q=0.01")
-            .add("Accept-Language", "en-US,en;q=0.5")
-            .add("Cookie", "JSESSIONID=$sessionId")
-            .add("Referer", "$baseUrl/")
-            .add("X-Requested-With", "XMLHttpRequest")
-            .build()
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        ensureConnId()
 
         if (page == 1) {
-            updateFilters("anime", "Popolari")
+            updateFilters("anime", "Popolari")?.let { popularChannelId = it }
         }
 
-        return GET("$baseUrl/vvvvid/ondemand/anime/channel/${currentChannelId}${if (page == 1) "/last" else ""}?conn_id=$connId", headers = headers)
+        return getAnimePage("$baseUrl/vvvvid/ondemand/anime/channel/${popularChannelId}${if (page == 1) "/last" else ""}?conn_id=$connId")
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val parsed = json.decodeFromString<AnimesResponse>(response.body.string())
+    private suspend fun getAnimePage(pageUrl: String): AnimesPage {
+        val parsed = client.get(pageUrl, apiHeaders).parseAs<AnimesResponse>()
 
         val animesList = parsed.data.map { ani ->
             SAnime.create().apply {
@@ -120,46 +137,24 @@ abstract class VVVVID :
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request {
-        if (connId.isEmpty()) {
-            getConnId()
-        }
-
-        val headers = headers.newBuilder()
-            .add("Accept", "application/json, text/javascript, */*; q=0.01")
-            .add("Accept-Language", "en-US,en;q=0.5")
-            .add("Cookie", "JSESSIONID=$sessionId")
-            .add("Referer", "$baseUrl/")
-            .add("X-Requested-With", "XMLHttpRequest")
-            .build()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        ensureConnId()
 
         if (page == 1) {
-            updateFilters("anime", "Nuove")
+            updateFilters("anime", "Nuove")?.let { latestChannelId = it }
         }
 
-        return GET("$baseUrl/vvvvid/ondemand/anime/channel/${currentChannelId}${if (page == 1) "/last" else ""}?conn_id=$connId", headers = headers)
+        return getAnimePage("$baseUrl/vvvvid/ondemand/anime/channel/${latestChannelId}${if (page == 1) "/last" else ""}?conn_id=$connId")
     }
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        if (connId.isEmpty()) {
-            getConnId()
-        }
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        ensureConnId()
 
         if (query.isNotEmpty()) {
             error("Ricerca non disponibile")
         }
-
-        val headers = headers.newBuilder()
-            .add("Accept", "application/json, text/javascript, */*; q=0.01")
-            .add("Accept-Language", "en-US,en;q=0.5")
-            .add("Cookie", "JSESSIONID=$sessionId")
-            .add("Referer", "$baseUrl/")
-            .add("X-Requested-With", "XMLHttpRequest")
-            .build()
 
         var filterStringFinal = ""
         var filterCounter = 0
@@ -214,10 +209,8 @@ abstract class VVVVID :
             .build()
             .toString()
 
-        return GET(url, headers = headers)
+        return getAnimePage(url)
     }
-
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
 
     // ============================== Filters ===============================
 
@@ -303,26 +296,30 @@ abstract class VVVVID :
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
-        if (connId.isEmpty()) {
-            getConnId()
-        }
+    override fun getAnimeUrl(anime: SAnime) = "$baseUrl/show/${anime.url}"
 
-        val headers = headers.newBuilder()
-            .add("Accept", "application/json, text/javascript, */*; q=0.01")
-            .add("Accept-Language", "en-US,en;q=0.5")
-            .add("Cookie", "JSESSIONID=$sessionId")
-            .add("Referer", "$baseUrl/")
-            .add("X-Requested-With", "XMLHttpRequest")
-            .build()
+    override fun getEpisodeUrl(episode: SEpisode) = "$baseUrl/show/${episode.url.parseAs<LinkData>().show_id}"
 
-        return GET("$baseUrl/vvvvid/ondemand/${anime.url}/info/?conn_id=$connId", headers = headers)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (fetchDetails || fetchEpisodes) ensureConnId()
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) fetchAnimeDetails(anime) else anime,
+            episodes = if (fetchEpisodes) fetchEpisodeList(anime) else episodes,
+        )
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val detailsJson = json.decodeFromString<InfoResponse>(response.body.string()).data
+    private suspend fun fetchAnimeDetails(anime: SAnime): SAnime {
+        val detailsJson = client.get("$baseUrl/vvvvid/ondemand/${anime.url}/info/?conn_id=$connId", apiHeaders)
+            .parseAs<InfoResponse>().data
 
         return SAnime.create().apply {
+            url = anime.url
             title = detailsJson.title
             status = SAnime.UNKNOWN
             genre = detailsJson.show_genres?.joinToString(", ") ?: ""
@@ -336,24 +333,9 @@ abstract class VVVVID :
 
     // ============================== Episodes ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request {
-        if (connId.isEmpty()) {
-            getConnId()
-        }
-
-        val headers = headers.newBuilder()
-            .add("Accept", "application/json, text/javascript, */*; q=0.01")
-            .add("Accept-Language", "en-US,en;q=0.5")
-            .add("Cookie", "JSESSIONID=$sessionId")
-            .add("Referer", "$baseUrl/")
-            .add("X-Requested-With", "XMLHttpRequest")
-            .build()
-
-        return GET("$baseUrl/vvvvid/ondemand/${anime.url}/seasons/?conn_id=$connId", headers = headers)
-    }
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val animeJson = json.decodeFromString<SeasonsResponse>(response.body.string())
+    private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
+        val animeJson = client.get("$baseUrl/vvvvid/ondemand/${anime.url}/seasons/?conn_id=$connId", apiHeaders)
+            .parseAs<SeasonsResponse>()
         val episodeList = mutableListOf<SEpisode>()
         val subDub = preferences.getString(PREF_SUB_KEY, PREF_SUB_DEFAULT)!!
 
@@ -386,49 +368,19 @@ abstract class VVVVID :
 
     // ============================ Video Links =============================
 
-    override fun videoListRequest(episode: SEpisode): Request = throw UnsupportedOperationException()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        ensureConnId()
 
-    override fun videoListParse(response: Response): List<Video> = throw UnsupportedOperationException()
+        val mediaId = episode.url.parseAs<LinkData>()
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val (request, videoId) = videoListRequestPair(episode)
-        return client.newCall(request)
-            .awaitSuccess()
-            .let { response ->
-                videoListParse(response, videoId)
-            }
-    }
-
-    private fun videoListRequestPair(episode: SEpisode): Pair<Request, Int> {
-        if (connId.isEmpty()) {
-            getConnId()
-        }
-
-        val mediaId = json.decodeFromString<LinkData>(episode.url)
-
-        val headers = headers.newBuilder()
-            .add("Accept", "application/json, text/javascript, */*; q=0.01")
-            .add("Accept-Language", "en-US,en;q=0.5")
-            .add("Cookie", "JSESSIONID=$sessionId")
-            .add("Referer", "$baseUrl/")
-            .add("X-Requested-With", "XMLHttpRequest")
-            .build()
-
-        return Pair(
-            GET(
-                "$baseUrl/vvvvid/ondemand/${mediaId.show_id}/season/${mediaId.season_id}?video_id=${mediaId.video_id}&conn_id=$connId",
-                headers = headers,
-            ),
-            mediaId.video_id,
-        )
-    }
-
-    private fun videoListParse(response: Response, videoId: Int): List<Video> {
-        val videoJson = json.decodeFromString<VideosResponse>(response.body.string())
+        val videoJson = client.get(
+            "$baseUrl/vvvvid/ondemand/${mediaId.show_id}/season/${mediaId.season_id}?video_id=${mediaId.video_id}&conn_id=$connId",
+            apiHeaders,
+        ).parseAs<VideosResponse>()
         val videoList = mutableListOf<Video>()
 
         val video = videoJson.data.first {
-            it.video_id == videoId
+            it.video_id == mediaId.video_id
         }
 
         val realUrl = realUrl(video.embed_info)
@@ -444,16 +396,17 @@ abstract class VVVVID :
             }
         }
 
-        return videoList
+        return videoList.toHosterList()
     }
 
     // ============================= Utilities ==============================
 
-    private fun updateFilters(channelName: String, setId: String = "") {
-        val channels = client.newCall(
-            GET("$baseUrl/vvvvid/ondemand/$channelName/channels?conn_id=$connId"),
-        ).execute()
-        val channelsJson = json.decodeFromString<ChannelsResponse>(channels.body.string())
+    /** Refreshes the filter lists and returns the id of the [setId] channel, if found. */
+    private suspend fun updateFilters(channelName: String, setId: String = ""): String? {
+        val channelsJson = client.get("$baseUrl/vvvvid/ondemand/$channelName/channels?conn_id=$connId")
+            .parseAs<ChannelsResponse>()
+
+        var channelId: String? = null
 
         val subPages = mutableListOf<Pair<String, String>>()
         subPages.add(Pair("Nessuno", ""))
@@ -472,14 +425,14 @@ abstract class VVVVID :
 
                 "Popolari" -> {
                     if (setId == "Popolari") {
-                        currentChannelId = it.id.toString()
+                        channelId = it.id.toString()
                     }
                     subPages.add(Pair(it.name, it.id.toString()))
                 }
 
                 "Nuove uscite" -> {
                     if (setId == "Nuove") {
-                        currentChannelId = it.id.toString()
+                        channelId = it.id.toString()
                     }
                     subPages.add(Pair(it.name, it.id.toString()))
                 }
@@ -505,9 +458,11 @@ abstract class VVVVID :
         subPageList = subPages.toTypedArray()
         genreList = genrePages.toTypedArray()
         azList = azPages.toTypedArray()
+
+        return channelId
     }
 
-    private fun videoFromDash(url: String, name: String): Video {
+    private suspend fun videoFromDash(url: String, name: String): Video {
         val dashHeaders = headers.newBuilder()
             .add("Accept", "*/*")
             .add("Accept-Language", "en-US,en;q=0.5")
@@ -515,9 +470,7 @@ abstract class VVVVID :
             .add("Referer", "$baseUrl/")
             .build()
 
-        val dashContents = client.newCall(
-            GET(url, headers = dashHeaders),
-        ).execute().body.string()
+        val dashContents = client.get(url, dashHeaders).use { it.body.string() }
 
         val baseVideoUrl = url.substringBeforeLast("/")
         val videoUrl = dashContents.substringAfter("mimeType=\"video").substringBefore("</BaseURL>").substringAfter("<BaseURL>")
@@ -529,6 +482,7 @@ abstract class VVVVID :
         return Video(
             videoUrl = "$baseVideoUrl/$videoUrl",
             videoTitle = name,
+            headers = headers,
             audioTracks = audioTracks,
         )
     }
@@ -539,8 +493,6 @@ abstract class VVVVID :
             .map { allowedChars.random() }
             .joinToString("")
     }
-
-    private fun LinkData.toJsonString(): String = json.encodeToString(this)
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!

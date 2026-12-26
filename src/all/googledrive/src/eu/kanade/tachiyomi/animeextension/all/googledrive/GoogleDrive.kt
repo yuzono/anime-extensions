@@ -5,7 +5,6 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.widget.Button
 import android.widget.EditText
-import android.widget.Toast
 import androidx.preference.EditTextPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
@@ -14,89 +13,77 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.commonEmptyRequestBody
+import keiyoushi.utils.firstInstance
 import keiyoushi.utils.formatBytes
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toHex
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import keiyoushi.utils.toJsonString
+import keiyoushi.utils.tryParse
+import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import okio.ProtocolException
 import org.jsoup.nodes.Document
-import uy.kohesive.injekt.injectLazy
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Collections
+import java.util.Locale
+import java.util.TimeZone
 
 @Source
 abstract class GoogleDrive :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override var baseUrl = "https://drive.google.com"
 
     // Hack to manipulate what gets opened in webview
-    private val baseUrlInternal by lazy {
-        preferences.domainList.split(";").firstOrNull()
-    }
+    private val baseUrlInternal
+        get() = preferences.domainList.split(";").firstOrNull()?.trim()
 
     override val supportsLatest = false
-
-    private val json: Json by injectLazy()
 
     private val preferences by getPreferencesLazy()
 
     // Overriding headersBuilder() seems to cause issues with webview
-    private val getHeaders = headers.newBuilder().apply {
-        add("Accept", "*/*")
-        add("Connection", "keep-alive")
-        add("Cookie", getCookie("https://drive.google.com"))
-        add("Host", "drive.google.com")
-    }.build()
+    private val getHeaders: Headers
+        get() = headers.newBuilder().apply {
+            add("Accept", "*/*")
+            add("Connection", "keep-alive")
+            add("Host", "drive.google.com")
+        }.build()
 
-    private var nextPageToken: String? = ""
+    // Next page cursor of each listing (folder, plus the query when searching), least recently used dropped first
+    private val pageTokens: MutableMap<String, String> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, String>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>) = size > MAX_PAGE_TOKENS
+        },
+    )
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = parsePage(popularAnimeRequest(page), page)
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val driveUrl = baseUrlInternal
+        require(!driveUrl.isNullOrEmpty()) { "Enter drive path(s) in extension settings." }
 
-    override fun popularAnimeRequest(page: Int): Request {
-        require(!baseUrlInternal.isNullOrEmpty()) { "Enter drive path(s) in extension settings." }
-
-        val match = DRIVE_FOLDER_REGEX.matchEntire(baseUrlInternal!!)!!
-        val folderId = match.groups["id"]!!.value
-        val recurDepth = match.groups["depth"]?.value ?: ""
-        baseUrl = "https://drive.google.com/drive/folders/$folderId"
-
-        return GET(
-            "https://drive.google.com/drive/folders/$folderId$recurDepth",
-            headers = getHeaders,
-        )
+        return parsePage(folderUrl(driveUrl), page)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-
-    // =============================== Latest ===============================
-
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-
     // =============================== Search ===============================
-
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchAnime(
         page: Int,
@@ -104,41 +91,43 @@ abstract class GoogleDrive :
         filters: AnimeFilterList,
     ): AnimesPage {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val urlFilter = filterList.find { it is URLFilter } as URLFilter
+        val urlFilter = filterList.firstInstance<URLFilter>()
 
         return if (urlFilter.state.isEmpty()) {
-            val req = searchAnimeRequest(page, query, filters)
+            val url = searchFolderUrl(filterList)
 
             if (query.isEmpty()) {
-                parsePage(req, page)
+                parsePage(url, page)
             } else {
-                val parentId = req.url.pathSegments.last()
-                val cleanQuery = URLEncoder.encode(query, "UTF-8")
+                val parentId = url.toHttpUrl().pathSegments.last()
+                // Drive's query syntax quotes the title in single quotes
+                val escapedQuery = query.replace("\\", "\\\\").replace("'", "\\'")
+                val cleanQuery = URLEncoder.encode(escapedQuery, "UTF-8")
                 val genMultiFormReq = searchReq(parentId, cleanQuery)
 
-                parsePage(req, page, genMultiFormReq)
+                parsePage(url, page, genMultiFormReq, listingKey = "$url\n$query")
             }
         } else {
             addSinglePage(urlFilter.state)
         }
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        require(!baseUrlInternal.isNullOrEmpty()) { "Enter drive path(s) in extension settings." }
+    private fun searchFolderUrl(filters: AnimeFilterList): String {
+        val driveUrl = baseUrlInternal
+        require(!driveUrl.isNullOrEmpty()) { "Enter drive path(s) in extension settings." }
 
-        val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val serverFilter = filterList.find { it is ServerFilter } as ServerFilter
-        val serverUrl = serverFilter.toUriPart()
+        // The filter can predate the paths, as they now change without a restart
+        val serverFilter = filters.firstInstance<ServerFilter>()
+        return folderUrl(serverFilter.toUriPartOrNull() ?: driveUrl)
+    }
 
-        val match = DRIVE_FOLDER_REGEX.matchEntire(serverUrl)!!
+    private fun folderUrl(driveUrl: String): String {
+        val match = DRIVE_FOLDER_REGEX.matchEntire(driveUrl)!!
         val folderId = match.groups["id"]!!.value
         val recurDepth = match.groups["depth"]?.value ?: ""
         baseUrl = "https://drive.google.com/drive/folders/$folderId"
 
-        return GET(
-            "https://drive.google.com/drive/folders/$folderId$recurDepth",
-            headers = getHeaders,
-        )
+        return "https://drive.google.com/drive/folders/$folderId$recurDepth"
     }
 
     // ============================== FILTERS ===============================
@@ -158,7 +147,7 @@ abstract class GoogleDrive :
 
     private fun getDomains(): Array<Pair<String, String>> {
         if (preferences.domainList.isBlank()) return emptyArray()
-        return preferences.domainList.split(";").map {
+        return preferences.domainList.split(";").map(String::trim).map {
             val name = DRIVE_FOLDER_REGEX.matchEntire(it)!!.groups["name"]?.let {
                 it.value.substringAfter("[").substringBeforeLast("]")
             }
@@ -167,36 +156,48 @@ abstract class GoogleDrive :
     }
 
     private open class UriPartFilter(displayName: String, val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
-        fun toUriPart() = vals[state].second
+        fun toUriPartOrNull() = vals.getOrNull(state)?.second
     }
 
     private class URLFilter : AnimeFilter.Text("Url")
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
-        val parsed = json.decodeFromString<LinkData>(anime.url)
-        return GET(parsed.url, headers = getHeaders)
-    }
+    override fun getAnimeUrl(anime: SAnime): String = anime.url.parseAs<LinkData>().url
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val parsed = json.decodeFromString<LinkData>(anime.url)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ) = SAnimeUpdate(
+        anime = if (fetchDetails) fetchDetails(anime) else anime,
+        episodes = if (fetchEpisodes) fetchEpisodes(anime) else episodes,
+    )
+
+    private suspend fun fetchDetails(anime: SAnime): SAnime {
+        val parsed = anime.url.parseAs<LinkData>()
 
         if (parsed.type == "single") return anime
 
         val folderId = DRIVE_FOLDER_REGEX.matchEntire(parsed.url)!!.groups["id"]!!.value
 
-        val driveDocument = try {
-            client.newCall(GET(parsed.url, headers = getHeaders)).execute().asJsoup()
+        val driveResponse = try {
+            client.get(parsed.url, getHeaders, ensureSuccess = false)
         } catch (a: ProtocolException) {
             null
         } ?: return anime
 
+        if (driveResponse.code == 404) {
+            driveResponse.close()
+            return anime
+        }
+
+        val driveDocument = driveResponse.asJsoup()
+
         // Get cover
 
-        val coverResponse = client.newCall(
-            createPost(driveDocument, folderId, nextPageToken, searchReqWithType(folderId, "cover", IMAGE_MIMETYPE)),
-        ).execute().parseAs<PostResponse> { JSON_REGEX.find(it)!!.groupValues[1] }
+        val coverResponse = fetchItems(driveDocument, folderId, "", searchReqWithType(folderId, "cover", IMAGE_MIMETYPE))
 
         coverResponse.items?.firstOrNull()?.let {
             anime.thumbnail_url = "https://drive.google.com/uc?id=${it.id}"
@@ -204,9 +205,7 @@ abstract class GoogleDrive :
 
         // Get details
 
-        val detailsResponse = client.newCall(
-            createPost(driveDocument, folderId, nextPageToken, searchReqWithType(folderId, "details.json", "")),
-        ).execute().parseAs<PostResponse> { JSON_REGEX.find(it)!!.groupValues[1] }
+        val detailsResponse = fetchItems(driveDocument, folderId, "", searchReqWithType(folderId, "details.json", ""))
 
         detailsResponse.items?.firstOrNull()?.let {
             val newPostHeaders = getHeaders.newBuilder().apply {
@@ -220,39 +219,34 @@ abstract class GoogleDrive :
 
             val newPostUrl = "https://drive.usercontent.google.com/uc?id=${it.id}&authuser=0&export=download"
 
-            val newResponse = client.newCall(
-                POST(newPostUrl, headers = newPostHeaders, body = commonEmptyRequestBody),
-            ).execute().parseAs<DownloadResponse> { JSON_REGEX.find(it)!!.groupValues[1] }
+            val newResponse = client.post(newPostUrl, newPostHeaders, commonEmptyRequestBody, ensureSuccess = false)
+                .parseAs<DownloadResponse> { JSON_REGEX.find(it)!!.groupValues[1] }
 
             val downloadHeaders = headers.newBuilder().apply {
                 add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
                 add("Connection", "keep-alive")
-                add("Cookie", getCookie("https://drive.usercontent.google.com"))
                 add("Host", "drive.usercontent.google.com")
             }.build()
 
-            client.newCall(
-                GET(newResponse.downloadUrl, headers = downloadHeaders),
-            ).execute().parseAs<DetailsJson>().let { t ->
-                t.title?.let { anime.title = it }
-                t.author?.let { anime.author = it }
-                t.artist?.let { anime.artist = it }
-                t.description?.let { anime.description = it }
-                t.genre?.let { anime.genre = it.joinToString(", ") }
-                t.status?.let { anime.status = it.toIntOrNull() ?: SAnime.UNKNOWN }
-            }
+            client.get(newResponse.downloadUrl, downloadHeaders, ensureSuccess = false)
+                .parseAs<DetailsJson>().let { t ->
+                    t.title?.let { anime.title = it }
+                    t.author?.let { anime.author = it }
+                    t.artist?.let { anime.artist = it }
+                    t.description?.let { anime.description = it }
+                    t.genre?.let { anime.genre = it.joinToString(", ") }
+                    t.status?.let { anime.status = it.toIntOrNull() ?: SAnime.UNKNOWN }
+                }
         }
 
         return anime
     }
 
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
-
     // ============================== Episodes ==============================
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
         val episodeList = mutableListOf<SEpisode>()
-        val parsed = json.decodeFromString<LinkData>(anime.url)
+        val parsed = anime.url.parseAs<LinkData>()
 
         if (parsed.type == "single") {
             return listOf(
@@ -261,7 +255,6 @@ abstract class GoogleDrive :
                     scanlator = parsed.info!!.size
                     url = parsed.url
                     episode_number = 1F
-                    date_upload = -1L
                 },
             )
         }
@@ -274,40 +267,28 @@ abstract class GoogleDrive :
             it.value.substringAfter(",").split(",").map { it.toInt() }
         } ?: listOf(null, null)
 
-        fun traverseFolder(folderUrl: String, path: String, recursionDepth: Int = 0) {
+        suspend fun traverseFolder(folderUrl: String, path: String, recursionDepth: Int = 0) {
             if (recursionDepth == maxRecursionDepth) return
 
             val folderId = DRIVE_FOLDER_REGEX.matchEntire(folderUrl)!!.groups["id"]!!.value
 
-            val driveDocument = try {
-                client.newCall(GET(folderUrl, headers = getHeaders)).execute().asJsoup()
-            } catch (a: ProtocolException) {
-                throw Exception("Unable to get items, check webview")
-            }
-
-            if (driveDocument.selectFirst("title:contains(Error 404 \\(Not found\\))") != null) return
+            val driveDocument = fetchFolderDocument(folderUrl) ?: return
 
             var pageToken: String? = ""
             var counter = 1
 
             while (pageToken != null) {
-                val response = client.newCall(
-                    createPost(driveDocument, folderId, pageToken),
-                ).execute()
-
-                val parsed = response.parseAs<PostResponse> {
-                    JSON_REGEX.find(it)!!.groupValues[1]
-                }
+                val parsed = fetchItems(driveDocument, folderId, pageToken)
 
                 if (parsed.items == null) throw Exception("Failed to load items, please log in through webview")
-                parsed.items.forEachIndexed { index, it ->
+                parsed.items.forEach {
                     if (it.mimeType.startsWith("video")) {
                         val size = it.fileSize?.toLongOrNull()?.formatBytes() ?: ""
                         val pathName = if (preferences.trimEpisodeInfo) path.trimInfo() else path
 
                         if (start != null && maxRecursionDepth == 1 && counter < start) {
                             counter++
-                            return@forEachIndexed
+                            return@forEach
                         }
                         if (stop != null && maxRecursionDepth == 1 && counter > stop) return
 
@@ -318,8 +299,8 @@ abstract class GoogleDrive :
                                 url = "https://drive.google.com/uc?id=${it.id}"
                                 episode_number =
                                     ITEM_NUMBER_REGEX.find(it.title.trimInfo())?.groupValues?.get(1)
-                                        ?.toFloatOrNull() ?: (index + 1).toFloat()
-                                date_upload = -1L
+                                        ?.toFloatOrNull() ?: counter.toFloat()
+                                date_upload = dateFormat.tryParse(it.createdDate)
                                 scanlator = if (preferences.scanlatorOrder) {
                                     "/$pathName • $size"
                                 } else {
@@ -347,11 +328,11 @@ abstract class GoogleDrive :
         return episodeList.reversed()
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
     // ============================ Video Links =============================
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> = GoogleDriveExtractor(client, headers).videosFromUrl(episode.url.substringAfter("?id="))
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = GoogleDriveExtractor(client, headers)
+        .videosFromUrl(episode.url.substringAfter("?id="))
+        .toHosterList()
 
     // ============================= Utilities ==============================
 
@@ -372,23 +353,35 @@ abstract class GoogleDrive :
         return AnimesPage(listOf(anime), false)
     }
 
-    private fun createPost(
+    // The 404 page is localized, so check the status rather than its title
+    private suspend fun fetchFolderDocument(url: String): Document? {
+        val response = try {
+            client.get(url, getHeaders, ensureSuccess = false)
+        } catch (a: ProtocolException) {
+            throw Exception("Unable to get items, check webview")
+        }
+
+        if (response.code == 404) {
+            response.close()
+            return null
+        }
+
+        return response.asJsoup()
+    }
+
+    private suspend fun fetchItems(
         document: Document,
         folderId: String,
         pageToken: String?,
         getMultiFormPath: (String, String, String) -> String = { folderIdStr, nextPageTokenStr, keyStr ->
             defaultGetRequest(folderIdStr, nextPageTokenStr, keyStr)
         },
-    ): Request {
-        val keyScript = document.select("script").first { script ->
-            KEY_REGEX.find(script.data()) != null
-        }.data()
-        val key = KEY_REGEX.find(keyScript)?.groupValues?.get(1) ?: ""
-
-        val versionScript = document.select("script").first { script ->
-            KEY_REGEX.find(script.data()) != null
-        }.data()
-        val driveVersion = VERSION_REGEX.find(versionScript)?.groupValues?.get(1) ?: ""
+    ): PostResponse {
+        val scripts = document.select("script").map { it.data() }
+        // Without a key (a sign-in or consent page), the listing can't be requested
+        val key = scripts.firstNotNullOfOrNull { KEY_REGEX.find(it)?.groupValues?.get(1) }
+            ?: throw Exception("Failed to load items, please log in through webview")
+        val driveVersion = scripts.firstNotNullOfOrNull { VERSION_REGEX.find(it)?.groupValues?.get(1) }.orEmpty()
         val sapisid =
             client.cookieJar.loadForRequest("https://drive.google.com".toHttpUrl()).firstOrNull {
                 it.name == "SAPISID" || it.name == "__Secure-3PAPISID"
@@ -416,48 +409,38 @@ abstract class GoogleDrive :
         val postHeaders = headers.newBuilder().apply {
             add("Content-Type", "text/plain; charset=UTF-8")
             add("Origin", "https://drive.google.com")
-            add("Cookie", getCookie("https://drive.google.com"))
         }.build()
 
-        return POST(postUrl, body = body, headers = postHeaders)
+        return client.post(postUrl, postHeaders, body, ensureSuccess = false)
+            .parseAs<PostResponse> { JSON_REGEX.find(it)!!.groupValues[1] }
     }
 
-    private fun parsePage(
-        request: Request,
+    private suspend fun parsePage(
+        folderUrl: String,
         page: Int,
         genMultiFormReq: ((String, String, String) -> String)? = null,
+        listingKey: String = folderUrl,
     ): AnimesPage {
+        val pageToken = if (page == 1) "" else pageTokens[listingKey] ?: return AnimesPage(emptyList(), false)
         val animeList = mutableListOf<SAnime>()
 
-        val recurDepth = request.url.encodedFragment?.let { "#$it" } ?: ""
+        val httpUrl = folderUrl.toHttpUrl()
+        val recurDepth = httpUrl.encodedFragment?.let { "#$it" } ?: ""
 
-        val folderId = DRIVE_FOLDER_REGEX.matchEntire(request.url.toString())!!.groups["id"]!!.value
+        val folderId = DRIVE_FOLDER_REGEX.matchEntire(httpUrl.toString())!!.groups["id"]!!.value
 
-        val driveDocument = try {
-            client.newCall(request).execute().asJsoup()
-        } catch (a: ProtocolException) {
-            throw Exception("Unable to get items, check webview")
-        }
+        val driveDocument = fetchFolderDocument(httpUrl.toString())
+            ?: return AnimesPage(emptyList(), false)
 
-        if (driveDocument.selectFirst("title:contains(Error 404 \\(Not found\\))") != null) {
-            return AnimesPage(emptyList(), false)
-        }
-
-        if (page == 1) nextPageToken = ""
-        val post = if (genMultiFormReq == null) {
-            createPost(driveDocument, folderId, nextPageToken)
+        val parsed = if (genMultiFormReq == null) {
+            fetchItems(driveDocument, folderId, pageToken)
         } else {
-            createPost(
+            fetchItems(
                 driveDocument,
                 folderId,
-                nextPageToken,
+                pageToken,
                 genMultiFormReq,
             )
-        }
-        val response = client.newCall(post).execute()
-
-        val parsed = response.parseAs<PostResponse> {
-            JSON_REGEX.find(it)!!.groupValues[1]
         }
 
         if (parsed.items == null) throw Exception("Failed to load items, please log in through webview")
@@ -492,7 +475,8 @@ abstract class GoogleDrive :
             }
         }
 
-        nextPageToken = parsed.nextPageToken
+        val nextPageToken = parsed.nextPageToken
+        if (nextPageToken != null) pageTokens[listingKey] = nextPageToken else pageTokens.remove(listingKey)
 
         return AnimesPage(animeList, nextPageToken != null)
     }
@@ -512,28 +496,16 @@ abstract class GoogleDrive :
     }
 
     private fun String.trimInfo(): String {
-        var newString = this.replaceFirst("""^\[\w+\] ?""".toRegex(), "")
-        val regex = """( ?\[[\s\w-]+\]| ?\([\s\w-]+\))(\.mkv|\.mp4|\.avi)?${'$'}""".toRegex()
+        var newString = this.replaceFirst(LEADING_TAG_REGEX, "")
 
-        while (regex.containsMatchIn(newString)) {
-            newString = regex.replace(newString) { matchResult ->
+        while (TRAILING_TAG_REGEX.containsMatchIn(newString)) {
+            newString = TRAILING_TAG_REGEX.replace(newString) { matchResult ->
                 matchResult.groups[2]?.value ?: ""
             }
         }
 
         return newString.trim()
     }
-
-    private fun getCookie(url: String): String {
-        val cookieList = client.cookieJar.loadForRequest(url.toHttpUrl())
-        return if (cookieList.isNotEmpty()) {
-            cookieList.joinToString("; ") { "${it.name}=${it.value}" }
-        } else {
-            ""
-        }
-    }
-
-    private fun LinkData.toJsonString(): String = json.encodeToString(this)
 
     private fun isFolder(text: String) = DRIVE_FOLDER_REGEX matches text
 
@@ -572,7 +544,7 @@ abstract class GoogleDrive :
 
                     editText.error = if (!isValid) {
                         "${
-                            text.split(";").first { !isFolder(it) }
+                            text.split(";").map(String::trim).first { !isFolder(it) }
                         } is not a valid google drive folder"
                     } else {
                         null
@@ -603,12 +575,20 @@ abstract class GoogleDrive :
         private val DRIVE_FOLDER_REGEX = Regex(
             """(?<name>\[[^\[\];]+\])?https?:\/\/(?:docs|drive)\.google\.com\/drive(?:\/[^\/]+)*?\/folders\/(?<id>[\w-]{28,})(?:\?[^;#]+)?(?<depth>#\d+(?<range>,\d+,\d+)?)?${'$'}""",
         )
-        private val KEY_REGEX = Regex(""""(\w{39})"""")
+        private val KEY_REGEX = Regex(""""(AIza[\w-]{35})"""")
         private val VERSION_REGEX = Regex(""""([^"]+web-frontend[^"]+)"""")
         private val JSON_REGEX = Regex("""(?:)\s*(\{(.+)\})\s*(?:)""", RegexOption.DOT_MATCHES_ALL)
         private const val BOUNDARY = "=====vc17a3rwnndj====="
 
+        private const val MAX_PAGE_TOKENS = 32
+
         private val ITEM_NUMBER_REGEX = Regex(""" - (?:S\d+E)?(\d+)\b""")
+        private val LEADING_TAG_REGEX = Regex("""^\[\w+\] ?""")
+        private val TRAILING_TAG_REGEX = Regex("""( ?\[[\s\w-]+\]| ?\([\s\w-]+\))(\.mkv|\.mp4|\.avi)?${'$'}""")
+
+        private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
     }
 
     private val SharedPreferences.domainList
@@ -644,58 +624,30 @@ abstract class GoogleDrive :
             """.trimMargin()
 
             setOnBindEditTextListener(::setupEditTextFolderValidator)
-
-            setOnPreferenceChangeListener { _, newValue ->
-                try {
-                    val res =
-                        preferences.edit().putString(DOMAIN_PREF_KEY, newValue as String).commit()
-                    Toast.makeText(
-                        screen.context,
-                        "Restart App to apply changes",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                    res
-                } catch (e: java.lang.Exception) {
-                    e.printStackTrace()
-                    false
-                }
-            }
         }.also(screen::addPreference)
 
         SwitchPreferenceCompat(screen.context).apply {
             key = TRIM_ANIME_KEY
             title = "Trim info from anime titles"
             setDefaultValue(TRIM_ANIME_DEFAULT)
-            setOnPreferenceChangeListener { _, newValue ->
-                preferences.edit().putBoolean(key, newValue as Boolean).commit()
-            }
         }.also(screen::addPreference)
 
         SwitchPreferenceCompat(screen.context).apply {
             key = TRIM_EPISODE_NAME_KEY
             title = "Trim info from episode name"
             setDefaultValue(TRIM_EPISODE_NAME_DEFAULT)
-            setOnPreferenceChangeListener { _, newValue ->
-                preferences.edit().putBoolean(key, newValue as Boolean).commit()
-            }
         }.also(screen::addPreference)
 
         SwitchPreferenceCompat(screen.context).apply {
             key = TRIM_EPISODE_INFO_KEY
             title = "Trim info from episode info"
             setDefaultValue(TRIM_EPISODE_INFO_DEFAULT)
-            setOnPreferenceChangeListener { _, newValue ->
-                preferences.edit().putBoolean(key, newValue as Boolean).commit()
-            }
         }.also(screen::addPreference)
 
         SwitchPreferenceCompat(screen.context).apply {
             key = SCANLATOR_ORDER_KEY
             title = "Switch order of file path and size"
             setDefaultValue(SCANLATOR_ORDER_DEFAULT)
-            setOnPreferenceChangeListener { _, newValue ->
-                preferences.edit().putBoolean(key, newValue as Boolean).commit()
-            }
         }.also(screen::addPreference)
     }
 }

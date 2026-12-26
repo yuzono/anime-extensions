@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "WIT ANIME"
-    versionCode = 66
+    versionCode = 71
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "ar"
-        baseUrl = "https://witanime.cyou"
+        baseUrl = "https://www.witanime.net"
     }
 }
 

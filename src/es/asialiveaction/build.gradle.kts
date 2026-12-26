@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "AsiaLiveAction"
-    versionCode = 55
+    versionCode = 59
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "es"
@@ -20,6 +20,8 @@ dependencies {
     implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:okruextractor"))
     implementation(project(":lib:streamwishextractor"))
-    implementation(project(":lib:vkextractor"))
+    implementation(project(":lib:vidaraextractor"))
     implementation(project(":lib:vidguardextractor"))
+    implementation(project(":lib:vidmolyextractor"))
+    implementation(project(":lib:vkextractor"))
 }

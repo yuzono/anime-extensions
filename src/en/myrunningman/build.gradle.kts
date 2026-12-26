@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "My Running Man"
-    versionCode = 13
+    versionCode = 17
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "en"

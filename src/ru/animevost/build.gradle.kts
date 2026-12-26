@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Animevost"
-    versionCode = 11
+    versionCode = 13
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "ru"
@@ -17,6 +17,6 @@ yuzono {
     source {
         name = "Animevost Mirror"
         lang = "ru"
-        baseUrl = "https://v13.vost.pw"
+        baseUrl = "https://v14.vost.pw"
     }
 }

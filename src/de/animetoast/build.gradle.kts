@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "AnimeToast"
-    versionCode = 38
+    versionCode = 42
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "de"
@@ -21,4 +21,5 @@ dependencies {
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:mp4uploadextractor"))
+    implementation(project(":lib:vidmolyextractor"))
 }

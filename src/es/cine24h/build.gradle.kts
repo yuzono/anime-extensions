@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Cine24h"
-    versionCode = 28
+    versionCode = 31
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "es"
@@ -17,9 +17,9 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:fastreamextractor"))
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:luluextractor"))
     implementation(project(":lib:voeextractor"))
     implementation(project(":lib:vidguardextractor"))
     implementation(project(":lib:universalextractor"))
