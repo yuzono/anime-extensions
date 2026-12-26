@@ -10,6 +10,8 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
 import keiyoushi.annotation.Source
+import keiyoushi.utils.parallelCatchingFlatMap
+import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -83,8 +85,8 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     private val bloggerExtractor by lazy { BloggerExtractor(client) }
 
-    override suspend fun hosterListParse(document: Document): List<Hoster> = document.select(playerOptionSelector).flatMapIndexed { index, player ->
-        playerVideoList(player, playerName(player).ifEmpty { "Player ${index + 1}" }, document.location())
+    override suspend fun hosterListParse(document: Document): List<Hoster> = document.select(playerOptionSelector).parallelCatchingFlatMap { player ->
+        playerVideoList(player, playerName(player), document.location())
     }.toHosterList()
 
     override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
