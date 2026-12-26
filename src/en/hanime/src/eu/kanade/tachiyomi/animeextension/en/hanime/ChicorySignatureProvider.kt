@@ -8,6 +8,7 @@ import com.dylibso.chicory.wasm.ChicoryException
 import com.dylibso.chicory.wasm.Parser
 import com.dylibso.chicory.wasm.types.MemoryLimits
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -63,7 +64,11 @@ class ChicorySignatureProvider(
 
     @Synchronized
     private fun replaceWasmExecutor() {
-        wasmExecutor.shutdownNow()
+        // Complete queued requests instead of leaving their callers blocked
+        // in future.get() on tasks that will never run.
+        wasmExecutor.shutdownNow().forEach { task ->
+            (task as? java.util.concurrent.Future<*>)?.cancel(false)
+        }
         wasmExecutor = newWasmExecutor()
     }
 
@@ -166,7 +171,7 @@ class ChicorySignatureProvider(
             }
         }
         try {
-            return withTimeout(WASM_TIMEOUT_MS) { withContext(Dispatchers.IO) { future.get() } }
+            return withTimeout(WASM_TIMEOUT_MS) { runInterruptible(Dispatchers.IO) { future.get() } }
         } catch (e: TimeoutCancellationException) {
             future.cancel(true)
             val workerStopped = withContext(NonCancellable + Dispatchers.IO) {
@@ -322,7 +327,9 @@ class ChicorySignatureProvider(
         // This must happen-before the field nulling below.
         isClosed = true
         isInitialized = false
-        wasmExecutor.shutdownNow()
+        wasmExecutor.shutdownNow().forEach { task ->
+            (task as? java.util.concurrent.Future<*>)?.cancel(false)
+        }
 
         // Null out heavy resources without acquiring the mutex.
         // If a getSignature() call is in progress, it holds its own references

@@ -595,12 +595,14 @@ abstract class Hanime :
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
+        // Stable descending sort: reversing would flip relay/handshake
+        // order within equal qualities.
         return this.sortedWith(
-            compareBy(
-                { it.videoTitle.contains(quality) },
-                { QUALITY_RESOLUTION_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
-            ),
-        ).reversed()
+            compareByDescending<Video> { it.videoTitle.contains(quality) }
+                .thenByDescending {
+                    QUALITY_RESOLUTION_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                },
+        )
     }
 
     // ── Episode List ───────────────────────────────────────────────────
