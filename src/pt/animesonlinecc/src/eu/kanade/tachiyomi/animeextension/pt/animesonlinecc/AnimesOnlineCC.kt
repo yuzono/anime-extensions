@@ -14,6 +14,7 @@ import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import kotlin.coroutines.cancellation.CancellationException
 
 @Source
 abstract class AnimesOnlineCC : DooPlay() {
@@ -85,8 +86,10 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     private val bloggerExtractor by lazy { BloggerExtractor(client) }
 
-    override suspend fun hosterListParse(document: Document): List<Hoster> = document.select(playerOptionSelector).parallelCatchingFlatMap { player ->
-        playerVideoList(player, playerName(player), document.location())
+    override suspend fun hosterListParse(document: Document): List<Hoster> = document.select(playerOptionSelector).flatMapIndexed { index, player ->
+            runCatching {
+                playerVideoList(player, playerName(player).ifEmpty { "Player ${index + 1}" }, document.location())
+            }.getOrElse { if (it is CancellationException) throw it else emptyList() }
     }.toHosterList()
 
     override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
