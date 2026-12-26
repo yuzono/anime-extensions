@@ -20,12 +20,14 @@ import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingMapNotNull
+import keiyoushi.utils.parallelMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -98,8 +100,17 @@ abstract class Aether :
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (query.isNotBlank()) {
+            val trimmedQuery = query.trim()
+            parseDeeplink(trimmedQuery)?.let { (mediaType, tmdbId) ->
+                val details = client.get(
+                    "$TMDB_API/$mediaType/$tmdbId?language=en-US&append_to_response=credits",
+                    tmdbHeaders,
+                ).parseAs<TmdbDetailsDto>()
+                return AnimesPage(listOf(buildDetails("/$mediaType/$tmdbId", details)), hasNextPage = false)
+            }
+
             val url = "$TMDB_API/search/multi".toHttpUrl().newBuilder()
-                .addQueryParameter("query", query.trim())
+                .addQueryParameter("query", trimmedQuery)
                 .addQueryParameter("include_adult", "false")
                 .addQueryParameter("language", "en-US")
                 .addQueryParameter("page", page.toString())
@@ -232,7 +243,7 @@ abstract class Aether :
             .filter { it.seasonNumber > 0 && it.episodeCount > 0 }
             .sortedBy { it.seasonNumber }
 
-        val allEpisodes = seasons.parallelCatchingMapNotNull { season ->
+        val allEpisodes = seasons.parallelMap { season ->
             client.get("$TMDB_API/tv/$tmdbId/season/${season.seasonNumber}?language=en-US", tmdbHeaders)
                 .parseAs<TmdbSeasonDetailDto>()
         }.flatMap { seasonDetail ->
@@ -456,6 +467,13 @@ abstract class Aether :
 
     // ============================== Helpers ===============================
 
+    private fun parseDeeplink(query: String): Pair<String, String>? {
+        val url = query.toHttpUrlOrNull() ?: return null
+        if (url.host.lowercase(Locale.ROOT) !in DEEPLINK_HOSTS) return null
+        val match = DEEPLINK_PATH_REGEX.matchEntire(url.encodedPath) ?: return null
+        return match.groupValues[1] to match.groupValues[2]
+    }
+
     private fun parseMediaPath(path: String): Pair<String, String> {
         val parts = path.trim('/').split('/')
         val mediaType = parts.getOrNull(0)?.takeIf { it == "movie" || it == "tv" } ?: "movie"
@@ -492,6 +510,9 @@ abstract class Aether :
         private val QUALITIES = listOf("1080p", "720p", "480p", "360p")
 
         private const val PREF_FEBBOX_TOKEN_KEY = "febbox_ui_token"
+
+        private val DEEPLINK_HOSTS = setOf("aether.st", "aether.cx", "aether.ist")
+        private val DEEPLINK_PATH_REGEX = Regex("""^/media/tmdb-(movie|tv)-(\d+)(?:-[^/?#]*)?(?:/.*)?$""")
 
         private val QUALITY_REGEX = Regex("""(\d{3,4})p""")
 
