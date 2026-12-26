@@ -426,11 +426,20 @@ abstract class Hanime :
         val relayVideos = fetchRelayVideos(slug)
         // Keep only qualities whose playlist actually loads; if none do,
         // the handshake below supplies the streams instead.
-        val playableRelayVideos = relayVideos.parallelFlatMap { video ->
+        // Dedupe and cap candidates so a hostile/slow relay cannot queue
+        // unbounded probes ahead of the handshake.
+        val candidates = relayVideos.distinctBy { it.videoUrl }.take(MAX_RELAY_CANDIDATES)
+        val playableRelayVideos = candidates.parallelFlatMap { video ->
             if (isPlayableRelayPlaylist(video)) listOf(video) else emptyList()
         }
-        if (playableRelayVideos.isNotEmpty()) return playableRelayVideos
-        return fetchHandshakeVideos(slug)
+        if (playableRelayVideos.isEmpty()) return fetchHandshakeVideos(slug)
+        // A playlist that loads can still fail on its segments, so keep the
+        // handshake streams reachable after the relay ones instead of
+        // returning relay-only.
+        val handshakeVideos = runCatching { fetchHandshakeVideos(slug) }
+            .onFailure { e -> if (e is kotlinx.coroutines.CancellationException) throw e }
+            .getOrDefault(emptyList())
+        return playableRelayVideos + handshakeVideos
     }
 
     /**
@@ -450,9 +459,11 @@ abstract class Hanime :
      */
     private suspend fun isPlayableRelayPlaylist(video: Video): Boolean {
         try {
-            return client.newCall(GET(video.videoUrl, video.headers ?: headers)).await().use { response ->
-                response.isSuccessful && response.peekBody(1024).string().trimStart().startsWith("#EXTM3U")
-            }
+            return kotlinx.coroutines.withTimeoutOrNull(RELAY_PROBE_TIMEOUT_MS) {
+                client.newCall(GET(video.videoUrl, video.headers ?: headers)).await().use { response ->
+                    response.isSuccessful && response.peekBody(1024).string().trimStart().startsWith("#EXTM3U")
+                }
+            } ?: false
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -966,6 +977,8 @@ abstract class Hanime :
         /** Public relay resolver that signs hanime.tv HLS URLs server-side. */
         private const val RELAY_BASE_URL = "https://hanime-scraper.sapis.workers.dev"
         private const val RELAY_HOST = "sapis.workers.dev"
+        private const val MAX_RELAY_CANDIDATES = 8
+        private const val RELAY_PROBE_TIMEOUT_MS = 10_000L
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
