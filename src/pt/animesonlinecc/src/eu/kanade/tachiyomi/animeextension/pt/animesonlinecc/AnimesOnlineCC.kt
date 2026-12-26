@@ -9,8 +9,8 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.get
 import keiyoushi.annotation.Source
+import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.useAsJsoup
 import okhttp3.Response
@@ -88,20 +88,16 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     private val bloggerExtractor by lazy { BloggerExtractor(client) }
 
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.get(baseUrl + episode.url, headers).use(::getVideoList).toHosterList()
+    override suspend fun hosterListParse(document: Document): List<Hoster> = document.select(playerOptionSelector).parallelCatchingFlatMap { player ->
+        playerVideoList(player, playerName(player), document.location())
+    }.toHosterList()
 
-    private fun getVideoList(response: Response): List<Video> {
-        val document = response.useAsJsoup()
-        val players = document.select(playerOptionSelector)
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
+        val url = player.attr("src")
 
-        return players.parallelCatchingFlatMapBlocking { player ->
-            val url = player.attr("src")
-            val language = playerName(player)
-
-            when {
-                "blogger.com" in url -> bloggerExtractor.videosFromUrl(url, headers, language)
-                else -> emptyList()
-            }
+        return when {
+            "blogger.com" in url -> bloggerExtractor.videosFromUrl(url, headers, name)
+            else -> emptyList()
         }
     }
 
