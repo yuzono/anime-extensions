@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "DeTodoPeliculas"
-    versionCode = 20
+    versionCode = 25
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "dooplay"
 
     source {

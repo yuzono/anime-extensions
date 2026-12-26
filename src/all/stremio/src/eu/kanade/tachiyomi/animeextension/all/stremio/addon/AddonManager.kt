@@ -5,8 +5,8 @@ import eu.kanade.tachiyomi.animeextension.all.stremio.Stremio
 import eu.kanade.tachiyomi.animeextension.all.stremio.addon.dto.AddonDto
 import eu.kanade.tachiyomi.animeextension.all.stremio.addon.dto.AddonResultDto
 import eu.kanade.tachiyomi.animeextension.all.stremio.addon.dto.ManifestDto
+import keiyoushi.source.AniSource
 import keiyoushi.utils.PreferenceDelegate
-import keiyoushi.utils.Source
 import keiyoushi.utils.get
 import keiyoushi.utils.parallelMapNotNull
 import keiyoushi.utils.parseAs
@@ -26,7 +26,7 @@ class AddonManager(
     private var cachedAuthKey: String? = null
     private var addons: List<AddonDto>? = null
 
-    context(source: Source)
+    context(source: AniSource)
     suspend fun getAddons(): List<AddonDto> {
         val useAddons = addonValue.isNotBlank()
         val hasChanged = when {
@@ -53,7 +53,7 @@ class AddonManager(
         return addons ?: emptyList()
     }
 
-    context(source: Source)
+    context(source: AniSource)
     private suspend fun getFromPref(addons: String): List<AddonDto> {
         val urls = addons.split("\n")
 
@@ -71,7 +71,7 @@ class AddonManager(
         }
     }
 
-    context(source: Source)
+    context(source: AniSource)
     private suspend fun getFromUser(authKey: String): List<AddonDto> = with(source) {
         val body = buildJsonObject {
             put("authKey", authKey)

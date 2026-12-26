@@ -6,14 +6,14 @@ plugins {
 
 yuzono {
     name = "AnimePlayer"
-    versionCode = 6
-    contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    versionCode = 8
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
     theme = "dooplay"
 
     source {
         lang = "pt-BR"
-        baseUrl = "https://animeplayer.com.br"
+        baseUrl = "https://anreyalp.vip"
     }
 }
 

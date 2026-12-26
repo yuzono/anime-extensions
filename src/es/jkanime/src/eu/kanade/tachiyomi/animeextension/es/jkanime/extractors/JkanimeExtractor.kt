@@ -1,81 +1,77 @@
 package eu.kanade.tachiyomi.animeextension.es.jkanime.extractors
 
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.utils.bodyString
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
+import okhttp3.CacheControl
+import okhttp3.FormBody
 import okhttp3.Headers
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
+import org.jsoup.nodes.Document
 
+/** The site's own players, which sign their stream urls, and Mediafire. */
 class JkanimeExtractor(
     private val client: OkHttpClient,
+    private val headers: Headers,
     private val baseUrl: String,
 ) {
+    suspend fun nozomiVideos(url: String, title: String): List<Video> {
+        val playerHeaders = headers.newBuilder().set("Referer", url).build()
+        val dataKey = page(url, playerHeaders).selectFirst("form input[value]")?.attr("value") ?: return emptyList()
 
-    fun getNozomiFromUrl(url: String, prefix: String = ""): List<Video> {
-        val dataKeyHeaders = Headers.Builder().add("Referer", url).build()
-        val doc = client.newCall(GET(url, dataKeyHeaders)).execute().asJsoup()
-        val dataKey = doc.select("form input[value]").attr("value")
+        val dataBody = FormBody.Builder().add("data", dataKey).build()
+        val postKey = client.post("$baseUrl/gsplay/redirect_post.php", playerHeaders, dataBody)
+            .use { it.request.url.fragment } ?: return emptyList()
 
-        val gsplayBody = "data=$dataKey".toRequestBody("application/x-www-form-urlencoded".toMediaTypeOrNull())
-
-        val location = client.newCall(POST("$baseUrl/gsplay/redirect_post.php", dataKeyHeaders, gsplayBody))
-            .execute().request.url.toString()
-        val postKey = location.substringAfter("player.html#")
-
-        val nozomiBody = "v=$postKey".toRequestBody("application/x-www-form-urlencoded".toMediaTypeOrNull())
-        val nozomiResponse = client.newCall(POST("$baseUrl/gsplay/api.php", body = nozomiBody)).execute()
-        val nozomiUrl = nozomiResponse.body.string().parseAs<NozomiResponse>().file ?: return emptyList()
-
-        return listOf(Video(nozomiUrl, "${prefix}Nozomi", nozomiUrl))
+        val keyBody = FormBody.Builder().add("v", postKey).build()
+        val streamUrl = client.post("$baseUrl/gsplay/api.php", playerHeaders, keyBody)
+            .parseAs<NozomiResponse>().file ?: return emptyList()
+        return video(streamUrl, title)
     }
 
-    fun parseVideoFromDpPlayer(response: Response, quality: String = ""): List<Video> {
-        val document = response.asJsoup()
-        val streamUrl = document
-            .selectFirst("""script:containsData(new DPlayer\({)""")
-            ?.data()?.substringAfter("url: '")
-            ?.substringBefore("'") ?: return emptyList()
-
-        return listOf(Video(streamUrl, quality, streamUrl))
-    }
-
-    fun getDesuFromUrl(url: String, prefix: String = ""): List<Video> {
-        val response = client.newCall(GET(url)).execute()
-        return parseVideoFromDpPlayer(response, "${prefix}Desu")
-    }
-
-    fun getDesukaFromUrl(url: String, prefix: String = ""): List<Video> {
-        val response = client.newCall(GET(url)).execute()
-        val contentType = response.header("Content-Type") ?: ""
-
-        if (contentType.startsWith("video/")) {
-            val realUrl = response.request.url.toString()
-            return listOf(Video(realUrl, "${prefix}Desuka", realUrl))
+    /** The Desu, Magi, Tengu and Desuka players. Tengu's page has no url when the episode isn't there. */
+    suspend fun playerVideos(url: String, title: String): List<Video> {
+        val response = client.get(url, headers, CacheControl.FORCE_NETWORK)
+        // Desuka may redirect straight to the file
+        if (response.header("Content-Type").orEmpty().startsWith("video/")) {
+            return response.use { video(it.request.url.toString(), title) }
         }
-        return parseVideoFromDpPlayer(response, "${prefix}Desuka")
+        val page = response.bodyString()
+        val streamUrl = (STREAM_REGEX.find(page) ?: D_PLAYER_REGEX.find(page))?.groupValues?.get(1) ?: return emptyList()
+        // Magi has it in an html attribute
+        return video(streamUrl.replace("&amp;", "&"), title)
     }
 
-    fun getMagiFromUrl(url: String, prefix: String = ""): List<Video> {
-        val document = client.newCall(GET(url)).execute().asJsoup()
-        val videoUrl = document.selectFirst("""source[src*=".m3u8"]""")?.attr("src") ?: return emptyList()
-        return listOf(Video(videoUrl, "${prefix}Magi", videoUrl))
+    suspend fun mediafireVideos(url: String, title: String): List<Video> {
+        val document = page(url, headers)
+        val streamUrl = document.mediafireFile()
+            // The button may lead to a second page, which has the file
+            ?: document.selectFirst("a#downloadButton")?.absUrl("href")?.toHttpUrlOrNull()
+                ?.takeIf { it.host == "mediafire.com" || it.host.endsWith(".mediafire.com") }
+                ?.let { page(it.toString(), headers).mediafireFile() }
+            ?: return emptyList()
+        return video(streamUrl, title)
     }
 
-    fun getMediafireFromUrl(url: String, prefix: String = ""): List<Video> {
-        val response = client.newCall(GET(url)).execute()
-        val downloadUrl = response.asJsoup().selectFirst("a#downloadButton")?.attr("href")
-        if (!downloadUrl.isNullOrBlank()) {
-            return listOf(Video(downloadUrl, "${prefix}MediaFire", downloadUrl))
-        }
-        return emptyList()
-    }
+    /** The file's link, on the download button or in a script. */
+    private fun Document.mediafireFile() = selectFirst("a#downloadButton")?.absUrl("href")?.takeIf(MEDIAFIRE_FILE_REGEX::matches)
+        ?: MEDIAFIRE_FILE_REGEX.find(html())?.value
+
+    private suspend fun page(url: String, headers: Headers): Document = client.get(url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
+
+    private fun video(streamUrl: String, title: String) = listOf(Video(videoUrl = streamUrl, videoTitle = title, headers = headers, initialized = true))
 
     @Serializable
-    data class NozomiResponse(val file: String? = null)
+    private class NozomiResponse(val file: String? = null)
+
+    companion object {
+        private val STREAM_REGEX = Regex("""['"](https?://[^'"\s]+\.(?:m3u8|mp4)(?:\?[^'"\s]*)?)['"]""")
+        private val MEDIAFIRE_FILE_REGEX = Regex("""https?://download\d*\.mediafire\.com/[^'"\s<>]+""")
+        private val D_PLAYER_REGEX = Regex("""url:\s*'(https?://[^']+)'""")
+    }
 }

@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "AniPlay"
-    versionCode = 23
+    versionCode = 25
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "it"

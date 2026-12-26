@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "AnimesDrive"
-    versionCode = 7
-    contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    versionCode = 9
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
     theme = "dooplay"
 
     source {

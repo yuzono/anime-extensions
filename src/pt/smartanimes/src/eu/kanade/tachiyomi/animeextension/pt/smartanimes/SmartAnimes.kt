@@ -1,14 +1,13 @@
 package eu.kanade.tachiyomi.animeextension.pt.smartanimes
 
 import eu.kanade.tachiyomi.animeextension.pt.smartanimes.extractors.SmartAnimesExtractor
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
 import keiyoushi.annotation.Source
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
-import keiyoushi.utils.useAsJsoup
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Response
+import org.jsoup.nodes.Document
 
 @Source
 abstract class SmartAnimes : AnimeStream() {
@@ -25,16 +24,18 @@ abstract class SmartAnimes : AnimeStream() {
     // ============================ Video Links =============================
     override fun videoListSelector() = ".dlbox li:not(.head)"
 
-    override fun videoListParse(response: Response): List<Video> {
-        val items = response.useAsJsoup().select(videoListSelector())
-
-        return items.parallelCatchingFlatMapBlocking { element ->
-            val name = element.selectFirst(".q")!!.text().trim()
-            val quality = element.selectFirst(".w")!!.text().trim()
-            val url = element.selectFirst("a")!!.attr("href")
-            getVideoList(url, "$name - $quality")
-        }
+    override fun hosterListParse(document: Document): List<Hoster> = document.select(videoListSelector()).mapNotNull { element ->
+        val name = element.selectFirst(".q")?.text() ?: return@mapNotNull null
+        val quality = element.selectFirst(".w")?.text() ?: return@mapNotNull null
+        val url = element.selectFirst("a")?.attr("href") ?: return@mapNotNull null
+        Hoster(
+            hosterUrl = document.location(),
+            hosterName = "$name - $quality",
+            internalData = url,
+        )
     }
+
+    override suspend fun getHosterUrl(hoster: Hoster): String = hoster.internalData
 
     private val smartanimesExtractor by lazy { SmartAnimesExtractor(client, headers) }
 

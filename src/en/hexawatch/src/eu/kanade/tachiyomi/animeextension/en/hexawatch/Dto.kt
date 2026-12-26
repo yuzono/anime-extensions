@@ -157,8 +157,7 @@ fun JsonElement.toSourceList(): List<ExtractorSourceDto>? = (this as? JsonArray)
 // ============================== Subtitles ===============================
 
 @Serializable
-data class SubtitleDto(
-    val url: String,
-    val language: String,
-    @SerialName("isHearingImpaired") val isHearingImpaired: Boolean = false,
+class SubtitleDto(
+    val file: String,
+    val label: String,
 )

@@ -10,6 +10,8 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -17,7 +19,8 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
@@ -35,7 +38,7 @@ import java.util.Locale
 
 @Source
 abstract class OtakuDesu :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -43,7 +46,24 @@ abstract class OtakuDesu :
     private val preferences by getPreferencesLazy()
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val document = response.useAsJsoup()
+            return SAnimeUpdate(
+                anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) document.select(EPISODE_LIST_SELECTOR).map(::episodeFromElement) else episodes,
+            )
+        }
+    }
+
+    private fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
         val info = document.selectFirst("div.infozingle")!!
         title = info.getInfo("Judul") ?: ""
         genre = info.getInfo("Genre")
@@ -68,7 +88,7 @@ abstract class OtakuDesu :
 
     // ============================== Episodes ==============================
     private val nameRegex by lazy { ".+?(?=Episode)|\\sSubtitle.+".toRegex() }
-    override fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
+    private fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
         val link = element.selectFirst("span > a")!!
         val text = link.text()
         episode_number = text.substringAfter("Episode ")
@@ -79,30 +99,39 @@ abstract class OtakuDesu :
         date_upload = element.selectFirst("span.zeebr")?.text().let(DATE_FORMATTER::tryParse)
     }
 
-    override fun episodeListSelector() = "#venkonten > div.venser > div:nth-child(8) > ul > li"
+    private fun episodeListSelector() = EPISODE_LIST_SELECTOR
 
     // =============================== Latest ===============================
-    override fun latestUpdatesFromElement(element: Element): SAnime = SAnime.create().apply {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET("$baseUrl/ongoing-anime/page/$page", headers)).awaitSuccess().use { response ->
+        response.useAsJsoup().let { document ->
+            AnimesPage(
+                document.select(LATEST_SELECTOR).map(::latestUpdatesFromElement),
+                document.selectFirst(LATEST_NEXT_PAGE_SELECTOR) != null,
+            )
+        }
+    }
+
+    private fun latestUpdatesFromElement(element: Element): SAnime = SAnime.create().apply {
         setUrlWithoutDomain(element.attr("href"))
         thumbnail_url = element.selectFirst("img")!!.attr("src")
         title = element.selectFirst("h2")!!.text()
     }
 
-    override fun latestUpdatesNextPageSelector() = "a.next.page-numbers"
+    private fun latestUpdatesNextPageSelector() = LATEST_NEXT_PAGE_SELECTOR
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/ongoing-anime/page/$page")
-
-    override fun latestUpdatesSelector() = "div.detpost div.thumb > a"
+    private fun latestUpdatesSelector() = LATEST_SELECTOR
 
     // ============================== Popular ===============================
-    override fun popularAnimeFromElement(element: Element) = latestUpdatesFromElement(element)
-    override fun popularAnimeNextPageSelector() = latestUpdatesNextPageSelector()
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/complete-anime/page/$page")
-    override fun popularAnimeSelector() = latestUpdatesSelector()
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/complete-anime/page/$page", headers)).awaitSuccess().use { response ->
+        response.useAsJsoup().let { document ->
+            AnimesPage(
+                document.select(latestUpdatesSelector()).map(::latestUpdatesFromElement),
+                document.selectFirst(latestUpdatesNextPageSelector()) != null,
+            )
+        }
+    }
 
     // =============================== Search ===============================
-    override fun searchAnimeFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
     private fun searchAnimeFromElement(element: Element, ui: String): SAnime = SAnime.create().apply {
         when (ui) {
             "search" -> {
@@ -121,9 +150,11 @@ abstract class OtakuDesu :
         }
     }
 
-    override fun searchAnimeNextPageSelector() = latestUpdatesNextPageSelector()
+    private fun searchAnimeNextPageSelector() = latestUpdatesNextPageSelector()
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
 
@@ -134,10 +165,10 @@ abstract class OtakuDesu :
         }
     }
 
-    override fun searchAnimeSelector() = "#venkonten > div > div.venser > div > div > ul > li"
+    private fun searchAnimeSelector() = "#venkonten > div > div.venser > div > div > ul > li"
     private val genreSelector = ".col-anime"
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
 
         val ui = when {
@@ -158,9 +189,9 @@ abstract class OtakuDesu :
     }
 
     // ============================ Video Links =============================
-    override fun videoListSelector() = "div.mirrorstream ul li > a"
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videoParse(response: Response): List<Video> {
         val doc = response.useAsJsoup()
         val script = doc.selectFirst("script:containsData({action:)")!!
             .data()
@@ -170,7 +201,7 @@ abstract class OtakuDesu :
 
         val nonce = getNonce(nonceAction)
 
-        return doc.select(videoListSelector())
+        return doc.select(VIDEO_LIST_SELECTOR)
             .parallelMapNotNullBlocking {
                 runCatching { getEmbedLinks(it, action, nonce) }.getOrNull()
             }
@@ -231,7 +262,7 @@ abstract class OtakuDesu :
                 val videoUrl = script.substringAfter("sources:[{")
                     .substringAfter("file':'")
                     .substringBefore("'")
-                listOf(Video(videoUrl, "DesuStream - $quality", videoUrl, headers))
+                listOf(Video(videoUrl = videoUrl, videoTitle = "DesuStream - $quality", headers = headers))
             }
         }
 
@@ -240,7 +271,7 @@ abstract class OtakuDesu :
                 val doc = it.useAsJsoup()
                 val script = doc.selectFirst("script:containsData(player.src)")!!.data()
                 val videoUrl = script.substringAfter("src: \"").substringBefore('"')
-                listOf(Video(videoUrl, "Mp4upload - $quality", videoUrl, headers))
+                listOf(Video(videoUrl = videoUrl, videoTitle = "Mp4upload - $quality", headers = headers))
             }
         }
 
@@ -259,8 +290,6 @@ abstract class OtakuDesu :
             .substringAfter(":\"")
             .substringBefore('"')
     }
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
 
     // ============================== Filters ===============================
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -348,6 +377,11 @@ abstract class OtakuDesu :
     private fun String.b64Decode(): String = String(Base64.decode(this, Base64.DEFAULT))
 
     companion object {
+        private const val EPISODE_LIST_SELECTOR = "#venkonten > div.venser > div:nth-child(8) > ul > li"
+        private const val LATEST_SELECTOR = "div.detpost div.thumb > a"
+        private const val LATEST_NEXT_PAGE_SELECTOR = "a.next.page-numbers"
+        private const val VIDEO_LIST_SELECTOR = "div.mirrorstream ul li > a"
+
         private val DATE_FORMATTER by lazy {
             SimpleDateFormat("d MMM,yyyy", Locale("id", "ID"))
         }

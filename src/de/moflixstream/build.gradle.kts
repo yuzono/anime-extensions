@@ -6,21 +6,23 @@ plugins {
 
 yuzono {
     name = "Moflix-Stream"
-    versionCode = 30
+    versionCode = 36
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "de"
         baseUrl = "https://moflix-stream.xyz"
     }
+
+    deeplink {
+        path("/titles/..*")
+    }
 }
 
 dependencies {
-    implementation(project(":lib:vidhideextractor"))
-    implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:streamtapeextractor"))
-    implementation(project(":lib:vidguardextractor"))
+    implementation(project(":lib:uqloadextractor"))
     implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:unpacker"))
 }

@@ -3,6 +3,6 @@ plugins {
 }
 
 yuzono {
-    baseVersionCode = 1
-    libVersion = "14"
+    baseVersionCode = 2
+    libVersion = "16"
 }

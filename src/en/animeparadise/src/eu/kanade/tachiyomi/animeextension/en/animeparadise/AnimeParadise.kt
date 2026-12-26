@@ -12,9 +12,11 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -26,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 @Source
 abstract class AnimeParadise :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     private val apiUrl = "https://api.animeparadise.moe"
@@ -52,9 +54,11 @@ abstract class AnimeParadise :
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = searchRequest(page, sort = "POPULARITY")
+    private fun popularRequest(page: Int): Request = apiSearchRequest(page, sort = "POPULARITY")
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage {
         val result = response.parseAs<AnimeListResponse>()
         return AnimesPage(result.data.map { it.toSAnime(titleLang) }, result.pagination.hasNext)
     }
@@ -63,7 +67,7 @@ abstract class AnimeParadise :
 
     private val seenLatest = ConcurrentHashMap.newKeySet<String>()
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    private fun latestRequest(page: Int): Request {
         val url = "$apiUrl/ep/recently-added".toHttpUrl().newBuilder()
             .addQueryParameter("limit", "25")
             .addQueryParameter("page", page.toString())
@@ -72,7 +76,9 @@ abstract class AnimeParadise :
         return GET(url, apiHeaders)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestParse(response: Response): AnimesPage {
         val page = response.request.url.queryParameter("page")?.toIntOrNull() ?: 1
         if (page == 1) seenLatest.clear()
 
@@ -85,15 +91,17 @@ abstract class AnimeParadise :
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val sort = filters.firstInstanceOrNull<SortFilter>()?.toUriPart() ?: "POPULARITY"
         val genre = filters.firstInstanceOrNull<GenreFilter>()?.toUriPart().orEmpty()
-        return searchRequest(page, query, sort, genre)
+        return apiSearchRequest(page, query, sort, genre)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
+    private fun searchParse(response: Response): AnimesPage = popularParse(response)
 
-    private fun searchRequest(page: Int, query: String = "", sort: String, genre: String = ""): Request {
+    private fun apiSearchRequest(page: Int, query: String = "", sort: String, genre: String = ""): Request {
         val url = "$apiUrl/search".toHttpUrl().newBuilder().apply {
             addQueryParameter("sort", sort)
             addQueryParameter("page", page.toString())
@@ -158,31 +166,50 @@ abstract class AnimeParadise :
 
     override fun getAnimeUrl(anime: SAnime): String = "$baseUrl/anime/${anime.url.parseAs<LinkData>().slug}"
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
+                updatedAnime = detailsParse(response).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsRequest(anime: SAnime): Request {
         val data = anime.url.parseAs<LinkData>()
         return GET("$apiUrl/anime/${data.slug}", apiHeaders)
     }
 
-    override fun animeDetailsParse(response: Response): SAnime = response.parseAs<AnimeDetailsResponse>().data.toSAnime(titleLang)
+    private fun detailsParse(response: Response): SAnime = response.parseAs<AnimeDetailsResponse>().data.toSAnime(titleLang)
 
     // ============================== Episodes ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request {
+    private fun episodeRequest(anime: SAnime): Request {
         val data = anime.url.parseAs<LinkData>()
         return GET("$apiUrl/anime/${data.id}/episode", apiHeaders)
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = response.parseAs<EpisodeListResponse>().data
+    private fun episodesParse(response: Response): List<SEpisode> = response.parseAs<EpisodeListResponse>().data
         .map { it.toSEpisode() }
         .reversed()
-
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
 
     // ============================ Video Links =============================
 
     override fun getEpisodeUrl(episode: SEpisode): String = baseUrl + episode.url
 
-    override fun hosterListRequest(episode: SEpisode): Request {
+    private fun hosterRequest(episode: SEpisode): Request {
         val watchUrl = (baseUrl + episode.url).toHttpUrl()
         val url = apiUrl.toHttpUrl().newBuilder()
             .addPathSegment("ep")
@@ -192,7 +219,9 @@ abstract class AnimeParadise :
         return GET(url, apiHeaders)
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(hosterRequest(episode)).awaitSuccess().use(::hostersParse)
+
+    private fun hostersParse(response: Response): List<Hoster> {
         val episode = response.parseAs<EpisodeDataResponse>().data.episode
         val streamLink = episode.streamLink ?: return emptyList()
         val playlistUrl = "$streamUrl/m3u8".toHttpUrl().newBuilder()
@@ -204,7 +233,7 @@ abstract class AnimeParadise :
         )
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val episode = hoster.internalData.parseAs<StreamEpisode>()
         val subData = episode.subData.orEmpty()
         val subtitleList = subData.filter { it.type == "ass" || it.type == "vtt" }

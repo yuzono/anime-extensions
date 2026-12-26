@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Anime-Loads"
-    versionCode = 27
-    contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    versionCode = 31
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
 
     source {
         lang = "de"

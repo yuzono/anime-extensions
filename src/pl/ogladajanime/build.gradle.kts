@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "OgladajAnime"
-    versionCode = 5
-    contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    versionCode = 8
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
 
     source {
         lang = "pl"

@@ -2,9 +2,9 @@ package eu.kanade.tachiyomi.animeextension.en.animenosub
 
 import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.vidmolyextractor.VidMolyExtractor
-import eu.kanade.tachiyomi.animeextension.en.animenosub.extractors.MoonExtractor
 import eu.kanade.tachiyomi.animeextension.en.animenosub.extractors.VtubeExtractor
 import eu.kanade.tachiyomi.animeextension.en.animenosub.extractors.WolfstreamExtractor
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -12,6 +12,9 @@ import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
 import keiyoushi.annotation.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.delegate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Element
 
 @Source
@@ -30,14 +33,13 @@ abstract class Animenosub : AnimeStream() {
 
     override suspend fun getVideoList(url: String, name: String): List<Video> {
         val prefix = "$name - "
+        val host = url.toHttpUrlOrNull()?.host.orEmpty()
         return when {
-            listOf(
-                "bysesayeveum",
-                "filemoon",
-                "fmoon",
-                "moonembed",
-            ).any(url::contains) -> {
-                MoonExtractor(client, headers, baseUrl).videosFromUrl(url, prefix)
+            // Byse is Filemoon's platform; its host rotates, so match the brand prefix
+            host.startsWith("byse") || listOf("filemoon", "fmoon", "moonembed").any(host::contains) -> {
+                withContext(Dispatchers.IO) {
+                    filemoonExtractor.videosFromUrl(url.toEmbedUrl(), prefix, headers, "$baseUrl/")
+                }
             }
             url.contains("vidmoly") -> {
                 VidMolyExtractor(client, headers).videosFromUrl(url, prefix.trim())
@@ -62,6 +64,15 @@ abstract class Animenosub : AnimeStream() {
             }
             else -> emptyList()
         }
+    }
+
+    private val filemoonExtractor by lazy { FilemoonExtractor(client) }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     // ============================== Settings ==============================

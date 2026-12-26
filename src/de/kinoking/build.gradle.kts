@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Kinoking"
-    versionCode = 33
+    versionCode = 35
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "dooplay"
 
     source {

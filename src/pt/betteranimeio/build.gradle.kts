@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "BetterAnimeIo"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
     theme = "dooplay"
 
     source {

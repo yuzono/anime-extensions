@@ -51,7 +51,7 @@ class DoodExtractor(private val client: OkHttpClient) {
                 ),
             ).execute().body.string()
             val videoUrl = "$videoUrlStart$randomString?token=$token&expiry=$expiry"
-            Video(videoUrl, newQuality, videoUrl, headers = doodHeaders(doodHost), subtitleTracks = externalSubs)
+            Video(videoUrl = videoUrl, videoTitle = newQuality, headers = doodHeaders(doodHost), subtitleTracks = externalSubs)
         }.getOrNull()
     }
 
@@ -80,8 +80,8 @@ class DoodExtractor(private val client: OkHttpClient) {
     }
 
     // Método para obtener headers personalizados
-    private fun doodHeaders(host: String) = Headers.Builder().apply {
+    private fun doodHeaders(baseUrl: String) = Headers.Builder().apply {
         add("User-Agent", "Aniyomi")
-        add("Referer", "https://$host/")
+        add("Referer", "$baseUrl/")
     }.build()
 }

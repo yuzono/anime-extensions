@@ -1,8 +1,11 @@
 package eu.kanade.tachiyomi.animeextension.all.stremio
 
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.util.Log
+import android.widget.Toast
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animeextension.all.stremio.addon.AddonManager
 import eu.kanade.tachiyomi.animeextension.all.stremio.addon.dto.AddonDto
@@ -18,13 +21,17 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeSeasonUpdate
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.LazyMutable
-import keiyoushi.utils.Source
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.applicationContext
 import keiyoushi.utils.delegate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.get
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.getSwitchPreference
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
@@ -44,14 +51,26 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.apache.commons.text.StringSubstitutor
 
 @keiyoushi.annotation.Source
-abstract class Stremio : Source() {
-    override val migration: SharedPreferences.() -> Unit = {
+abstract class Stremio :
+    AniSource(),
+    eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource {
+    private val migration: SharedPreferences.() -> Unit = {
         val addons = getString(ADDONS_KEY, ADDONS_DEFAULT)!!
             .replace(" ", "\n")
         edit().putString(ADDONS_KEY, addons).apply()
     }
 
+    private val preferences by getPreferencesLazy { migration() }
+
     override var baseUrl by LazyMutable { preferences.webUIUrl }
+
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
+
+    private fun displayToast(message: String, length: Int = Toast.LENGTH_SHORT) {
+        handler.post {
+            Toast.makeText(applicationContext, message, length).show()
+        }
+    }
 
     override val supportsLatest = false
 
@@ -424,7 +443,17 @@ abstract class Stremio : Source() {
             .build().toString()
     }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) detailsParse(anime) else anime,
+        episodes = if (fetchEpisodes) episodesParse(anime) else episodes,
+    )
+
+    private suspend fun detailsParse(anime: SAnime): SAnime {
         val (_, type, id) = anime.url.getUrlParts()
 
         val validAddons = addonManager.getAddons().filter {
@@ -465,7 +494,17 @@ abstract class Stremio : Source() {
             .build().toString()
     }
 
-    override suspend fun getSeasonList(anime: SAnime): List<SAnime> {
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate = SAnimeSeasonUpdate(
+        anime = if (fetchDetails) detailsParse(anime) else anime,
+        seasons = if (fetchSeasons) seasonsParse(anime) else seasons,
+    )
+
+    private suspend fun seasonsParse(anime: SAnime): List<SAnime> {
         val (_, type, id) = anime.url.getUrlParts()
 
         val validAddons = addonManager.getAddons().filter {
@@ -504,7 +543,7 @@ abstract class Stremio : Source() {
         return emptyList()
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun episodesParse(anime: SAnime): List<SEpisode> {
         val (season, type, id) = anime.url.getUrlParts()
 
         if (type.equals("movie", true)) {
@@ -564,7 +603,7 @@ abstract class Stremio : Source() {
 
     // ============================ Video Links =============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val (_, type, id) = episode.url.getUrlParts()
 
         return addonManager.getAddons()
@@ -585,7 +624,7 @@ abstract class Stremio : Source() {
             }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val serverUrl = preferences.serverUrl.takeIf { it.isNotEmpty() }
 
         val videoList = client.get(hoster.hosterUrl, headers)
@@ -596,7 +635,7 @@ abstract class Stremio : Source() {
         return if (videoLimit == 0) videoList else videoList.take(videoLimit)
     }
 
-    override suspend fun resolveVideo(video: Video): Video {
+    override suspend fun fetchResolvedVideo(video: Video): Video? {
         val data = video.internalData.parseAs<VideoData>()
         val subtitleList = getSubtitleList(data)
 

@@ -16,6 +16,8 @@ import eu.kanade.tachiyomi.animeextension.es.katanime.model.EpisodeList
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -24,7 +26,8 @@ import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.lib.cryptoaes.CryptoAES
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.delegate
@@ -44,7 +47,7 @@ import kotlin.math.ceil
 
 @Source
 abstract class Katanime :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -86,7 +89,7 @@ abstract class Katanime :
             "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val document = response.useAsJsoup()
         return SAnime.create().apply {
             title = document.selectFirst(".comics-title")?.ownText() ?: ""
@@ -102,9 +105,11 @@ abstract class Katanime :
         }
     }
 
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/populares", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularRequest(page: Int) = GET("$baseUrl/populares", headers)
+
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.useAsJsoup()
         val elements = document.select("#article-div .full > a")
         val nextPage = document.select(".pagination .active ~ li:not(.disabled)").any()
@@ -118,25 +123,50 @@ abstract class Katanime :
         return AnimesPage(animeList, nextPage)
     }
 
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    private fun latestParse(response: Response) = popularParse(response)
+
+    private fun latestRequest(page: Int): Request {
         val currentYear = Calendar.getInstance().get(Calendar.YEAR)
         return GET("$baseUrl/animes?fecha=$currentYear&p=$page")
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = KatanimeFilters.getSearchParameters(filters)
         return when {
             query.isNotBlank() -> GET("$baseUrl/buscar?q=$query&p=$page", headers)
             params.filter.isNotBlank() -> GET("$baseUrl/animes${params.getQuery()}&p=$page", headers)
-            else -> popularAnimeRequest(page)
+            else -> popularRequest(page)
         }
     }
 
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
+    private fun searchParse(response: Response) = popularParse(response)
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            updatedAnime = client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        }
+        if (fetchEpisodes) {
+            updatedEpisodes = client.newCall(episodesRequest(anime)).awaitSuccess().use(::episodesParse)
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+
+    private fun episodesRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+
+    private fun episodesParse(response: Response): List<SEpisode> {
         val jsoup = response.useAsJsoup()
         val paginationElement = jsoup.selectFirst("._pagination") ?: return emptyList()
         val paginationUrl = paginationElement.attr("abs:data-url")
@@ -193,7 +223,11 @@ abstract class Katanime :
         episodeList to pages
     }.getOrElse { emptyList<SEpisode>() to 1 }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode) = GET(baseUrl + episode.url, headers)
+
+    private fun videosParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
         return document.select("[data-player]:not([data-player-name=\"Mega\"])").parallelCatchingFlatMapBlocking { element ->
             val serverTitle = element.ownText().trim()

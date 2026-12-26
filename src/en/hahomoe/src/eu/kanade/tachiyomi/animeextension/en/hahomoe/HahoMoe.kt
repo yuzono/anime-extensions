@@ -10,15 +10,18 @@ import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.tryParse
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Element
@@ -28,33 +31,35 @@ import java.util.Locale
 
 @Source
 abstract class HahoMoe :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
     private val preferences by getPreferencesLazy()
 
-    override val client by lazy {
-        network.client.newBuilder()
-            .addCookie({ baseUrl.toHttpUrl().host }, "loop-view" to "thumb")
-            .build()
-    }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addCookie({ baseUrl.toHttpUrl().host }, "loop-view" to "thumb")
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/anime?s=vdy-d&page=$page", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeParse(response: Response) = parseAnimesPage(response)
+    private fun popularRequest(page: Int) = GET("$baseUrl/anime?s=vdy-d&page=$page", headers)
+
+    private fun popularParse(response: Response) = parseAnimesPage(response)
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/anime?s=rel-d&page=$page", headers)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun latestUpdatesParse(response: Response) = parseAnimesPage(response)
+    private fun latestRequest(page: Int) = GET("$baseUrl/anime?s=rel-d&page=$page", headers)
+
+    private fun latestParse(response: Response) = parseAnimesPage(response)
 
     // =============================== Search ===============================
     override fun getFilterList() = HahoMoeFilters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val (includedTags, excludedTags, orderBy, ordering) = HahoMoeFilters.getSearchParameters(filters)
 
         val httpQuery = buildString {
@@ -70,10 +75,28 @@ abstract class HahoMoe :
         return GET("$baseUrl/anime?page=$page&s=$orderBy$ordering&q=$httpQuery", headers)
     }
 
-    override fun searchAnimeParse(response: Response) = parseAnimesPage(response)
+    private fun searchParse(response: Response) = parseAnimesPage(response)
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(response: Response) = SAnime.create().apply {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            updatedAnime = client.get(baseUrl + anime.url, headers).use { detailsParse(it) }
+                .apply { url = anime.url }
+        }
+        if (fetchEpisodes) {
+            updatedEpisodes = fetchEpisodeList(anime)
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsParse(response: Response) = SAnime.create().apply {
         val document = response.asJsoup()
         setUrlWithoutDomain(response.request.url.toString())
         thumbnail_url = document.selectFirst("img.cover-image.img-thumbnail")?.absUrl("src")
@@ -91,11 +114,8 @@ abstract class HahoMoe :
         else -> SAnime.UNKNOWN
     }
 
-    // =============================== Season ===============================
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
         var doc = client.get(baseUrl + anime.url, headers).asJsoup()
         return buildList {
             while (true) {
@@ -112,8 +132,6 @@ abstract class HahoMoe :
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
     private fun episodeFromElement(element: Element) = SEpisode.create().apply {
         setUrlWithoutDomain(element.absUrl("href"))
 
@@ -128,7 +146,7 @@ abstract class HahoMoe :
     }
 
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.get(baseUrl + episode.url, headers).asJsoup()
         val iframe = document.selectFirst("iframe")?.absUrl("src") ?: return emptyList()
 
@@ -148,11 +166,7 @@ abstract class HahoMoe :
         return videos.toHosterList()
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
-    override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty().sortVideos()
-
-    override fun videoListParse(response: Response, hoster: Hoster): List<Video> = throw UnsupportedOperationException()
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty().sortVideos()
 
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {

@@ -12,11 +12,12 @@ import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.await
 import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelFlatMap
@@ -35,13 +36,12 @@ import java.util.Locale
 
 @Source
 abstract class Hanime :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override fun headersBuilder() = Headers.Builder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+    override fun headersBuilder() = super.headersBuilder()
         .add("Accept-Language", "en-US,en;q=0.9")
         .add("Origin", "https://hanime.tv")
         .add("Referer", "https://hanime.tv/")
@@ -97,7 +97,7 @@ abstract class Hanime :
         "webview" -> WebViewSignatureProvider()
         "wasm" -> {
             val binary = runCatching {
-                withContext(Dispatchers.IO) { HanimeWasmBinary.fetchWasmBinary(client) }
+                withContext(Dispatchers.IO) { HanimeWasmBinary.fetchWasmBinary(client, headers["User-Agent"]!!) }
             }.getOrNull()
             if (binary != null) {
                 ChicorySignatureProvider(binary)
@@ -180,10 +180,6 @@ abstract class Hanime :
 
     // ── Popular Anime ──────────────────────────────────────────────────
 
-    override fun popularAnimeRequest(page: Int) = throw UnsupportedOperationException()
-
-    override fun popularAnimeParse(response: Response) = throw UnsupportedOperationException()
-
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val allHits = fetchSearchHits()
         return paginateHits(allHits, page, orderBy = "likes", ordering = "desc")
@@ -199,10 +195,6 @@ abstract class Hanime :
         val orderBy: String,
         val ordering: String,
     )
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList) = throw UnsupportedOperationException()
-
-    override fun searchAnimeParse(response: Response) = throw UnsupportedOperationException()
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val (includedTags, blackListedTags, brands, tagsMode, orderBy, ordering) = getSearchParameters(filters)
@@ -221,10 +213,6 @@ abstract class Hanime :
     }
 
     // ── Latest Updates ─────────────────────────────────────────────────
-
-    override fun latestUpdatesRequest(page: Int) = throw UnsupportedOperationException()
-
-    override fun latestUpdatesParse(response: Response) = throw UnsupportedOperationException()
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val allHits = fetchSearchHits()
@@ -397,12 +385,22 @@ abstract class Hanime :
      * markup, so details are built from the cached v11 search dataset
      * (which carries name/cover/brand/description/tags for every video).
      */
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        fetchSearchHits()
-        return buildAnimeFromSlug(extractSlugFromUrl(anime.url)) ?: anime
-    }
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) {
+            fetchSearchHits()
+            buildAnimeFromSlug(extractSlugFromUrl(anime.url))?.apply { url = anime.url } ?: anime
+        } else {
+            anime
+        },
+        episodes = if (fetchEpisodes) fetchEpisodeList(anime) else episodes,
+    )
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val slug = response.request.url.pathSegments.lastOrNull()
             ?.takeUnless { it.isBlank() }
             ?: return SAnime.create()
@@ -425,17 +423,13 @@ abstract class Hanime :
 
     // ── Video & Hoster List ───────────────────────────────────────────
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val slug = extractSlugFromUrl(episode.url)
         val videos = fetchHandshakeVideos(slug)
         return videos.toHosterList()
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
-
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
     /**
      * Fetch video streams via POST /api/v11/handshake on auth.hanime.tv.
@@ -539,7 +533,7 @@ abstract class Hanime :
      * The v8 franchise API is gone, so episodes are derived from the cached
      * search dataset by grouping videos that share the same series title.
      */
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
         val hits = fetchSearchHits()
         val slug = extractSlugFromUrl(anime.url)
         val current = hits.firstOrNull { it.slug == slug }
@@ -566,8 +560,6 @@ abstract class Hanime :
         name = seriesName
         setUrlWithoutDomain("https://hanime.tv/videos/hentai/$slug")
     }
-
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
 
     // ── URL Helpers ───────────────────────────────────────────────────
 

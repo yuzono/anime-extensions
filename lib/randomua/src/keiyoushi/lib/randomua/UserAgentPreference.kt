@@ -5,7 +5,7 @@ import android.widget.Toast
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
-import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import keiyoushi.utils.getPreferences
 import okhttp3.Headers
 
@@ -31,12 +31,12 @@ private fun SharedPreferences.getPrefCustomUA(): String? = getString(PREF_KEY_CU
  * @param filterInclude Filter to only include Random User Agents containing these strings
  * @param filterExclude Filter to exclude Random User Agents containing these strings
  */
-context(source: HttpSource)
+context(source: AnimeHttpSource)
 fun Headers.Builder.setRandomUserAgent(
     userAgentType: UserAgentType? = null,
     filterInclude: List<String> = emptyList(),
     filterExclude: List<String> = emptyList(),
-) = apply {
+) = this.apply {
     val preferences = source.getPreferences()
     val randomUserAgentType = userAgentType ?: preferences.getPrefUAType()
     val customUserAgent = preferences.getPrefCustomUA()
@@ -56,10 +56,11 @@ fun Headers.Builder.setRandomUserAgent(
 /**
  * Helper function to add Random User-Agent settings to SharedPreference
  */
-context(source: HttpSource)
+context(source: AnimeHttpSource)
 fun PreferenceScreen.addRandomUAPreference() {
+    val screen = this
     val preferences = source.getPreferences()
-    val customUaPref = EditTextPreference(context).apply {
+    val customUaPref = EditTextPreference(screen.context).apply {
         key = PREF_KEY_CUSTOM_UA
         title = "Custom user agent string"
         summary = "Leave blank to use the default user agent string"
@@ -67,15 +68,15 @@ fun PreferenceScreen.addRandomUAPreference() {
         setOnPreferenceChangeListener { _, newValue ->
             try {
                 Headers.headersOf("User-Agent", newValue as String)
-                Toast.makeText(context, "Restart the app to apply changes", Toast.LENGTH_SHORT).show()
+                Toast.makeText(screen.context, "Restart the app to apply changes", Toast.LENGTH_SHORT).show()
                 true
             } catch (e: IllegalArgumentException) {
-                Toast.makeText(context, "Invalid user agent string: ${e.message}", Toast.LENGTH_LONG).show()
+                Toast.makeText(screen.context, "Invalid user agent string: ${e.message}", Toast.LENGTH_LONG).show()
                 false
             }
         }
     }
-    ListPreference(context).apply {
+    ListPreference(screen.context).apply {
         key = PREF_KEY_RANDOM_UA
         title = "Random user agent string"
         entries = RANDOM_UA_ENTRIES
@@ -84,11 +85,11 @@ fun PreferenceScreen.addRandomUAPreference() {
         setDefaultValue("off")
         setOnPreferenceChangeListener { _, newValue ->
             customUaPref.setEnabled(newValue == "off")
-            Toast.makeText(context, "Restart the app to apply changes", Toast.LENGTH_SHORT).show()
+            Toast.makeText(screen.context, "Restart the app to apply changes", Toast.LENGTH_SHORT).show()
             true
         }
-    }.also(::addPreference)
-    customUaPref.also(::addPreference)
+    }.also { screen.addPreference(it) }
+    customUaPref.also { screen.addPreference(it) }
 }
 
 private const val PREF_KEY_RANDOM_UA = "pref_key_random_ua_"

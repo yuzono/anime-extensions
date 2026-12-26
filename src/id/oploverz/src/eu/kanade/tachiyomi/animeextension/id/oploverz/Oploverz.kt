@@ -8,13 +8,17 @@ import aniyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.lib.autoUnpacker
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.get
@@ -30,7 +34,7 @@ import okhttp3.Response
 
 @Source
 abstract class Oploverz :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
     override val supportsLatest: Boolean = true
 
@@ -40,25 +44,31 @@ abstract class Oploverz :
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$apiUrl/api/series?page=$page&pageSize=$ANIME_PAGE_SIZE", headers)
+    private fun popularRequest(page: Int): Request = GET("$apiUrl/api/series?page=$page&pageSize=$ANIME_PAGE_SIZE", headers)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage {
         val (animes, hasNextPage) = response.parseAs<SeriesListResponseDto>().toAnimesPage()
         return AnimesPage(animes, hasNextPage)
     }
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$apiUrl/api/episodes?page=$page&pageSize=$ANIME_PAGE_SIZE&sort=latest", headers)
+    private fun latestRequest(page: Int): Request = GET("$apiUrl/api/episodes?page=$page&pageSize=$ANIME_PAGE_SIZE&sort=latest", headers)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestParse(response: Response): AnimesPage {
         val (animes, hasNextPage) = response.parseAs<LatestEpisodesResponseDto>().toAnimesPage()
         return AnimesPage(animes, hasNextPage)
     }
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val url = "$apiUrl/api/series".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .addQueryParameter("pageSize", ANIME_PAGE_SIZE.toString())
@@ -71,7 +81,7 @@ abstract class Oploverz :
         return GET(url, headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
+    private fun searchParse(response: Response): AnimesPage = popularParse(response)
 
     // ============================== Filters ===============================
 
@@ -79,17 +89,38 @@ abstract class Oploverz :
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET("$apiUrl/api/series/${anime.slug()}", headers)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
+                updatedAnime = detailsParse(response).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
-    override fun animeDetailsParse(response: Response): SAnime = response.parseAs<SeriesResponseDto>().toSAnime()
+    private fun detailsRequest(anime: SAnime): Request = GET("$apiUrl/api/series/${anime.slug()}", headers)
+
+    private fun detailsParse(response: Response): SAnime = response.parseAs<SeriesResponseDto>().toSAnime()
 
     override fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url
 
     // ============================== Episodes ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request = GET("$apiUrl/api/series/${anime.slug()}/episodes?pageSize=$EPISODE_PAGE_SIZE", headers)
+    private fun episodeRequest(anime: SAnime): Request = GET("$apiUrl/api/series/${anime.slug()}/episodes?pageSize=$EPISODE_PAGE_SIZE", headers)
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val slug = response.request.url.pathSegments[2]
         return response.parseAs<EpisodeListResponseDto>().toSEpisodeList(slug)
     }
@@ -105,12 +136,14 @@ abstract class Oploverz :
 
     private val videoHeaders by lazy { headersBuilder().set("Referer", "$baseUrl/").build() }
 
-    override fun videoListRequest(episode: SEpisode): Request {
+    private fun videoRequest(episode: SEpisode): Request {
         val (slug, number) = episode.slugAndNumber()
         return GET("$apiUrl/api/series/$slug/episodes/$number", headers)
     }
 
-    override fun videoListParse(response: Response): List<Video> = response.parseAs<EpisodeDetailResponseDto>().streams
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videosParse(response: Response): List<Video> = response.parseAs<EpisodeDetailResponseDto>().streams
         .parallelCatchingFlatMapBlocking { getVideosFromStream(it) }
 
     override fun List<Video>.sortVideos(): List<Video> {

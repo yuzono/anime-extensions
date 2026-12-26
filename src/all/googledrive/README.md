@@ -8,7 +8,6 @@ Table of Content
 - [FAQ](#FAQ)
   - [How do i add entries?](#how-do-i-add-entries)
   - [What are all these options for drive paths?](#what-are-all-these-options-for-drive-paths)
-  - [I added the drive paths but it still get "Enter drive path(s) in extension settings."](#i-added-the-drive-paths-but-it-still-get-enter-drive-paths-in-extension-settings)
   - [I cannot log in through webview](#i-cannot-log-in-through-webview)
 
 ## FAQ
@@ -48,9 +47,6 @@ The extension allows for some options when adding the drive path:
 3. It is also possible to specify a range of episodes to load. It needs to be added together with the recursion depth as seen in step 2. Note: it only works if the recursion depth is set to `1`. The range is inclusive, so doing #1,2,7 will load the 2nd up to, and including, the 7th item. Example: `https://drive.google.com/drive/folders/some-long-id#1,2,7`
 
 It is possible to mix these options, and they work for both ways to add folders.
-
-### I added the drive paths but it still get "Enter drive path(s) in extension settings."
-This can be caused by the caching that Aniyomi does. Reinstalling the extension will fix this issue (reinstalling an extension does not remove any extension settings)
 
 ### I cannot log in through webview
 Google can sometimes think that webview isn't a secure browser, and will thus refuse to let you log in. There are a few things you can try to mitigate this:

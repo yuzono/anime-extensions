@@ -13,13 +13,17 @@ import eu.kanade.tachiyomi.animeextension.fr.otakufr.extractors.VidbmExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parallelMapNotNullBlocking
@@ -35,7 +39,7 @@ import java.util.Locale
 
 @Source
 abstract class OtakuFR :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = false
@@ -44,11 +48,13 @@ abstract class OtakuFR :
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/en-cours".addPage(page), headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/en-cours".addPage(page), headers)).awaitSuccess().use { response ->
+        response.useAsJsoup().toAnimesPage(POPULAR_SELECTOR, NEXT_PAGE_SELECTOR, ::popularAnimeFromElement)
+    }
 
-    override fun popularAnimeSelector(): String = "div.list > article.card"
+    private fun popularAnimeSelector(): String = POPULAR_SELECTOR
 
-    override fun popularAnimeFromElement(element: Element): SAnime {
+    private fun popularAnimeFromElement(element: Element): SAnime {
         val a = element.selectFirst("a.episode-name")!!
 
         return SAnime.create().apply {
@@ -58,21 +64,17 @@ abstract class OtakuFR :
         }
     }
 
-    override fun popularAnimeNextPageSelector(): String = "ul.pagination > li.active ~ li"
+    private fun popularAnimeNextPageSelector(): String = NEXT_PAGE_SELECTOR
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesSelector(): String = throw UnsupportedOperationException()
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun latestUpdatesNextPageSelector(): String = throw UnsupportedOperationException()
-
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
+        response.useAsJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
+    }
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
         val subPageFilter = filterList.find { it is SubPageFilter } as SubPageFilter
@@ -85,15 +87,41 @@ abstract class OtakuFR :
         }
     }
 
-    override fun searchAnimeSelector(): String = popularAnimeSelector()
+    private fun searchAnimeSelector(): String = popularAnimeSelector()
 
-    override fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
+    private fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
 
-    override fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
+    private fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(document: Document): SAnime {
+    private fun Document.toAnimesPage(
+        selector: String,
+        nextPageSelector: String?,
+        fromElement: (Element) -> SAnime,
+    ): AnimesPage = AnimesPage(
+        animes = select(selector).map(fromElement),
+        hasNextPage = nextPageSelector?.let { selectFirst(it) } != null,
+    )
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+            val document = response.useAsJsoup()
+            return SAnimeUpdate(
+                anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) document.select(EPISODE_LIST_SELECTOR).map(::episodeFromElement) else episodes,
+            )
+        }
+    }
+
+    private fun animeDetailsParse(document: Document): SAnime {
         val infoDiv = document.selectFirst("article.card div.episode")!!
 
         return SAnime.create().apply {
@@ -115,9 +143,7 @@ abstract class OtakuFR :
 
     // ============================== Episodes ==============================
 
-    override fun episodeListSelector() = "div.list-episodes > a"
-
-    override fun episodeFromElement(element: Element): SEpisode {
+    private fun episodeFromElement(element: Element): SEpisode {
         val epText = element.ownText()
 
         return SEpisode.create().apply {
@@ -145,7 +171,9 @@ abstract class OtakuFR :
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
     private val sibnetExtractor by lazy { SibnetExtractor(client) }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
+
+    private fun videoParse(response: Response): List<Video> {
         val document = response.useAsJsoup()
 
         val serversList = document.select("div.tab-content iframe[src]").parallelMapNotNullBlocking {
@@ -191,10 +219,6 @@ abstract class OtakuFR :
         else -> emptyList()
     }
 
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
     // ============================= Utilities ==============================
 
     private fun String.addPage(page: Int): String = if (page == 1) {
@@ -226,6 +250,10 @@ abstract class OtakuFR :
     }
 
     companion object {
+        private const val POPULAR_SELECTOR = "div.list > article.card"
+        private const val NEXT_PAGE_SELECTOR = "ul.pagination > li.active ~ li"
+        private const val EPISODE_LIST_SELECTOR = "div.list-episodes > a"
+
         private val DATE_FORMATTER by lazy {
             SimpleDateFormat("d MMMM yyyy", Locale.FRENCH)
         }

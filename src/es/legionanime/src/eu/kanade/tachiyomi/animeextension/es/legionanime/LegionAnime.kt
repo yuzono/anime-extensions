@@ -15,14 +15,18 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.useAsJsoup
@@ -35,14 +39,13 @@ import okhttp3.FormBody
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
-import org.jsoup.nodes.Element
 import uy.kohesive.injekt.injectLazy
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Source
 abstract class LegionAnime :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -53,9 +56,9 @@ abstract class LegionAnime :
 
     private val headers1 = headersBuilder().add("json", JSON_STRING).add("User-Agent", "android l3gi0n4N1mE %E6%9C%AC%E7%89%A9").build()
 
-    override fun animeDetailsRequest(anime: SAnime): Request = episodeListRequest(anime)
+    private fun detailsRequest(anime: SAnime): Request = episodesRequest(anime)
 
-    override fun animeDetailsParse(document: Document): SAnime {
+    private fun detailsParse(document: Document): SAnime {
         val jsonResponse = json.decodeFromString<JsonObject>(document.body().text())["response"]!!.jsonObject
         val anime = jsonResponse["anime"]!!.jsonObject
         val studioIds = anime["studios"]!!.jsonPrimitive.content.split(",")
@@ -89,8 +92,25 @@ abstract class LegionAnime :
         }
     }
 
-    override fun episodeListRequest(anime: SAnime): Request = GET(anime.url, headers1)
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            updatedAnime = client.newCall(detailsRequest(anime)).awaitSuccess().use { detailsParse(it.asJsoup()) }.apply { url = anime.url }
+        }
+        if (fetchEpisodes) {
+            updatedEpisodes = client.newCall(episodesRequest(anime)).awaitSuccess().use(::episodesParse)
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun episodesRequest(anime: SAnime): Request = GET(anime.url, headers1)
+    private fun episodesParse(response: Response): List<SEpisode> {
         val jsonResponse = json.decodeFromString<JsonObject>(response.asJsoup().body().text())
         val episodes = jsonResponse["response"]!!.jsonObject["episodes"]!!.jsonArray
 
@@ -103,7 +123,9 @@ abstract class LegionAnime :
         }
     }
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestRequest(page: Int): Request {
         val body = FormBody.Builder().add("apyki", API_KEY).build()
         return POST(
             "$baseUrl/v2/directories?studio=0&not_genre=&year=&orderBy=2&language=&type=&duration=&search=&letter=0&limit=24&genre=&season=&page=${(page - 1) * 24}&status=",
@@ -112,9 +134,11 @@ abstract class LegionAnime :
         )
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
+    private fun latestParse(response: Response): AnimesPage = popularParse(response)
 
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int): Request {
         val body = FormBody.Builder().add("apyki", API_KEY).build()
         return POST(
             "$baseUrl/v2/directories?studio=0&not_genre=&year=&orderBy=4&language=&type=&duration=&search=&letter=0&limit=24&genre=&season=&page=${(page - 1) * 24}&status=",
@@ -123,7 +147,7 @@ abstract class LegionAnime :
         )
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val responseJson = json.decodeFromString<JsonObject>(response.asJsoup().body().text())
         try {
             val animeArray = responseJson["response"]!!.jsonArray
@@ -144,7 +168,9 @@ abstract class LegionAnime :
         }
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val requestBody = FormBody.Builder().add("apyki", API_KEY).build()
 
         val genreFilter = filters.getTagFilter()?.state ?: emptyList()
@@ -213,7 +239,7 @@ abstract class LegionAnime :
             "status=$status"
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val responseJson = json.decodeFromString<JsonObject>(response.asJsoup().body().text())
         try {
             val animeArray = responseJson["response"]!!.jsonArray
@@ -234,7 +260,9 @@ abstract class LegionAnime :
         }
     }
 
-    override fun videoListRequest(episode: SEpisode): Request {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videoRequest(episode: SEpisode): Request {
         val body = FormBody.Builder().add("apyki", API_KEY).build()
         return POST(
             episode.url,
@@ -243,7 +271,7 @@ abstract class LegionAnime :
         )
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videosParse(response: Response): List<Video> {
         val jsonResponse = json.decodeFromString<JsonObject>(response.asJsoup().body().text())
         val responseArray = jsonResponse["response"]!!.jsonObject
         val players = responseArray["players"]!!.jsonArray
@@ -267,16 +295,16 @@ abstract class LegionAnime :
         url.contains("jkanime") -> listOfNotNull(JkanimeExtractor(client).getDesuFromUrl(url))
         url.contains("/stream/amz.php?") -> {
             val videoUrl = JkanimeExtractor(client).amazonExtractor(url).takeIf { it.isNotBlank() } ?: return emptyList()
-            listOf(Video(videoUrl, server, videoUrl))
+            listOf(Video(videoUrl = videoUrl, videoTitle = server))
         }
         url.contains("yourupload") -> YourUploadExtractor(client).videoFromUrl(url, headers)
         url.contains("mp4upload") -> Mp4uploadExtractor(client).videosFromUrl(url, headers)
         url.contains("dood") -> listOfNotNull(DoodExtractor(client).videoFromUrl(url))
         url.contains("ok.ru") -> OkruExtractor(client).videosFromUrl(url)
         url.startsWith("http") && url.contains("flvvideo") && (url.endsWith(".m3u8") || url.endsWith(".mp4")) ->
-            listOf(Video(url, "VideoFLV", url))
+            listOf(Video(videoUrl = url, videoTitle = "VideoFLV"))
         url.startsWith("http") && url.contains("cdnlat4animecen") && (url.endsWith(".class") || url.endsWith(".m3u8") || url.endsWith(".mp4")) ->
-            listOf(Video(url, "AnimeCen", url))
+            listOf(Video(videoUrl = url, videoTitle = "AnimeCen"))
         url.contains("uqload") -> UqloadExtractor(client).videosFromUrl(url)
         else -> emptyList()
     }
@@ -378,32 +406,4 @@ abstract class LegionAnime :
             SimpleDateFormat("dd-MM-yyyy", Locale.ENGLISH)
         }
     }
-
-    /* --Unused stuff-- */
-
-    override fun popularAnimeSelector(): String = throw UnsupportedOperationException()
-
-    override fun popularAnimeFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun popularAnimeNextPageSelector(): String = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException()
-
-    override fun videoListSelector(): String = throw UnsupportedOperationException()
-
-    override fun searchAnimeSelector(): String = throw UnsupportedOperationException()
-
-    override fun searchAnimeFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun searchAnimeNextPageSelector(): String = throw UnsupportedOperationException()
-
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
-
-    override fun episodeListSelector(): String = throw UnsupportedOperationException()
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun latestUpdatesNextPageSelector(): String = throw UnsupportedOperationException()
-
-    override fun latestUpdatesSelector(): String = throw UnsupportedOperationException()
 }

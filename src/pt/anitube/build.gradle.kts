@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Anitube"
-    versionCode = 31
-    contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    versionCode = 34
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
 
     source {
         lang = "pt-BR"

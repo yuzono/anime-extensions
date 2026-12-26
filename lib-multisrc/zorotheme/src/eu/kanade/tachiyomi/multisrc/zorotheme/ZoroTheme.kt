@@ -4,6 +4,9 @@ import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -12,8 +15,10 @@ import eu.kanade.tachiyomi.multisrc.zorotheme.dto.SourcesResponse
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.LazyMutable
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
@@ -32,7 +37,7 @@ import kotlin.getValue
 
 abstract class ZoroTheme(
     private val hosterNames: List<String>,
-) : ParsedAnimeHttpLegacySource(),
+) : AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -60,11 +65,11 @@ abstract class ZoroTheme(
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/most-popular?page=$page", docHeaders)
+    protected open fun popularRequest(page: Int): Request = GET("$baseUrl/most-popular?page=$page", docHeaders)
 
-    override fun popularAnimeSelector(): String = "div.flw-item"
+    protected open fun popularAnimeSelector(): String = "div.flw-item"
 
-    override fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
+    protected open fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
         element.selectFirst("div.film-detail a")!!.let {
             setUrlWithoutDomain(it.attr("href"))
             title = if (useEnglish && it.hasAttr("title")) {
@@ -76,21 +81,21 @@ abstract class ZoroTheme(
         thumbnail_url = element.selectFirst("div.film-poster > img")!!.attr("data-src")
     }
 
-    override fun popularAnimeNextPageSelector() = "li.page-item a[title=Next]"
+    protected open fun popularAnimeNextPageSelector() = "li.page-item a[title=Next]"
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/top-airing?page=$page", docHeaders)
+    protected open fun latestRequest(page: Int): Request = GET("$baseUrl/top-airing?page=$page", docHeaders)
 
-    override fun latestUpdatesSelector(): String = popularAnimeSelector()
+    protected open fun latestUpdatesSelector(): String = popularAnimeSelector()
 
-    override fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
+    protected open fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
 
-    override fun latestUpdatesNextPageSelector(): String = popularAnimeNextPageSelector()
+    protected open fun latestUpdatesNextPageSelector(): String = popularAnimeNextPageSelector()
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    protected open fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = ZoroThemeFilters.getSearchParameters(filters)
         val endpoint = if (query.isEmpty()) "filter" else "search"
 
@@ -116,19 +121,80 @@ abstract class ZoroTheme(
         return GET(url, docHeaders)
     }
 
-    override fun searchAnimeSelector() = popularAnimeSelector()
+    protected open fun searchAnimeSelector() = popularAnimeSelector()
 
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
+    protected open fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
 
-    override fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
+    protected open fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
 
     // ============================== Filters ===============================
 
     override fun getFilterList() = ZoroThemeFilters.FILTER_LIST
 
+    // =============================== Fetch API =============================
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).await().use(::popularParse)
+
+    private fun popularParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        return AnimesPage(
+            document.select(popularAnimeSelector()).map(::popularAnimeFromElement),
+            popularAnimeNextPageSelector()?.let { document.selectFirst(it) } != null,
+        )
+    }
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).await().use(::latestParse)
+
+    private fun latestParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        return AnimesPage(
+            document.select(latestUpdatesSelector()).map(::latestUpdatesFromElement),
+            latestUpdatesNextPageSelector()?.let { document.selectFirst(it) } != null,
+        )
+    }
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).await().use(::searchParse)
+
+    private fun searchParse(response: Response): AnimesPage {
+        val document = response.asJsoup()
+        return AnimesPage(
+            document.select(searchAnimeSelector()).map(::searchAnimeFromElement),
+            searchAnimeNextPageSelector()?.let { document.selectFirst(it) } != null,
+        )
+    }
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, docHeaders)).await().use { response ->
+                updatedAnime = animeDetailsParse(response.asJsoup()).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).await().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    override val hasRelatedAnime = true
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = client.newCall(GET(baseUrl + anime.url, docHeaders)).await().use { response ->
+        listOf(Related("Related", relatedParse(response)))
+    }
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = videoList(episode).toHosterList()
+
     // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(document: Document) = SAnime.create().apply {
+    protected open fun animeDetailsParse(document: Document) = SAnime.create().apply {
         thumbnail_url = document.selectFirst("div.anisc-poster img")!!.attr("src")
 
         val promotions = document.select(".block_area-promotions-list > .screen-items > .item").map {
@@ -155,7 +221,11 @@ abstract class ZoroTheme(
         }
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+    protected open fun relatedAnimeListSelector(): String = throw UnsupportedOperationException()
+
+    protected open fun relatedAnimeFromElement(element: Element): SAnime = throw UnsupportedOperationException()
+
+    protected open fun relatedParse(response: Response): List<SAnime> {
         val relatedAnimeSelector = ".block_area_sidebar .block_area-header:contains(Related Anime) + .block_area-content ul > li"
 
         val document = response.asJsoup()
@@ -186,14 +256,14 @@ abstract class ZoroTheme(
 
     // ============================== Episodes ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request {
+    protected open fun episodeRequest(anime: SAnime): Request {
         val id = anime.url.substringAfterLast("-")
         return GET("$baseUrl/ajax$ajaxRoute/episode/list/$id", apiHeaders(baseUrl + anime.url))
     }
 
-    override fun episodeListSelector() = "a.ep-item"
+    protected open fun episodeListSelector() = "a.ep-item"
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    protected open fun episodesParse(response: Response): List<SEpisode> {
         val document = response.parseAs<HtmlResponse>().getHtml()
 
         return document.select(episodeListSelector())
@@ -201,7 +271,7 @@ abstract class ZoroTheme(
             .reversed()
     }
 
-    override fun episodeFromElement(element: Element) = SEpisode.create().apply {
+    protected open fun episodeFromElement(element: Element) = SEpisode.create().apply {
         episode_number = element.attr("data-number").toFloatOrNull() ?: 1F
         name = "Ep. ${element.attr("data-number")}: ${element.attr("title")}"
         setUrlWithoutDomain(element.attr("href"))
@@ -212,7 +282,7 @@ abstract class ZoroTheme(
 
     // ============================ Video Links =============================
 
-    override fun videoListRequest(episode: SEpisode): Request {
+    protected open fun videoRequest(episode: SEpisode): Request {
         val id = episode.url.substringAfterLast("?ep=")
         return GET("$baseUrl/ajax$ajaxRoute/episode/servers?episodeId=$id", apiHeaders(baseUrl + episode.url))
     }
@@ -223,8 +293,8 @@ abstract class ZoroTheme(
         val name: String,
     )
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val response = client.newCall(videoListRequest(episode)).await()
+    protected open suspend fun videoList(episode: SEpisode): List<Video> {
+        val response = client.newCall(videoRequest(episode)).await()
 
         val episodeReferer = response.request.header("referer")!!
         val typeSelection = preferences.typeToggle
@@ -254,10 +324,6 @@ abstract class ZoroTheme(
     }
 
     abstract suspend fun extractVideo(server: VideoData): List<Video>
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
 
     // ============================= Utilities ==============================
 

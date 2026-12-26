@@ -13,6 +13,8 @@ import app.cash.quickjs.QuickJs
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
@@ -20,7 +22,9 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.getPreferencesLazy
@@ -28,7 +32,6 @@ import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -36,6 +39,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.text.SimpleDateFormat
@@ -43,7 +47,7 @@ import java.util.Locale
 
 @Source
 abstract class Animelib :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -82,34 +86,33 @@ abstract class Animelib :
         private val ATOB_REGEX = Regex("atob\\([^\"]")
     }
 
-    override val client = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request()
-            val host = request.url.host
-            val apiHost = apiSite.toHttpUrl().host
-            val builder = request.newBuilder()
-            // Add Referer/Origin for cover and API hosts
-            if (host in coverDomains || host == apiHost) {
-                builder.header("Referer", "https://$domain/")
-                builder.header("Origin", "https://$domain")
-            }
-            // Additional headers for API requests to bypass simple bot protections
-            if (host == apiHost) {
-                builder.header("Accept", "application/json, text/plain, */*")
-                builder.header("X-Requested-With", "XMLHttpRequest")
-                builder.header("User-Agent", "Mozilla/5.0 (Android)")
-            }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
+        val request = chain.request()
+        val host = request.url.host
+        val apiHost = apiSite.toHttpUrl().host
+        val builder = request.newBuilder()
+        // Add Referer/Origin for cover and API hosts
+        if (host in coverDomains || host == apiHost) {
+            builder.header("Referer", "https://$domain/")
+            builder.header("Origin", "https://$domain")
+        }
+        // Additional headers for API requests to bypass simple bot protections
+        if (host == apiHost) {
+            builder.header("Accept", "application/json, text/plain, */*")
+            builder.header("X-Requested-With", "XMLHttpRequest")
+            builder.header("User-Agent", "Mozilla/5.0 (Android)")
+        }
 
-            val requestToProceed = builder.build()
-            val response = chain.proceed(requestToProceed)
+        val requestToProceed = builder.build()
+        val response = chain.proceed(requestToProceed)
 
-            // Log 403 responses for easier debugging
-            if (response.code == 403) {
-                android.util.Log.w("Animelib", "HTTP 403 for ${request.url} (host=$host)")
-            }
+        // Log 403 responses for easier debugging
+        if (response.code == 403) {
+            android.util.Log.w("Animelib", "HTTP 403 for ${request.url} (host=$host)")
+        }
 
-            response
-        }.build()
+        response
+    }
 
     // =============================== Preference ===============================
     private val preferences by getPreferencesLazy()
@@ -178,7 +181,7 @@ abstract class Animelib :
     }
 
     // =============================== Details ===============================
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    private fun detailsRequest(anime: SAnime): Request {
         val url = apiUrl.toHttpUrl().newBuilder()
         url.addPathSegment("anime")
         url.addPathSegment(anime.url)
@@ -194,10 +197,12 @@ abstract class Animelib :
 
     override fun getAnimeUrl(anime: SAnime) = "$baseUrl/${anime.url}"
 
-    override fun animeDetailsParse(response: Response) = response.parseAs<AnimeInfo>().data.toSAnime()
+    private fun detailsParse(response: Response) = response.parseAs<AnimeInfo>().data.toSAnime()
 
     // =============================== Related ===============================
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
+    override val hasRelatedAnime = true
+
+    private fun relatedRequest(anime: SAnime): Request {
         val url = apiUrl.toHttpUrl().newBuilder()
         url.addPathSegment("anime")
         url.addPathSegment(anime.url)
@@ -206,14 +211,37 @@ abstract class Animelib :
         return GET(url.build())
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = listOf(Related("Similar", client.newCall(relatedRequest(anime)).awaitSuccess().use(::relatedParse)))
+
+    private fun relatedParse(response: Response): List<SAnime> {
         val animeList = response.parseAs<AnimeSimilars>()
 
         return animeList.data.map { it.media.toSAnime() }
     }
 
+    // =========================== Anime & Episode Updates ===========================
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(episodeRequest(anime)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
     // =============================== Episodes ===============================
-    override fun episodeListRequest(anime: SAnime): Request {
+    private fun episodeRequest(anime: SAnime): Request {
         val url = apiUrl.toHttpUrl().newBuilder()
         url.addPathSegment("episodes")
         url.addQueryParameter("anime_id", anime.url)
@@ -221,14 +249,16 @@ abstract class Animelib :
         return GET(url.build())
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val episodeList = response.parseAs<EpisodeList>()
 
         return episodeList.data.map { it.toSEpisode() }.reversed()
     }
 
     // =============================== Video List ===============================
-    override fun videoListParse(response: Response): List<Video> = runBlocking {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(videoRequest(episode)).awaitSuccess().use { videoParse(it) }.toHosterList()
+
+    private suspend fun videoParse(response: Response): List<Video> {
         val episodeData = response.parseAs<EpisodeVideoData>()
         val videoServer = fetchPreferredVideoServer()
         val teams = preferences.getString(PREF_DUB_TEAM_KEY, "")?.split(',')
@@ -252,7 +282,7 @@ abstract class Animelib :
 
         val ignoreSubs = preferences.getBoolean(PREF_IGNORE_SUBS_KEY, PREF_IGNORE_SUBS_DEFAULT)
 
-        return@runBlocking videoInfoList?.parallelCatchingFlatMap { videoInfo ->
+        return videoInfoList?.parallelCatchingFlatMap { videoInfo ->
             if (ignoreSubs && videoInfo.translationInfo.id == 1) {
                 return@parallelCatchingFlatMap emptyList()
             }
@@ -265,7 +295,7 @@ abstract class Animelib :
         } ?: emptyList()
     }
 
-    override fun videoListRequest(episode: SEpisode): Request {
+    private fun videoRequest(episode: SEpisode): Request {
         val path = if (episode.url.startsWith("http")) {
             episode.url.toHttpUrl().encodedPath
         } else {
@@ -279,9 +309,11 @@ abstract class Animelib :
     }
 
     // =============================== Latest ===============================
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    private fun latestParse(response: Response) = popularParse(response)
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestRequest(page: Int): Request {
         val url = apiUrl.toHttpUrl().newBuilder()
         url.addPathSegment("anime")
         url.addQueryParameter("page", page.toString())
@@ -293,7 +325,7 @@ abstract class Animelib :
     }
 
     // =============================== Popular ===============================
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val animeList = response.parseAs<AnimeList>()
 
         val hasNext = !animeList.links?.next.isNullOrEmpty()
@@ -301,7 +333,9 @@ abstract class Animelib :
         return AnimesPage(animes, hasNext)
     }
 
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularRequest(page: Int): Request {
         val url = apiUrl.toHttpUrl().newBuilder()
         url.addPathSegment("anime")
         url.addQueryParameter("page", page.toString())
@@ -312,9 +346,11 @@ abstract class Animelib :
     }
 
     // =============================== Search ===============================
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
+    private fun searchParse(response: Response) = popularParse(response)
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val searchParams = AnimelibFilters.getSearchParameters(filters)
 
         val url = apiUrl.toHttpUrl().newBuilder()
@@ -517,7 +553,7 @@ abstract class Animelib :
 
             val quality = "${videoInfo.team.name} (${it.quality}p Animelib)"
 
-            Video(url, quality, url, subtitleTracks = subtitles)
+            Video(videoUrl = url, videoTitle = quality, subtitleTracks = subtitles)
         }
 
         return videoList

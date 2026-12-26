@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Anime-Base"
-    versionCode = 47
-    contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    versionCode = 52
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
 
     source {
         lang = "de"

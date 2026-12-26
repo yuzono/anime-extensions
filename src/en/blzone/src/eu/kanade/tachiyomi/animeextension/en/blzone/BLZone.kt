@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -19,13 +20,13 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
@@ -35,7 +36,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 
 @Source
 abstract class BLZone :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -69,9 +70,11 @@ abstract class BLZone :
     }
 
     // ---- POPULAR ----
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/trending/", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(GET("$baseUrl/trending/", headers))
+        .await()
+        .use(::popularParse)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = mutableListOf<SAnime>()
         animeList.addAll(
@@ -93,12 +96,14 @@ abstract class BLZone :
     }
 
     // ---- LATEST ----
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val animePageUrl = if (page == 1) "$baseUrl/anime/" else "$baseUrl/anime/page/$page/"
-        return GET(animePageUrl, headers)
+        return client.newCall(GET(animePageUrl, headers))
+            .await()
+            .use(::latestParse)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    private fun latestParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = document.select(".items.full .item.tvshows")
             .map { latestAnimeFromElement(it) }.toMutableList()
@@ -122,7 +127,9 @@ abstract class BLZone :
     private fun hasNextPage(document: Document): Boolean = document.selectFirst(".pagination span.current + a") != null
 
     // ---- SEARCH ----
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).await().use(::searchParse)
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val typeFilter = filters.filterIsInstance<TypeFilter>().firstOrNull()
         val url = baseUrl.toHttpUrl()
             .newBuilder().apply {
@@ -141,7 +148,7 @@ abstract class BLZone :
         return GET(url.toString(), headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = document.select(".search-page .result-item article").map { searchAnimeFromElement(it) }
         return AnimesPage(animeList, hasNextPage = hasNextPage(document))
@@ -158,7 +165,28 @@ abstract class BLZone :
     }
 
     // ---- DETAILS ----
-    override fun animeDetailsParse(response: Response): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        var updatedAnime = anime
+        var updatedEpisodes = episodes
+        if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).await().use { response ->
+                updatedAnime = detailsParse(response).apply { url = anime.url }
+            }
+        }
+        if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).await().use { response ->
+                updatedEpisodes = episodesParse(response)
+            }
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun detailsParse(response: Response): SAnime {
         val document = response.asJsoup()
         val anime = SAnime.create()
         val poster = document.selectFirst(".sheader .poster img")
@@ -178,7 +206,7 @@ abstract class BLZone :
     }
 
     // ---- EPISODES ----
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val document = response.asJsoup()
         return document.select("#episodes ul.episodios2 > li").map { episodeFromElement(it) }.reversed()
     }
@@ -202,7 +230,7 @@ abstract class BLZone :
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
 
     // ---- VIDEO LIST PARSE ----
-    override fun videoListParse(response: Response): List<Video> {
+    private fun hostersParse(response: Response): List<Hoster> {
         val document = response.asJsoup()
         val serverNames = document.select("#playeroptionsul li span.title").map { it.text() }
         val serverBoxes = document.select(".dooplay_player .source-box").drop(1)
@@ -220,37 +248,36 @@ abstract class BLZone :
             } else {
                 src
             }
-            Video(videoTitle = matchedServerName, videoUrl = videoUrl)
+            Hoster(hosterName = matchedServerName, hosterUrl = videoUrl)
         }
     }
 
     // ---- GET VIDEO LIST ----
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val response = client.newCall(GET(baseUrl + episode.url)).await()
-        val videos = videoListParse(response)
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url)).await().use(::hostersParse)
 
-        return coroutineScope {
-            videos.map { video ->
-                async(Dispatchers.IO) {
-                    try {
-                        serverVideoResolver(video.videoUrl)
-                    } catch (e: Exception) {
-                        emptyList()
-                    }
-                }
-            }.awaitAll().flatten()
-        }
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = try {
+        withContext(Dispatchers.IO) { serverVideoResolver(hoster.hosterUrl) }
+    } catch (e: Exception) {
+        emptyList()
     }
 
     private fun serverVideoResolver(url: String): List<Video> = when {
         url.contains("filemoon") -> filemoonExtractor.videosFromUrl(url, "FileMoon - ")
-        url.contains("byseqekaho") -> filemoonExtractor.videosFromUrl(url, "Byse - ")
+        // Byse is Filemoon's platform and rotates its hosts
+        url.toHttpUrlOrNull()?.host?.startsWith("byse") == true -> filemoonExtractor.videosFromUrl(url.toEmbedUrl(), "Byse - ")
         url.contains("streamtape") -> streamtapeExtractor.videosFromUrl(url, "StreamTape")
         url.contains("mixdrop") -> mixDropExtractor.videosFromUrl(url, "en")
         url.contains("vgembed") -> vidGuardExtractor.videosFromUrl(url, "VidGuard")
         url.contains("mp4upload") -> mp4UploadExtractor.videosFromUrl(url, headers)
         url.contains("voe") -> voeExtractor.videosFromUrl(url, "Voe")
         else -> emptyList()
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
