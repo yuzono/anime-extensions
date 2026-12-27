@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "MhdFlix"
-    versionCode = 33
+    versionCode = 34
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
@@ -19,7 +19,6 @@ yuzono {
 dependencies {
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:filemoonextractor"))
-    implementation(project(":lib:hlsdash"))
     implementation(project(":lib:luluextractor"))
     implementation(project(":lib:mixdropextractor"))
     implementation(project(":lib:mp4uploadextractor"))

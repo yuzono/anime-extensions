@@ -17,7 +17,6 @@ import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
-import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
@@ -192,9 +191,6 @@ abstract class Lacartoons :
     private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
     private val yourUploadExtractor by lazy { YourUploadExtractor(client) }
 
-    private val dashInterceptor = DashInterceptor()
-    override val streamInterceptors: List<StreamInterceptor> = listOf(dashInterceptor)
-
     // Most extractors make blocking calls
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val url = hoster.hosterUrl.toHttpUrl()
@@ -212,8 +208,8 @@ abstract class Lacartoons :
 
     // The copy on the host's own domain has dead segments, and one without a quality is an error page
     private suspend fun vidHideVideoList(url: HttpUrl): List<Video> = vidHideExtractor
-        .videosFromUrl("$VIDHIDE_URL/v/${url.pathSegments.last()}")
-        .filter { !it.videoUrl.startsWith(VIDHIDE_URL) && it.quality() > 0 }
+        .videosFromUrl("$VIDHIDE_URL/v/${url.pathSegments.last()}", keepUrl = { !it.startsWith(VIDHIDE_URL) })
+        .filter { it.quality() > 0 }
 
     /** The player only looks up where the file is now, which is a VidHide-like host. */
     private suspend fun rpmvidVideoList(url: HttpUrl): List<Video> {
@@ -227,14 +223,11 @@ abstract class Lacartoons :
         // Deleted files answer 404, without a url
         val playerUrl = client.get(resolveUrl, CacheControl.FORCE_NETWORK, ensureSuccess = false)
             .parseAs<ResolveDto>().url ?: return emptyList()
-        val videos = vidHideExtractor.videosFromUrl(playerUrl) { "${Host.RPMVID.label} - ${it.removeSuffix(" (hls)")}" }
-        return videos.map { video ->
-            // Only playlists have a quality, not direct files
-            if (video.quality() == 0) return@map video
+        return vidHideExtractor.videosFromUrl(
+            playerUrl,
             // The player starts with the first audio track, and the site is in Spanish
-            val audioTracks = video.audioTracks.sortedByDescending { SPANISH_REGEX.containsMatchIn(it.lang) }
-            dashInterceptor.toDash(video.copy(audioTracks = audioTracks), referer = playerUrl)
-        }
+            sortAudio = { tracks -> tracks.sortedByDescending { SPANISH_REGEX.containsMatchIn(it.lang) } },
+        ) { "${Host.RPMVID.label} - ${it.removeSuffix(" (hls)")}" }
     }
 
     override fun List<Video>.sortVideos(): List<Video> {

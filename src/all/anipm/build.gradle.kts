@@ -6,17 +6,16 @@ plugins {
 
 yuzono {
     name = "AniPM"
-    className = "AniPMFactory"
-    versionCode = 12
+    versionCode = 13
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     val sourceLangs = listOf(
         "all", "en", "fr", "zh", "es", "de", "pt", "it", "th", "hi", "ko",
         "ru", "pl", "id", "tr", "ar", "hu", "ta", "te", "vi", "cs", "fi",
-        "sv", "no", "nl", "da", "ca", "fil", "el", "uk", "he", "ro", "ms",
-        "yue", "jv", "hr", "eu", "gl", "ku", "new", "sk", "af", "ak", "br",
-        "ch", "cmn", "cr", "ha", "ml", "fa",
+        "sv", "no", "nl", "da", "ca", "tl", "el", "uk", "he", "ro", "ms",
+        "jv", "hr", "eu", "gl", "ku", "sk", "af", "ak", "br",
+        "ch", "cr", "ha", "ml", "fa",
     )
 
     sourceLangs.forEach { sourceLang ->

@@ -790,7 +790,8 @@ abstract class ReAnime :
 
     private val ddlHeaders: Headers
         get() = headers.newBuilder()
-            .set("Accept", "*/*")
+            .set("Accept", "application/json, text/plain, */*")
+            .set("Origin", FLIXCLOUD_URL)
             .set("Referer", "$FLIXCLOUD_URL/")
             .build()
 
@@ -808,7 +809,12 @@ abstract class ReAnime :
                 val aid = EMBED_AID_REGEX.find(dataLink)?.groupValues?.get(1) ?: return emptyList()
                 val ddlData = FlixCloudDdl.fetchMetadata(client, ddlHeaders, aid, dataLink) ?: return emptyList()
                 val rawResolution = ddlData.resolution?.takeIf { it != "null" && it.isNotBlank() }
-                val videoTitle = if (rawResolution != null) "$rawResolution MKV" else "MKV"
+                val sizeStr = ddlData.sizeHuman?.takeIf { it != "null" && it.isNotBlank() }
+                val videoTitle = buildString {
+                    append(rawResolution ?: "MKV")
+                    if (rawResolution != null) append(" MKV")
+                    if (sizeStr != null) append(" • $sizeStr")
+                }
 
                 val video = Video(
                     videoUrl = "",

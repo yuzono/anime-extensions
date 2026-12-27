@@ -108,6 +108,7 @@ abstract class AsyaAnimeleri : AnimeStream() {
     private val dailymotionExtractor by lazy { DailymotionExtractor(client, headers) }
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val fireplayerExtractor by lazy { FireplayerExtractor(client, headers) }
+    private val googleDriveExtractor by lazy { GoogleDriveExtractor(client, headers) }
     private val okruExtractor by lazy { OkruExtractor(client) }
     private val rumbleExtractor by lazy { RumbleExtractor(playlistClient, headers) }
     private val sibnetExtractor by lazy { SibnetExtractor(client) }
@@ -131,20 +132,6 @@ abstract class AsyaAnimeleri : AnimeStream() {
                 },
             )
         }.build()
-    }
-
-    // GoogleDriveExtractor also returns a video for deleted or blocked files, so stop at their error page
-    private val googleDriveExtractor by lazy {
-        val driveClient = client.newBuilder().addInterceptor { chain ->
-            val response = chain.proceed(chain.request())
-            val isHtml = response.header("Content-Type").orEmpty().startsWith("text/html")
-            if (isHtml && DRIVE_DOWNLOAD_PAGE !in response.peekBody(DRIVE_PEEK_BYTES).string()) {
-                response.close()
-                throw IOException("Google Drive file unavailable (HTTP ${response.code})")
-            }
-            response
-        }.build()
-        GoogleDriveExtractor(driveClient, headers)
     }
 
     // Some servers hold the bare embed url instead of an iframe

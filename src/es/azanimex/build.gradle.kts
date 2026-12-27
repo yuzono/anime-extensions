@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "az-animex"
-    versionCode = 6
+    versionCode = 7
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -18,4 +18,8 @@ yuzono {
     deeplink {
         path("/..*")
     }
+}
+
+dependencies {
+    implementation(project(":lib:mediafireextractor"))
 }

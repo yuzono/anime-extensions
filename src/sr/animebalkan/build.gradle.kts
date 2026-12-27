@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimeBalkan"
-    versionCode = 12
+    versionCode = 14
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "animestream"
