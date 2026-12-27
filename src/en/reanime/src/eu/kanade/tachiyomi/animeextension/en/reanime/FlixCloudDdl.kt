@@ -2,7 +2,16 @@ package eu.kanade.tachiyomi.animeextension.en.reanime
 
 import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.flixCloudUrl
 import eu.kanade.tachiyomi.network.awaitSuccess
+import keiyoushi.network.post
 import keiyoushi.utils.get
+import keiyoushi.utils.getTurnstileToken
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonBody
+import keiyoushi.utils.toJsonString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -15,7 +24,8 @@ object FlixCloudDdl {
         val base: String,
         val fileId: String,
         val token: String,
-        val resolution: String?,
+        val resolution: String? = null,
+        val sizeHuman: String? = null,
     ) {
         // Same sprites the HLS player shows for this file
         val thumbnailsVtt get() = "$base/thumbnails_vtt/$fileId"
@@ -26,43 +36,100 @@ object FlixCloudDdl {
     private val JWT_REGEX = Regex("""eyJ[\w-]+\.[\w-]+\.[\w-]+""")
     private val FETCH_BASE_REGEX = Regex("""https://fetch\d*\.flixcloud\.cc""")
     private val RESOLUTION_REGEX = Regex("""(\d{3,4}p)(?![a-zA-Z])""", RegexOption.IGNORE_CASE)
+    private val SIZE_REGEX = Regex("""\d+(\.\d+)?\s*(MB|GB)""", RegexOption.IGNORE_CASE)
     private const val PROGRESS_TIMEOUT_SECONDS = 30L
 
-    /**
-     * Quickly fetches the download metadata so we can display the accurate
-     * resolution (e.g. "1080p MKV") in the video list instantly without blocking.
-     */
     suspend fun fetchMetadata(client: OkHttpClient, headers: Headers, aid: String, dataLink: String = ""): DdlData? {
         return try {
-            val jsonUrl = if (dataLink.isNotBlank() && dataLink.startsWith("https://")) {
+            val baseUrlForAid = if (dataLink.isNotBlank() && dataLink.startsWith("https://")) {
                 try {
                     val httpUrl = dataLink.toHttpUrl()
                     val pathSegments = httpUrl.pathSegments.toMutableList()
                     if (pathSegments.size >= 2 && pathSegments[0] == "e") {
                         pathSegments[0] = "d"
-                        pathSegments.add("__data.json")
                     }
                     httpUrl.newBuilder()
                         .encodedPath("/" + pathSegments.joinToString("/"))
                         .build()
                 } catch (_: Exception) {
-                    "$flixCloudUrl/d/$aid/__data.json".toHttpUrl()
+                    "$flixCloudUrl/d/$aid".toHttpUrl()
                 }
             } else {
-                "$flixCloudUrl/d/$aid/__data.json".toHttpUrl()
+                "$flixCloudUrl/d/$aid".toHttpUrl()
             }
+
+            val jsonUrl = baseUrlForAid.newBuilder()
+                .addPathSegment("__data.json")
+                .build()
 
             val dataBody = client.get(jsonUrl, headers).use { res ->
                 if (!res.isSuccessful) return null
                 res.body.string()
             }
 
-            val fileId = FILE_ID_REGEX.find(dataBody)?.value ?: return null
-            val token = JWT_REGEX.find(dataBody)?.value ?: return null
-            val base = FETCH_BASE_REGEX.find(dataBody)?.value ?: flixCloudUrl
-            val resolution = RESOLUTION_REGEX.find(dataBody)?.groupValues?.get(1)
+            var fileId: String? = null
+            var base: String? = null
+            var resolution: String? = null
+            var sizeHuman: String? = null
+            var siteKey: String? = null
+            var tokenPath: String? = null
 
-            DdlData(base, fileId, token, resolution)
+            try {
+                val jsonElement = dataBody.parseAs<JsonObject>()
+                val nodes = jsonElement["nodes"]?.jsonArray
+                val node1 = nodes?.getOrNull(1)?.jsonObject
+                val dataArr = node1?.get("data")?.jsonArray
+                if (dataArr != null) {
+                    for (item in dataArr) {
+                        val str = runCatching { item.jsonPrimitive.content }.getOrNull() ?: continue
+                        if (FILE_ID_REGEX.matches(str)) {
+                            fileId = str
+                        } else if ((str.startsWith("https://fetch") || FETCH_BASE_REGEX.matches(str)) && !str.contains("/thumbnail/")) {
+                            if (base == null) base = str
+                        } else if (RESOLUTION_REGEX.matches(str)) {
+                            resolution = str
+                        } else if (SIZE_REGEX.matches(str)) {
+                            sizeHuman = str
+                        } else if (str.startsWith("0x4AAAAA")) {
+                            siteKey = str
+                        } else if (str.startsWith("/d/") && str.contains("token")) {
+                            tokenPath = str
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            val resolvedFileId = fileId ?: FILE_ID_REGEX.find(dataBody)?.value ?: return null
+            val resolvedBase = base ?: FETCH_BASE_REGEX.find(dataBody)?.value ?: flixCloudUrl
+            val resolvedResolution = resolution ?: RESOLUTION_REGEX.find(dataBody)?.groupValues?.get(1)
+            val resolvedSizeHuman = sizeHuman ?: SIZE_REGEX.find(dataBody)?.value
+            val resolvedTokenPath = tokenPath ?: run {
+                val v = baseUrlForAid.queryParameter("v") ?: "2"
+                "/d/$aid/token?v=$v"
+            }
+            val resolvedSiteKey = siteKey
+
+            val turnstileToken = if (!resolvedSiteKey.isNullOrBlank()) {
+                runCatching { getTurnstileToken(baseUrlForAid.toString(), resolvedSiteKey) }.getOrNull()
+            } else {
+                null
+            }
+
+            val tokenPostUrl = "$flixCloudUrl$resolvedTokenPath"
+            val postPayload = if (turnstileToken != null) {
+                mapOf("token" to turnstileToken).toJsonString().toJsonBody()
+            } else {
+                "".toJsonBody()
+            }
+
+            val tokenRespBody = client.post(tokenPostUrl, headers, postPayload, ensureSuccess = false).use { res ->
+                if (!res.isSuccessful) return null
+                res.body.string()
+            }
+
+            val token = JWT_REGEX.find(tokenRespBody)?.value ?: return null
+
+            DdlData(resolvedBase, resolvedFileId, token, resolvedResolution, resolvedSizeHuman)
         } catch (_: Exception) {
             null
         }
@@ -74,7 +141,7 @@ object FlixCloudDdl {
      */
     suspend fun resolveUrl(client: OkHttpClient, headers: Headers, data: DdlData): String? {
         val progressClient = client.newBuilder()
-            .connectTimeout(5.seconds)
+            .connectTimeout(10.seconds)
             .readTimeout(PROGRESS_TIMEOUT_SECONDS.seconds)
             .callTimeout((PROGRESS_TIMEOUT_SECONDS + 2L).seconds)
             .build()
