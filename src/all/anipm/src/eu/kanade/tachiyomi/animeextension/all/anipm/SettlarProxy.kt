@@ -52,6 +52,8 @@ class SettlarProxy(
 
     fun subtitleUrl(url: String): String = "http://127.0.0.1:$listeningPort/subtitle.vtt?url=${URLEncoder.encode(url, "UTF-8")}"
 
+    fun assUrl(url: String): String = "http://127.0.0.1:$listeningPort/subtitle.ass?url=${URLEncoder.encode(url, "UTF-8")}"
+
     private fun getOrCacheSubtitle(originalUrl: String): String {
         subtitleCache[originalUrl]?.let { return it }
 
@@ -111,6 +113,18 @@ class SettlarProxy(
 
     override fun handle(session: IHTTPSession): Response {
         val uri = session.uri ?: ""
+        if (uri.endsWith(".ass", true) || uri.contains("ass", true)) {
+            val url = session.parameters["url"]?.firstOrNull()
+                ?: return newFixedLengthResponse(Status.BAD_REQUEST, "text/plain", "Missing url")
+
+            return try {
+                val assContent = getOrCacheSubtitle(url)
+                newFixedLengthResponse(Status.OK, "text/x-ass", assContent)
+            } catch (e: Exception) {
+                newFixedLengthResponse(Status.INTERNAL_ERROR, "text/plain", e.toString())
+            }
+        }
+
         if (uri.endsWith(".vtt", true) || uri.contains("subtitle", true)) {
             val url = session.parameters["url"]?.firstOrNull()
                 ?: return newFixedLengthResponse(Status.BAD_REQUEST, "text/plain", "Missing url")
