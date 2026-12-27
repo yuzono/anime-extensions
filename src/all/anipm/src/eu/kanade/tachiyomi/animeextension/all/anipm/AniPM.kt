@@ -18,6 +18,7 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.get
+import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
@@ -43,17 +44,64 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
-class AniPM(private val config: LangConfig) :
+@Source
+abstract class AniPM :
     AniSource(),
     ConfigurableAnimeSource {
 
     override val name: String get() = "AniPM"
 
-    override val lang: String get() = config.lang
-
-    override val baseUrl: String = "https://anipm.pk"
-
-    private val dubLang: String? get() = config.dubLang
+    private val dubLang: String?
+        get() = when (lang) {
+            "all" -> null
+            "en" -> "eng"
+            "fr" -> "fre"
+            "zh" -> "chi"
+            "es" -> "spa"
+            "de" -> "ger"
+            "pt" -> "por"
+            "it" -> "ita"
+            "th" -> "tha"
+            "hi" -> "hin"
+            "ko" -> "kor"
+            "ru" -> "rus"
+            "pl" -> "pol"
+            "id" -> "ind"
+            "tr" -> "tur"
+            "ar" -> "ara"
+            "hu" -> "hun"
+            "ta" -> "tam"
+            "te" -> "tel"
+            "vi" -> "vie"
+            "cs" -> "cze"
+            "fi" -> "fin"
+            "sv" -> "swe"
+            "no" -> "nor"
+            "nl" -> "dut"
+            "da" -> "dan"
+            "ca" -> "cat"
+            "tl" -> "fil"
+            "el" -> "gre"
+            "uk" -> "ukr"
+            "he" -> "heb"
+            "ro" -> "rum"
+            "ms" -> "may"
+            "jv" -> "jav"
+            "hr" -> "hrv"
+            "eu" -> "baq"
+            "gl" -> "glg"
+            "ku" -> "kur"
+            "sk" -> "slo"
+            "af" -> "afr"
+            "ak" -> "aka"
+            "br" -> "bre"
+            "ch" -> "cha"
+            "cr" -> "cre"
+            "ha" -> "hau"
+            "ml" -> "mal"
+            "fa" -> "per"
+            else -> null
+        }
 
     override val supportsLatest = true
 
@@ -536,12 +584,7 @@ class AniPM(private val config: LangConfig) :
         val manifest = embed.source?.takeIf(String::isNotBlank)
             ?: return emptyList()
 
-        val embedSubs = embed.subtitles.mapNotNull { sub ->
-            val subUrl = sub.assUrl?.takeIf(String::isNotBlank) ?: sub.url?.takeIf(String::isNotBlank)
-                ?: return@mapNotNull null
-            val subLabel = sub.label ?: sub.srclang ?: "Subtitle"
-            Track(subUrl, subLabel)
-        }
+        val embedSubs = buildEmbedSubs(getProxy(), embed.subtitles)
 
         return playThroughProxy(getProxy(), manifest, embedSubs, buildSkipList(boot.skip))
     }
@@ -577,12 +620,7 @@ class AniPM(private val config: LangConfig) :
             null
         }
 
-        val embedSubs = embed.subtitles.mapNotNull { sub ->
-            val subUrl = sub.assUrl?.takeIf(String::isNotBlank) ?: sub.url?.takeIf(String::isNotBlank)
-                ?: return@mapNotNull null
-            val subLabel = sub.label ?: sub.srclang ?: "Subtitle"
-            Track(subUrl, subLabel)
-        }
+        val embedSubs = buildEmbedSubs(getProxy(), embed.subtitles)
 
         return playThroughProxy(getProxy(), manifest, embedSubs, buildSkipList(boot?.skip))
     }
@@ -606,12 +644,7 @@ class AniPM(private val config: LangConfig) :
         val manifest = embed.source?.takeIf(String::isNotBlank)
             ?: return emptyList()
 
-        val embedSubs = embed.subtitles.mapNotNull { sub ->
-            val subUrl = sub.assUrl?.takeIf(String::isNotBlank) ?: sub.url?.takeIf(String::isNotBlank)
-                ?: return@mapNotNull null
-            val subLabel = sub.label ?: sub.srclang ?: "Subtitle"
-            Track(subUrl, subLabel)
-        }
+        val embedSubs = buildEmbedSubs(getProxy(), embed.subtitles)
 
         return playThroughProxy(getProxy(), manifest, embedSubs, buildSkipList(boot.skip))
             .map { it.forceMpegts() }
@@ -651,6 +684,15 @@ class AniPM(private val config: LangConfig) :
         }
     }
 
+    private fun buildEmbedSubs(proxy: SettlarProxy, subtitles: List<EmbedSubtitleDto>): List<Track> = subtitles.mapNotNull { sub ->
+        val assUrl = sub.assUrl?.takeIf(String::isNotBlank)
+        val vttUrl = sub.url?.takeIf(String::isNotBlank)
+        val url = assUrl ?: vttUrl ?: return@mapNotNull null
+        val subLabel = sub.label ?: sub.srclang ?: "Subtitle"
+        val proxiedUrl = if (assUrl != null) proxy.assUrl(url) else proxy.subtitleUrl(url)
+        Track(proxiedUrl, subLabel)
+    }
+
     private fun playThroughProxy(proxy: SettlarProxy, manifest: String, subs: List<Track>, stamps: List<TimeStamp>): List<Video> {
         val vids = playlistUtils.extractFromHls(
             playlistUrl = proxy.proxyUrl(manifest),
@@ -660,7 +702,11 @@ class AniPM(private val config: LangConfig) :
             subtitleList = subs,
         ).map { video ->
             val subtitles = video.subtitleTracks.map { track ->
-                track.copy(url = proxy.subtitleUrl(track.url))
+                if (track.url.startsWith("http://127.0.0.1")) {
+                    track
+                } else {
+                    track.copy(url = proxy.subtitleUrl(track.url))
+                }
             }
             if (subtitles.isNotEmpty()) {
                 video.copy(subtitleTracks = subtitles)
