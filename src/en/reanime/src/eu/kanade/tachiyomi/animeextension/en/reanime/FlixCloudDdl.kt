@@ -1,13 +1,22 @@
 package eu.kanade.tachiyomi.animeextension.en.reanime
 
+import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
 import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.flixCloudUrl
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.network.post
+import keiyoushi.utils.applicationContext
 import keiyoushi.utils.get
-import keiyoushi.utils.getTurnstileToken
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonBody
 import keiyoushi.utils.toJsonString
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -110,7 +119,7 @@ object FlixCloudDdl {
             val resolvedSiteKey = siteKey
 
             val turnstileToken = if (!resolvedSiteKey.isNullOrBlank()) {
-                runCatching { getTurnstileToken(baseUrlForAid.toString(), resolvedSiteKey) }.getOrNull()
+                runCatching { getTurnstileToken(resolvedSiteKey, baseUrlForAid.toString()) }.getOrNull()
             } else {
                 null
             }
@@ -135,10 +144,93 @@ object FlixCloudDdl {
         }
     }
 
-    /**
-     * Polls the SSE progress endpoint to wait for the file to be ready,
-     * then returns the final direct download URL.
-     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun getTurnstileToken(siteKey: String, originUrl: String): String? = withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine { continuation ->
+            val webView = WebView(applicationContext)
+            var resumed = false
+
+            webView.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+            }
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+
+            class Bridge(private val onMessage: (String) -> Unit) {
+                @JavascriptInterface
+                fun postMessage(message: String) {
+                    onMessage(message)
+                }
+            }
+
+            webView.addJavascriptInterface(
+                Bridge { message ->
+                    if (message.startsWith("token:") && !resumed) {
+                        resumed = true
+                        val token = message.removePrefix("token:")
+                        if (continuation.isActive) continuation.resumeWith(Result.success(token))
+                        cleanup(webView)
+                    } else if (message.startsWith("error:") && !resumed) {
+                        resumed = true
+                        if (continuation.isActive) continuation.resumeWith(Result.success(null))
+                        cleanup(webView)
+                    }
+                },
+                "turnstileBridge",
+            )
+
+            val html = """
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <meta name="viewport" content="width=device-width, initial-scale=1">
+                </head>
+                <body>
+                    <div id="challenge"></div>
+                    <script>
+                        function onTurnstileLoad() {
+                            turnstile.render('#challenge', {
+                                sitekey: '$siteKey',
+                                callback: function (token) {
+                                    window.turnstileBridge.postMessage('token:' + token);
+                                },
+                                'error-callback': function (e) {
+                                    window.turnstileBridge.postMessage('error:' + String(e || 'unknown'));
+                                }
+                            });
+                        }
+                    </script>
+                    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstileLoad"></script>
+                </body>
+                </html>
+            """.trimIndent()
+
+            webView.loadDataWithBaseURL(originUrl, html, "text/html", "utf-8", null)
+
+            Handler(Looper.getMainLooper()).postDelayed({
+                if (!resumed) {
+                    resumed = true
+                    if (continuation.isActive) continuation.resumeWith(Result.success(null))
+                    cleanup(webView)
+                }
+            }, 25_000)
+
+            continuation.invokeOnCancellation {
+                cleanup(webView)
+            }
+        }
+    }
+
+    private fun cleanup(webView: WebView) {
+        Handler(Looper.getMainLooper()).post {
+            runCatching {
+                webView.stopLoading()
+                webView.destroy()
+            }
+        }
+    }
+
     suspend fun resolveUrl(client: OkHttpClient, headers: Headers, data: DdlData): String? {
         val progressClient = client.newBuilder()
             .connectTimeout(10.seconds)
