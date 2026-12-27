@@ -9,20 +9,17 @@ import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonString
+import keiyoushi.utils.useAsJsoup
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
-import org.jsoup.nodes.Document
-import uy.kohesive.injekt.injectLazy
 
 @Source
 abstract class Jable : AniSource() {
@@ -30,23 +27,30 @@ abstract class Jable : AniSource() {
         get() = true
 
     private val preferences by getPreferencesLazy()
-    private val json by injectLazy<Json>()
     private var tagsUpdated = false
 
-    // =============================== Popular ==============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage(searchUrl("hot", page, popularFilter))
 
-    private fun popularRequest(page: Int) = searchRequest("hot", page, popularFilter)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = fetchAnimesPage(searchUrl("latest-updates", page, latestFilter))
 
-    private fun popularParse(response: Response): AnimesPage = latestParse(response)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val url = if (query.isNotEmpty()) {
+            searchUrl(
+                "search",
+                page,
+                AnimeFilterList(filters.list + defaultSearchFunctionFilter),
+                query = query,
+            )
+        } else {
+            val path = filters.list.firstInstanceOrNull<TagFilter>()
+                ?.selected?.second?.takeUnless { it.isEmpty() } ?: "hot"
+            searchUrl(path, page, AnimeFilterList(filters.list + commonVideoListFuncFilter))
+        }
+        return fetchAnimesPage(url)
+    }
 
-    // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
-
-    private fun latestRequest(page: Int) = searchRequest("latest-updates", page, latestFilter)
-
-    private fun latestParse(response: Response): AnimesPage {
-        val doc = response.asJsoup()
+    private suspend fun fetchAnimesPage(url: HttpUrl): AnimesPage {
+        val doc = client.get(url).useAsJsoup()
         if (!tagsUpdated) {
             tagsUpdated = preferences.saveTags(
                 doc.select("a.tag").associate {
@@ -63,36 +67,20 @@ abstract class Jable : AniSource() {
                     title = it.select(".detail .title").text()
                 }
             },
-            true,
+            doc.selectFirst(".pagination .page-link.active")?.parent()?.nextElementSibling() != null,
         )
     }
 
-    // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
-
-    private fun searchParse(response: Response) = latestParse(response)
-
-    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotEmpty()) {
-        searchRequest(
-            "search/$query",
-            page,
-            AnimeFilterList(filters.list + defaultSearchFunctionFilter),
-            query = query,
-        )
-    } else {
-        val path = filters.list.filterIsInstance<TagFilter>()
-            .firstOrNull()?.selected?.second?.takeUnless { it.isEmpty() } ?: "hot"
-        searchRequest(path, page, AnimeFilterList(filters.list + commonVideoListFuncFilter))
-    }
-
-    private fun searchRequest(
+    private fun searchUrl(
         path: String,
         page: Int,
         filters: AnimeFilterList = AnimeFilterList(),
         query: String = "",
-    ): Request {
+    ): HttpUrl {
         val urlBuilder = baseUrl.toHttpUrl().newBuilder()
-            .addPathSegments("$path/")
+            .addPathSegments(path)
+            .apply { if (query.isNotEmpty()) addPathSegment(query.toSearchSlug()) }
+            .addPathSegment("")
             .addQueryParameter("lang", lang.toRequestLang())
         if (tagsUpdated) {
             // load whole page for update filter tags info
@@ -119,23 +107,17 @@ abstract class Jable : AniSource() {
         }
         urlBuilder.addQueryParameter("from", "%02d".format(page))
             .addQueryParameter("_", System.currentTimeMillis().toString())
-        return GET(urlBuilder.build())
+        return urlBuilder.build()
     }
 
-    // =========================== Anime Details ============================
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
         episodes: List<SEpisode>,
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
-    ): SAnimeUpdate {
-        val updatedAnime = if (fetchDetails) {
-            val document = client.newCall(detailsRequest(anime)).awaitSuccess().use { it.asJsoup() }
-            detailsParse(document).apply { url = anime.url }
-        } else {
-            anime
-        }
-        val updatedEpisodes = if (fetchEpisodes) {
+    ) = SAnimeUpdate(
+        anime = if (fetchDetails) fetchAnimeDetails(anime) else anime,
+        episodes = if (fetchEpisodes) {
             listOf(
                 SEpisode.create().apply {
                     name = "Episode"
@@ -144,34 +126,37 @@ abstract class Jable : AniSource() {
             )
         } else {
             episodes
+        },
+    )
+
+    private suspend fun fetchAnimeDetails(anime: SAnime): SAnime {
+        val doc = client.get(getAnimeUrl(anime)).useAsJsoup()
+        return SAnime.create().apply {
+            url = anime.url
+            thumbnail_url = anime.thumbnail_url
+            val info = doc.select(".info-header")
+            title = info.select(".header-left h4").text()
+            author = info.select(".header-left .model [title]")
+                .joinToString { it.attr("title") }
+            genre = doc.select(".tags a").joinToString { it.text() }
+            update_strategy = AnimeUpdateStrategy.ONLY_FETCH_ONCE
+            status = SAnime.COMPLETED
+            description = info.select(".header-right").text()
         }
-        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    private fun detailsRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}?lang=${lang.toRequestLang()}", headers)
+    // Kept from the legacy flow, where the "Open in WebView" url was the details request url
+    override fun getAnimeUrl(anime: SAnime): String = "$baseUrl${anime.url}?lang=${lang.toRequestLang()}"
 
-    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
-        val info = document.select(".info-header")
-        title = info.select(".header-left h4").text()
-        author = info.select(".header-left .model")
-            .joinToString { it.select("span[title]").attr("title") }
-        genre = document.select(".tags a").joinToString { it.text() }
-        update_strategy = AnimeUpdateStrategy.ONLY_FETCH_ONCE
-        status = SAnime.COMPLETED
-        description = info.select(".header-right").text()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val doc = client.get("$baseUrl${episode.url}").useAsJsoup()
+        val videoUrl = doc.selectFirst("script:containsData(var hlsUrl)")?.data()
+            ?.substringAfter("var hlsUrl = '")?.substringBefore("'")
+            ?.takeIf { it.isNotEmpty() }
+            ?: return emptyList()
+        return listOf(Video(videoUrl = videoUrl, videoTitle = "Default", headers = headers)).toHosterList()
     }
 
-    // ============================ Video Links =============================
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
-
-    private fun videoParse(response: Response): List<Video> {
-        val doc = response.asJsoup()
-        val videoUrl = doc.selectFirst("script:containsData(var hlsUrl)")!!.data()
-            .substringAfter("var hlsUrl = '").substringBefore("'")
-        return listOf(Video(videoUrl = videoUrl, videoTitle = "Default"))
-    }
-
-    // =============================== Filters ==============================
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         SortFilter(
             intl.filterPopularSortTitle,
@@ -209,16 +194,22 @@ abstract class Jable : AniSource() {
         if (savedStr.isNullOrEmpty()) {
             return null
         }
-        return json.decodeFromString<Map<String, String>>(savedStr)
+        return savedStr.parseAs<Map<String, String>>()
     }
 
     private fun SharedPreferences.saveTags(tags: Map<String, String>): Boolean {
         if (tags.isNotEmpty()) {
-            edit().putString("${lang}_$PREF_KEY_TAGS", json.encodeToString(tags)).apply()
+            edit().putString("${lang}_$PREF_KEY_TAGS", tags.toJsonString()).apply()
             return true
         }
         return false
     }
+
+    // As the site's search form builds it; addPathSegment then encodes the % again, like its encodeURIComponent
+    private fun String.toSearchSlug(): String = replace(SPACES_REGEX, "-")
+        .replace("?", "")
+        .replace("&", "%26")
+        .replace("/", "%2F")
 
     private fun String.toRequestLang(): String {
         if (this == "ja") return "jp"
@@ -265,5 +256,6 @@ abstract class Jable : AniSource() {
 
     companion object {
         const val PREF_KEY_TAGS = "pref_key_tags"
+        private val SPACES_REGEX = Regex(" +")
     }
 }

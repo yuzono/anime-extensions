@@ -29,6 +29,8 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.stringOrNull
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -156,7 +158,7 @@ abstract class Animejl :
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val url = hoster.hosterUrl
         return when (serverLabel(url)) {
-            "FileMoon" -> filemoonExtractor.videosFromUrl(url, headers = headers)
+            "FileMoon" -> withContext(Dispatchers.IO) { filemoonExtractor.videosFromUrl(url.toEmbedUrl(), headers = headers) }
             "VidHide" -> vidHideExtractor.videosFromUrl(url)
             "BurstCloud" -> burstCloudExtractor.videoFromUrl(url, headers)
             "StreamWish" -> streamWishExtractor.videosFromUrl(url)
@@ -247,6 +249,13 @@ abstract class Animejl :
             .trim()
             .removeSuffix(",")
         return "[$content]".parseAs<JsonArray>()
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     private fun serverLabel(url: String): String = when {

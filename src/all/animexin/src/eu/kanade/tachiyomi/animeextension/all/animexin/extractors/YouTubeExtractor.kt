@@ -7,7 +7,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.util.asJsoup
-import keiyoushi.utils.toJsonRequestBody
+import keiyoushi.utils.toJsonBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -69,7 +69,7 @@ class YouTubeExtractor(private val client: OkHttpClient) {
                "contentCheckOk":true,
                "racyCheckOk":true
             }
-        """.trimIndent().toJsonRequestBody()
+        """.trimIndent().toJsonBody()
 
         val headers = Headers.Builder().apply {
             add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")

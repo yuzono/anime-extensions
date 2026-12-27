@@ -1,9 +1,9 @@
 package eu.kanade.tachiyomi.animeextension.en.animesalt
 
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.abyssextractor.AbyssExtractor
 import aniyomi.lib.universalextractor.UniversalExtractor
 import aniyomi.lib.vidmolyextractor.VidMolyExtractor
-import eu.kanade.tachiyomi.animeextension.en.animesalt.extractors.AbyssExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage

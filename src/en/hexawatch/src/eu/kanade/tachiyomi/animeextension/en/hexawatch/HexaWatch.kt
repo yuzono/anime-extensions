@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.text.InputType
 import android.util.Base64
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.hlsdash.HlsDashServer
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -42,6 +43,7 @@ import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -50,9 +52,9 @@ abstract class HexaWatch :
     AniSource(),
     ConfigurableAnimeSource {
 
-    private val animeUrl = "$baseUrl/details"
-    private val apiUrl = "https://theemoviedb.hexa.su/api/tmdb"
-    private val subtitleUrl = "https://sub.wyzie.ru"
+    // Read at use, so that switching the mirror applies at once
+    private val site: Site get() = baseUrl.let { url -> Site.entries.first { it.url == url } }
+    private val apiUrl get() = "${site.apiHost}/api/tmdb"
     private val decryptionApiUrl = "https://enc-dec.app/api/dec-hexa"
 
     override val supportsLatest = true
@@ -61,7 +63,9 @@ abstract class HexaWatch :
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    private val capTokenProvider by lazy { CapTokenProvider("$baseUrl/") }
+    private val decryptionClient by lazy { client.newBuilder().callTimeout(DECRYPTION_TIMEOUT_SECONDS, TimeUnit.SECONDS).build() }
+
+    private val capTokenProvider by lazy { CapTokenProvider("${Site.HEXA.url}/") }
 
     // ============================== Popular ===============================
     private fun popularRequest(page: Int): Request {
@@ -100,14 +104,15 @@ abstract class HexaWatch :
 
     private fun latestRequest(page: Int, mediaType: String): Request {
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val dateField = if (mediaType == "movie") "primary_release_date" else "first_air_date"
         val url = apiUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("discover")
             addPathSegment(mediaType)
             addQueryParameter("language", "en-US")
-            addQueryParameter("sort_by", "primary_release_date.desc")
+            addQueryParameter("sort_by", "$dateField.desc")
             addQueryParameter("page", page.toString())
             addQueryParameter("vote_count.gte", "50") // Minimum votes to avoid low-rated content
-            addQueryParameter("primary_release_date.lte", date) // Only released content
+            addQueryParameter("$dateField.lte", date) // Only released content
         }.build()
         return GET(url, headers)
     }
@@ -198,7 +203,7 @@ abstract class HexaWatch :
     override fun getFilterList(): AnimeFilterList = Filters.getFilterList()
 
     // ============================== Details ===============================
-    override fun getAnimeUrl(anime: SAnime): String = animeUrl + anime.url
+    override fun getAnimeUrl(anime: SAnime): String = site.animeUrl(anime.url)
 
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
@@ -307,7 +312,7 @@ abstract class HexaWatch :
 
                 val details = listOfNotNull(
                     "**Type:** TV Show",
-                    tv.voteAverage.takeIf { it > 0f }?.let { "**Score:** ★ $${String.format(Locale.US, "%.1f", it)}" },
+                    tv.voteAverage.takeIf { it > 0f }?.let { "**Score:** ★ ${String.format(Locale.US, "%.1f", it)}" },
                     tv.tagline?.takeIf(String::isNotBlank)?.let { "**Tag Line**: *$it*" },
                     tv.firstAirDate?.takeIf(String::isNotBlank)?.let { "**First Air Date:** $it" },
                     tv.lastAirDate?.takeIf(String::isNotBlank)?.let { "**Last Air Date:** $it" },
@@ -378,10 +383,11 @@ abstract class HexaWatch :
 
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val requestUrl = videoRequestUrl(episode)
+        val site = site
+        val requestUrl = videoRequestUrl(site, episode)
         val key = randomHex(32)
 
-        val serverList = fetchSources(requestUrl, key, Headers.headersOf(SERVER_LIST_HEADER, "1"))
+        val serverList = fetchSources(site, requestUrl, key, Headers.headersOf(SERVER_LIST_HEADER, "1"))
         val urls = serverList.sourceUrls()
         val servers = (serverList.sources?.toSourceList().orEmpty().map { it.server } + serverList.servers.keys)
             .filter { it.isNotBlank() }
@@ -392,14 +398,15 @@ abstract class HexaWatch :
             Hoster(
                 hosterName = server,
                 hosterUrl = requestUrl,
-                internalData = HosterData(requestUrl, server, key, urls[server]).toJsonString(),
+                internalData = HosterData(site, requestUrl, server, key, urls[server]).toJsonString(),
             )
         }.ifEmpty {
             throw Exception("No servers found")
         }
     }
 
-    private fun videoRequestUrl(episode: SEpisode): String {
+    private fun videoRequestUrl(site: Site, episode: SEpisode): String {
+        val apiUrl = "${site.apiHost}/api/tmdb"
         val path = episode.url.split("/").drop(1)
         return when (path.first()) {
             "movie" -> "$apiUrl/movie/${path[1]}/images"
@@ -412,16 +419,16 @@ abstract class HexaWatch :
      * Requests [requestUrl] with the headers the site's source loader sends, then decrypts the
      * response. Each request is signed with [key], which is also the decryption key.
      */
-    private suspend fun fetchSources(requestUrl: String, key: String, extraHeaders: Headers): ExtractorResultDto {
-        var capToken = capTokenProvider.getToken()
+    private suspend fun fetchSources(site: Site, requestUrl: String, key: String, extraHeaders: Headers): ExtractorResultDto {
+        var capToken = if (site.needsCapToken) capTokenProvider.getToken() else null
         for (attempt in 1..CAPTCHA_ATTEMPTS) {
             val videoHeaders = headers.newBuilder()
                 .addAll(extraHeaders)
-                .addAll(signedHeaders(requestUrl, key))
+                .addAll(signedHeaders(site, requestUrl, key))
                 .set("Accept", "text/plain")
-                .set("Referer", "$baseUrl/")
-                .add("X-Fingerprint-Lite", FINGERPRINT_LITE)
-                .add("X-Cap-Token", capToken)
+                .set("Referer", "${site.url}/")
+                .add("X-Fingerprint-Lite", site.fingerprintLite)
+                .apply { capToken?.let { add("X-Cap-Token", it) } }
                 .build()
 
             val (code, body) = client.get(requestUrl, videoHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false)
@@ -429,10 +436,10 @@ abstract class HexaWatch :
 
             when {
                 code in 200..299 -> {
-                    if (body.isBlank()) throw Exception("HexaWatch returned an empty source response")
+                    if (body.isBlank()) throw Exception("The site returned an empty source response")
                     return decryptSources(body, key)
                 }
-                code == 403 && "captcha_required" in body -> {
+                code == 403 && capToken != null && "captcha_required" in body -> {
                     capTokenProvider.invalidate(capToken)
                     if (attempt < CAPTCHA_ATTEMPTS) capToken = capTokenProvider.getToken()
                 }
@@ -442,8 +449,8 @@ abstract class HexaWatch :
         throw Exception("The captcha token was rejected by the server")
     }
 
-    private suspend fun signedHeaders(requestUrl: String, key: String): Headers {
-        val timestamp = client.get(TIME_URL, headers, CacheControl.FORCE_NETWORK)
+    private suspend fun signedHeaders(site: Site, requestUrl: String, key: String): Headers {
+        val timestamp = client.get("${site.apiHost}/api/time", headers, CacheControl.FORCE_NETWORK)
             .use { it.parseAs<ServerTimeDto>() }.timestamp.toString()
         val nonce = Base64.encodeToString(ByteArray(16).also(SECURE_RANDOM::nextBytes), Base64.NO_WRAP)
             .replace(NONCE_STRIP_REGEX, "")
@@ -463,52 +470,103 @@ abstract class HexaWatch :
 
     private suspend fun decryptSources(encryptedText: String, key: String): ExtractorResultDto {
         val requestBody = DecryptionRequestDto(encryptedText, key).toJsonRequestBody()
-        val response = client.newCall(Request.Builder().url(decryptionApiUrl).post(requestBody).build())
-            .awaitSuccess().use { it.parseAs<ExtractorResponseDto>() }
+        val request = Request.Builder().url(decryptionApiUrl).post(requestBody).build()
+        val response = requestDecryption(request)
         return (response.result as? JsonObject)?.let { it.parseAs<ExtractorResultDto>() }
             ?: throw Exception("Failed to decrypt sources: ${response.error ?: "empty result"}")
+    }
+
+    /** The API answers within seconds or, every few requests, not at all: give up early and ask again. */
+    private suspend fun requestDecryption(request: Request): ExtractorResponseDto {
+        suspend fun attempt() = decryptionClient.newCall(request).awaitSuccess().use { it.parseAs<ExtractorResponseDto>() }
+
+        repeat(DECRYPTION_ATTEMPTS - 1) {
+            try {
+                return attempt()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Try again
+            }
+        }
+        return attempt()
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val data = hoster.internalData.parseAs<HosterData>()
         val playlistUrl = data.url
-            ?: fetchSources(data.requestUrl, data.key, Headers.headersOf("X-Only-Sources", "1", "X-Server", data.server))
+            ?: fetchSources(data.site, data.requestUrl, data.key, Headers.headersOf("X-Only-Sources", "1", "X-Server", data.server))
                 .sourceUrls()
                 .let { it[data.server] ?: it.values.firstOrNull() }
             ?: return emptyList()
 
+        val referer = "${data.site.url}/"
         val subtitles = getSubtitles(data.requestUrl)
-        val videos = playlistUtils.extractFromHls(
+        if (playlistUrl.substringBefore('?').endsWith(".mp4")) {
+            val mp4Headers = playlistUtils.generateMasterHeaders(headers, referer)
+            return listOf(Video(videoUrl = playlistUrl, videoTitle = "Video", headers = mp4Headers, subtitleTracks = subtitles))
+        }
+
+        return playlistUtils.extractFromHls(
             playlistUrl = playlistUrl,
             subtitleList = subtitles,
-            referer = "$baseUrl/",
-        )
-        // Single-rendition playlists carry no resolution, so read it from the first segment.
-        val single = videos.singleOrNull()?.takeIf { it.videoTitle == "Video" }
-            ?: return videos.sortVideos()
-        val quality = probeQuality(playlistUrl, single.headers ?: headers) ?: return videos.sortVideos()
-        return listOf(single.copy(videoTitle = quality)).sortVideos()
+            referer = referer,
+        ).parallelMapNotNull { it.playable() }.sortVideos()
     }
 
-    private suspend fun probeQuality(playlistUrl: String, videoHeaders: Headers): String? = try {
-        val segment = client.get(playlistUrl, videoHeaders).use { it.body.string() }
-            .lineSequence()
+    /** Returns the HLS rendition in the form that the app can play, or null if the server doesn't have it. */
+    private suspend fun Video.playable(): Video? {
+        val videoHeaders = headers ?: this@HexaWatch.headers
+        val playlist = try {
+            client.get(videoUrl, videoHeaders).use { it.body.string() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        if (!playlist.startsWith("#EXTM3U")) return null
+        if ("#EXT-X-MAP:" in playlist) return asDash(videoHeaders)
+
+        val segment = firstSegment(videoUrl, playlist, videoHeaders) ?: return this
+        return when {
+            // Some servers list images as segments, most of them 1x1 placeholders. FFmpeg can't play those.
+            segment.isImage() -> null
+            // Single-rendition playlists carry no resolution, so read it from the segment.
+            videoTitle == "Video" -> copy(videoTitle = segment.quality() ?: videoTitle)
+            else -> this
+        }
+    }
+
+    /** The app's FFmpeg can't resume fMP4 HLS after a seek, so it's played as DASH. */
+    private fun Video.asDash(videoHeaders: Headers) = copy(
+        videoUrl = HlsDashServer.register(client, videoHeaders, videoUrl, audioTracks),
+        audioTracks = emptyList(),
+    )
+
+    /** The start of the playlist's first segment, or null if it can't be read. */
+    private suspend fun firstSegment(playlistUrl: String, playlist: String, videoHeaders: Headers): ByteArray? = try {
+        val segment = playlist.lineSequence()
             .firstOrNull { it.isNotBlank() && !it.startsWith("#") }
             ?.let { playlistUrl.toHttpUrl().resolve(it.trim()) }
         segment?.let { url ->
             // The proxy ignores Range requests; read the start and drop the rest.
-            val head = client.get(url, videoHeaders, CacheControl.FORCE_NETWORK).use { response ->
+            client.get(url, videoHeaders, CacheControl.FORCE_NETWORK).use { response ->
                 val source = response.body.source()
                 source.request(SEGMENT_PROBE_BYTES)
                 source.buffer.readByteArray(minOf(source.buffer.size, SEGMENT_PROBE_BYTES))
             }
-            H264Resolution.parse(head)?.let { (width, height) -> "${qualityLabel(width, height)} (${width}x$height)" }
         }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         null
     }
+
+    /** Whether this is a PNG or WebP file. */
+    private fun ByteArray.isImage(): Boolean = String(this, 0, minOf(size, 4), Charsets.ISO_8859_1).let { it == "\u0089PNG" || it == "RIFF" }
+
+    private fun ByteArray.quality(): String? = H264Resolution.parse(this)
+        ?.let { (width, height) -> "${qualityLabel(width, height)} (${width}x$height)" }
 
     private fun qualityLabel(width: Int, height: Int) = when {
         width >= 3840 -> "2160p"
@@ -528,7 +586,7 @@ abstract class HexaWatch :
     }
 
     @Serializable
-    private class HosterData(val requestUrl: String, val server: String, val key: String, val url: String?)
+    private class HosterData(val site: Site, val requestUrl: String, val server: String, val key: String, val url: String?)
 
     private fun randomHex(bytes: Int) = ByteArray(bytes).also(SECURE_RANDOM::nextBytes)
         .toHex()
@@ -543,24 +601,23 @@ abstract class HexaWatch :
         val (mediaType, mediaId, season, episode) = match.destructured
 
         val subtitleRequestUrl = when (mediaType) {
-            "movie" -> "$subtitleUrl/search?id=$mediaId"
-            "tv" -> "$subtitleUrl/search?id=$mediaId&season=$season&episode=$episode"
+            "movie" -> "$SUBTITLE_URL/movie/$mediaId"
+            "tv" -> "$SUBTITLE_URL/tv/$mediaId/$season/$episode"
             else -> return emptyList()
         }
 
         return try {
-            val preferredSubLang = preferences.subLangPref
-
+            // The API labels its tracks with the language's name: "English", "English2", "English Hi"
+            val preferredSubLang = SUB_LANGS.toMap()[preferences.subLangPref].orEmpty()
+            val preferredLabels = if (preferredSubLang == "Portuguese") listOf(preferredSubLang, "Brazilian") else listOf(preferredSubLang)
             val subLimit = preferences.subLimitPref.toIntOrNull() ?: PREF_SUB_LIMIT_DEFAULT.toInt()
             val subtitles = client.newCall(GET(subtitleRequestUrl, headers))
                 .awaitSuccess().use { it.parseAs<List<SubtitleDto>>() }
             subtitles
+                .sortedByDescending { sub -> preferredLabels.any { sub.label.startsWith(it) } }
                 .take(subLimit)
-                .map { sub ->
-                    val langLabel = if (sub.isHearingImpaired) "${sub.language} (CC)" else sub.language
-                    Track(sub.url, langLabel)
-                }
-                .sortedByDescending { preferredSubLang.let(it.lang::startsWith) }
+                // The file names have spaces in them
+                .map { Track(it.file.toHttpUrl().toString(), it.label) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -623,12 +680,12 @@ abstract class HexaWatch :
 
         private val SECURE_RANDOM by lazy { SecureRandom() }
 
-        // Constant sent by the site's own fetch wrapper on every source request.
-        private const val FINGERPRINT_LITE = "e9136c41504646444"
         private const val CAPTCHA_ATTEMPTS = 2
+        private const val DECRYPTION_ATTEMPTS = 3
+        private const val DECRYPTION_TIMEOUT_SECONDS = 10L
         private const val SEGMENT_PROBE_BYTES = 64 * 1024L
 
-        private const val TIME_URL = "https://theemoviedb.hexa.su/api/time"
+        private const val SUBTITLE_URL = "https://sub.vdrk.site/v1"
 
         // Base64 "mothafaka"; the site sends it on the server list request only.
         private const val SERVER_LIST_HEADER = "bW90aGFmYWth"

@@ -37,8 +37,10 @@ import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -375,6 +377,13 @@ abstract class FrAnime :
 
     private fun String.isHttpUrl(): Boolean = startsWith("https://")
 
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun HttpUrl.toEmbedUrl(): String = if (pathSegments.firstOrNull() == "d") {
+        newBuilder().setPathSegment(0, "e").build().toString()
+    } else {
+        toString()
+    }
+
     private suspend fun videosFromPlayer(playerUrl: String, prefix: String): List<Video> {
         val url = playerUrl.toHttpUrlOrNull()
         // Only HTTPS URLs on known player hosts reach the extractors; brand
@@ -396,8 +405,9 @@ abstract class FrAnime :
                 host.contains("vidmoly") || host.contains("ansembed") ->
                     vidmolyExtractor.videosFromUrl(playerUrl, prefix)
 
-                host.contains("filemoon") || host.contains("bysedikamoum") ->
-                    filemoonExtractor.videosFromUrl(playerUrl, prefix)
+                // Byse is Filemoon's platform and rotates its hosts
+                host.contains("filemoon") || host.startsWith("byse") ->
+                    withContext(Dispatchers.IO) { filemoonExtractor.videosFromUrl(url.toEmbedUrl(), prefix) }
 
                 host.contains("uqload") ->
                     uqloadExtractor.videosFromUrl(playerUrl, prefix)

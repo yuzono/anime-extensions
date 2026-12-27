@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Anime4up"
-    versionCode = 83
+    versionCode = 88
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -19,6 +19,7 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:doodextractor"))
+    implementation(project(":lib:foursharedextractor"))
     implementation(project(":lib:gdriveplayerextractor"))
     implementation(project(":lib:mp4uploadextractor"))
     implementation(project(":lib:okruextractor"))

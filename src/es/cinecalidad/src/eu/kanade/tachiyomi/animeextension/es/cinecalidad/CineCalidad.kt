@@ -7,6 +7,7 @@ import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.fastreamextractor.FastreamExtractor
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.goodstramextractor.GoodStreamExtractor
+import aniyomi.lib.mixdropextractor.MixDropExtractor
 import aniyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.streamlareextractor.StreamlareExtractor
@@ -17,28 +18,29 @@ import aniyomi.lib.upstreamextractor.UpstreamExtractor
 import aniyomi.lib.uqloadextractor.UqloadExtractor
 import aniyomi.lib.vidhideextractor.VidHideExtractor
 import aniyomi.lib.voeextractor.VoeExtractor
+import aniyomi.lib.vudeoextractor.VudeoExtractor
 import aniyomi.lib.youruploadextractor.YourUploadExtractor
+import eu.kanade.tachiyomi.animeextension.es.cinecalidad.extractors.VimeosExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
-import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
-import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
-import keiyoushi.utils.catchingFlatMapBlocking
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.util.Calendar
@@ -52,127 +54,84 @@ abstract class CineCalidad :
 
     private val preferences by getPreferencesLazy()
 
-    companion object {
-        private const val PREF_QUALITY_KEY = "preferred_quality"
-        private const val PREF_QUALITY_DEFAULT = "1080"
-        private val QUALITY_LIST = arrayOf("1080", "720", "480", "360")
-
-        private const val PREF_SERVER_KEY = "preferred_server"
-        private const val PREF_SERVER_DEFAULT = "Voe"
-        private val SERVER_LIST = arrayOf(
-            "YourUpload", "BurstCloud", "Voe", "Mp4Upload", "Doodstream",
-            "Upload", "BurstCloud", "Upstream", "StreamTape", "Amazon",
-            "Fastream", "Filemoon", "StreamWish", "Okru", "Streamlare",
-        )
-
-        private val REGEX_EPISODE_NAME = "^S(\\d+)-E(\\d+)$".toRegex()
-    }
+    override val streamInterceptors = listOf(VimeosExtractor.VimeosStream)
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { response ->
-        response.asJsoup().toAnimesPage(popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
-    }
 
-    private fun popularRequest(page: Int): Request = GET("$baseUrl/page/$page")
-
-    private fun popularAnimeSelector(): String = ".item[data-cf] .custom"
-
-    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
-        title = element.select("img").attr("alt")
-        thumbnail_url = element.select("img").attr("data-src")
-        setUrlWithoutDomain(element.selectFirst("a")?.attr("href") ?: "")
-    }
-
-    private fun popularAnimeNextPageSelector(): String = ".nextpostslink"
+    override suspend fun getPopularAnime(page: Int): AnimesPage = animesPage(listingUrl(null, page))
 
     // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use { response ->
-        response.asJsoup().toAnimesPage(latestUpdatesSelector(), latestUpdatesNextPageSelector(), ::latestUpdatesFromElement)
-    }
 
-    private fun latestRequest(page: Int): Request {
-        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
-        return GET("$baseUrl/fecha-de-lanzamiento/$currentYear/page/$page")
-    }
-
-    private fun latestUpdatesSelector(): String = popularAnimeSelector()
-
-    private fun latestUpdatesFromElement(element: Element): SAnime = popularAnimeFromElement(element)
-
-    private fun latestUpdatesNextPageSelector(): String = popularAnimeNextPageSelector()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = animesPage(releasesUrl(page))
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use { response ->
-        response.asJsoup().toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
-    }
 
-    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val genreFilter = filterList.find { it is GenreFilter } as GenreFilter
-
-        val genreQuery = if (genreFilter.toUriPart().contains("fecha-de-lanzamiento")) {
-            val currentYear = Calendar.getInstance().get(Calendar.YEAR)
-            "$baseUrl/${genreFilter.toUriPart()}/$currentYear/page/$page"
-        } else {
-            "$baseUrl/${genreFilter.toUriPart()}/page/$page"
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        if (query.isNotBlank()) {
+            val url = listingUrl(null, page).newBuilder()
+                .addQueryParameter("s", query.trim())
+                .build()
+            return animesPage(url)
         }
 
-        return when {
-            query.isNotBlank() -> GET("$baseUrl/page/$page/?s=$query")
-            genreFilter.state != 0 -> GET(genreQuery)
-            else -> popularRequest(page)
+        return when (val category = filters.firstInstanceOrNull<CategoryFilter>()?.category) {
+            null -> getPopularAnime(page)
+            is Category.Listing -> animesPage(listingUrl(category.path, page))
+            Category.Releases -> getLatestUpdates(page)
+            Category.Featured -> featuredAnimes()
         }
     }
 
-    private fun searchAnimeSelector(): String = popularAnimeSelector()
+    override fun getFilterList(): AnimeFilterList = getFilters()
 
-    private fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
+    private fun listingUrl(path: String?, page: Int): HttpUrl = baseUrl.toHttpUrl().newBuilder().apply {
+        path?.let(::addPathSegments)
+        if (page > 1) addPathSegments("page/$page")
+        addPathSegment("")
+    }.build()
 
-    private fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
-
-    private fun Document.toAnimesPage(selector: String, next: String?, from: (Element) -> SAnime) = AnimesPage(select(selector).map(from), next?.let { selectFirst(it) } != null)
-
-    override fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        AnimeFilter.Header("La busqueda por texto ignora el filtro"),
-        GenreFilter(),
-    )
-
-    private class GenreFilter :
-        UriPartFilter(
-            "Géneros",
-            arrayOf(
-                Pair("<Selecionar>", ""),
-                Pair("Series", "ver-serie"),
-                Pair("Estrenos", "fecha-de-lanzamiento/"),
-                Pair("Destacadas", "#destacado"),
-                Pair("Acción", "genero-de-la-pelicula/accion"),
-                Pair("Animación", "genero-de-la-pelicula/animacion"),
-                Pair("Anime", "genero-de-la-pelicula/anime"),
-                Pair("Aventura", "genero-de-la-pelicula/aventura"),
-                Pair("Bélico", "genero-de-la-pelicula/belica"),
-                Pair("Ciencia ficción", "genero-de-la-pelicula/ciencia-ficcion"),
-                Pair("Crimen", "genero-de-la-pelicula/crimen"),
-                Pair("Comedia", "genero-de-la-pelicula/comedia"),
-                Pair("Documental", "genero-de-la-pelicula/documental"),
-                Pair("Drama", "genero-de-la-pelicula/drama"),
-                Pair("Familiar", "genero-de-la-pelicula/familia"),
-                Pair("Fantasía", "genero-de-la-pelicula/fantasia"),
-                Pair("Historia", "genero-de-la-pelicula/historia"),
-                Pair("Música", "genero-de-la-pelicula/musica"),
-                Pair("Misterio", "genero-de-la-pelicula/misterio"),
-                Pair("Terror", "genero-de-la-pelicula/terror"),
-                Pair("Suspenso", "genero-de-la-pelicula/suspense"),
-                Pair("Romance", "genero-de-la-pelicula/romance"),
-                Pair("Dc Comics", "genero-de-la-pelicula/peliculas-de-dc-comics-online-cinecalidad"),
-                Pair("Marvel", "genero-de-la-pelicula/universo-marvel"),
-            ),
-        )
-
-    private open class UriPartFilter(displayName: String, val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
-        fun toUriPart() = vals[state].second
+    private fun releasesUrl(page: Int): HttpUrl {
+        val year = Calendar.getInstance().get(Calendar.YEAR)
+        return listingUrl("fecha-de-lanzamiento/$year", page)
     }
+
+    private suspend fun animesPage(url: HttpUrl): AnimesPage {
+        val document = client.get(url).useAsJsoup()
+        val animes = document.select("article.item[data-cf] .custom").mapNotNull(::animeFromElement)
+        val hasNextPage = document.selectFirst(".nextpostslink") != null
+        return AnimesPage(animes, hasNextPage)
+    }
+
+    private fun animeFromElement(element: Element): SAnime? {
+        val link = element.selectFirst("a[href]") ?: return null
+        val img = element.selectFirst("img")
+        return SAnime.create().apply {
+            setUrlWithoutDomain(link.absUrl("href"))
+            title = img?.attr("alt")?.takeIf(String::isNotBlank)
+                ?: element.selectFirst(".in_title")?.text()
+                ?: return null
+            thumbnail_url = img?.imageUrl()
+        }
+    }
+
+    private suspend fun featuredAnimes(): AnimesPage {
+        val document = client.get(listingUrl(null, 1)).useAsJsoup()
+        val animes = document.select(".destacados-widget a[href]").map { link ->
+            SAnime.create().apply {
+                setUrlWithoutDomain(link.absUrl("href"))
+                title = link.attr("title")
+                thumbnail_url = link.selectFirst("img")?.imageUrl()
+            }
+        }.filter { it.title.isNotBlank() }
+        return AnimesPage(animes, false)
+    }
+
+    // Lazy images keep a placeholder data uri in src and the real one in data-src.
+    private fun Element.imageUrl(): String? = absUrl("data-src").ifEmpty { absUrl("src") }
+        .takeIf { it.startsWith("http") }
 
     // =========================== Anime Details ============================
+
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
         episodes: List<SEpisode>,
@@ -181,151 +140,179 @@ abstract class CineCalidad :
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-        client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
-            val document = response.asJsoup()
-            return SAnimeUpdate(
-                anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
-                episodes = if (fetchEpisodes) episodesParse(document) else episodes,
-            )
-        }
+        val document = client.get(getAnimeUrl(anime), CacheControl.FORCE_NETWORK).useAsJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document, anime) else anime,
+            episodes = if (fetchEpisodes) episodeListParse(document, anime) else episodes,
+        )
     }
 
-    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
-        thumbnail_url = document.selectFirst(".single_left table img")?.attr("data-src")
-        description = document.select(".single_left table p").text().removeSurrounding("\"").substringBefore("Títulos:")
-        status = SAnime.UNKNOWN
-        document.select(".single_left table p > span").map { it.text() }.forEach { textContent ->
-            when {
-                "Género" in textContent -> genre = textContent.replace("Género:", "").trim().split(", ").joinToString { it }
-                "Creador" in textContent -> author = textContent.replace("Creador:", "").trim().split(", ").firstOrNull()
-                "Elenco" in textContent -> artist = textContent.replace("Elenco:", "").trim().split(", ").firstOrNull()
-            }
+    private fun animeDetailsParse(document: Document, anime: SAnime): SAnime = SAnime.create().apply {
+        url = anime.url
+        title = document.selectFirst(".single_left h1")?.text()?.takeIf(String::isNotEmpty) ?: anime.title
+        thumbnail_url = document.selectFirst(".single_left table img")?.imageUrl() ?: anime.thumbnail_url
+        description = document.select(".single_left table p").text()
+            .substringBefore("Títulos:")
+            .removeSurrounding("\"")
+            .trim()
+            .takeIf(String::isNotEmpty)
+        genre = document.info("Género")
+        author = document.info("Director") ?: document.info("Creador")
+        artist = document.info("Elenco")?.substringBefore(",")
+        if (anime.isMovie()) {
+            status = SAnime.COMPLETED
+            update_strategy = AnimeUpdateStrategy.ONLY_FETCH_ONCE
+        } else {
+            status = SAnime.UNKNOWN
         }
+        initialized = true
     }
+
+    private fun Document.info(label: String): String? = select(".single_left span:has(> strong)")
+        .map { it.text() }
+        .firstOrNull { it.startsWith("$label:") }
+        ?.substringAfter(":")
+        ?.trim()
+        ?.takeIf(String::isNotEmpty)
+
+    private fun SAnime.isMovie() = url.contains("/ver-pelicula/")
 
     // ============================== Episodes ==============================
-    private fun episodesParse(document: Document): List<SEpisode> = if (document.location().contains("ver-pelicula")) {
-        listOf(
-            SEpisode.create().apply {
-                name = "PELÍCULA"
-                episode_number = 1f
-                setUrlWithoutDomain(document.location())
-            },
-        )
-    } else {
-        document.select(".mark-1").mapIndexed { idx, it ->
-            val epLink = it.select(".episodiotitle a").attr("href")
-            val epName = it.select(".episodiotitle a").text()
-            val nameSeasonEpisode = it.select(".numerando").text()
-            val matchResult = REGEX_EPISODE_NAME.matchEntire(nameSeasonEpisode)
 
-            val episodeName = if (matchResult != null) {
-                val season = matchResult.groups[1]?.value
-                val episode = matchResult.groups[2]?.value
-                "T$season - E$episode - $epName"
-            } else {
-                "$nameSeasonEpisode $epName"
-            }
+    private fun episodeListParse(document: Document, anime: SAnime): List<SEpisode> {
+        if (anime.isMovie()) {
+            return listOf(
+                SEpisode.create().apply {
+                    setUrlWithoutDomain(document.location())
+                    name = "Película"
+                    episode_number = 1F
+                },
+            )
+        }
 
+        return document.select("ul.episodios li").mapIndexedNotNull { index, element ->
+            val link = element.selectFirst(".episodiotitle a[href]") ?: return@mapIndexedNotNull null
+            val numbering = element.selectFirst(".numerando")?.text().orEmpty()
             SEpisode.create().apply {
-                name = episodeName
-                episode_number = idx + 1f
-                setUrlWithoutDomain(epLink)
+                setUrlWithoutDomain(link.absUrl("href"))
+                name = EPISODE_REGEX.matchEntire(numbering)?.destructured
+                    ?.let { (season, episode) -> "T$season - E$episode - ${link.text()}" }
+                    ?: "$numbering ${link.text()}".trim()
+                episode_number = (index + 1).toFloat()
             }
         }.reversed()
     }
 
     // ============================ Video Links =============================
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
 
-    private fun videoParse(response: Response): List<Video> {
-        val document = response.asJsoup()
-        return document.select("#playeroptionsul li").catchingFlatMapBlocking {
-            val link = it.attr("data-option")
-            serverVideoResolver(link)
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
+        return document.select("#playeroptionsul li[data-option]")
+            .filterNot { it.hasClass("dooplay_player_option_trailer") }
+            .mapNotNull { option ->
+                val url = option.attr("data-option").takeIf { it.startsWith("http") }
+                    ?: return@mapNotNull null
+                Hoster(
+                    hosterUrl = url,
+                    hosterName = option.ownText().ifEmpty { url.toHttpUrl().host },
+                )
+            }
+    }
+
+    private val vimeosExtractor by lazy { VimeosExtractor(client, headers) }
+    private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val okruExtractor by lazy { OkruExtractor(client) }
+    private val filemoonExtractor by lazy { FilemoonExtractor(client) }
+    private val uqloadExtractor by lazy { UqloadExtractor(client) }
+    private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
+    private val streamWishExtractor by lazy {
+        val streamWishHeaders = headers.newBuilder()
+            .set("Origin", "https://streamwish.to")
+            .set("Referer", "https://streamwish.to/")
+            .build()
+        StreamWishExtractor(client, streamWishHeaders)
+    }
+    private val doodExtractor by lazy { DoodExtractor(client) }
+    private val streamlareExtractor by lazy { StreamlareExtractor(client) }
+    private val yourUploadExtractor by lazy { YourUploadExtractor(client) }
+    private val burstCloudExtractor by lazy { BurstCloudExtractor(client) }
+    private val fastreamExtractor by lazy { FastreamExtractor(client, headers) }
+    private val upstreamExtractor by lazy { UpstreamExtractor(client) }
+    private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
+    private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
+    private val goodStreamExtractor by lazy { GoodStreamExtractor(client, headers) }
+    private val mixDropExtractor by lazy { MixDropExtractor(client) }
+    private val vudeoExtractor by lazy { VudeoExtractor(client) }
+    private val universalExtractor by lazy { UniversalExtractor(client) }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        val url = hoster.hosterUrl
+        val name = hoster.hosterName
+        val host = url.toHttpUrl().host.lowercase()
+        when {
+            "vimeos" in host -> vimeosExtractor.videosFromUrl(url, referer = "$baseUrl/", prefix = name)
+
+            "voe" in host -> voeExtractor.videosFromUrl(url, prefix = "$name:")
+
+            "ok.ru" in host || "okru" in host -> okruExtractor.videosFromUrl(url, prefix = "$name:")
+
+            "filemoon" in host || "moonplayer" in host -> {
+                val origin = "https://${url.toHttpUrl().host}"
+                val filemoonHeaders = headers.newBuilder()
+                    .set("Origin", origin)
+                    .set("Referer", "$origin/")
+                    .build()
+                filemoonExtractor.videosFromUrl(url, prefix = "$name:", headers = filemoonHeaders)
+            }
+
+            "uqload" in host -> uqloadExtractor.videosFromUrl(url)
+
+            "mp4upload" in host -> mp4uploadExtractor.videosFromUrl(url, headers)
+
+            "wish" in host -> streamWishExtractor.videosFromUrl(url, videoNameGen = { "$name:$it" })
+
+            "dood" in host || "ds2play" in host ->
+                doodExtractor.videosFromUrl(url.replace("https://doodstream.com/e/", "https://dood.to/e/"), name)
+
+            "streamlare" in host -> streamlareExtractor.videosFromUrl(url)
+
+            "yourupload" in host -> yourUploadExtractor.videoFromUrl(url, headers = headers)
+
+            "burst" in host -> burstCloudExtractor.videoFromUrl(url, headers = headers)
+
+            "fastream" in host -> fastreamExtractor.videosFromUrl(url, prefix = "$name:")
+
+            "upstream" in host -> upstreamExtractor.videosFromUrl(url)
+
+            "streamtape" in host || "stape" in host -> streamTapeExtractor.videosFromUrl(url, quality = name)
+
+            "mixdrop" in host -> mixDropExtractor.videosFromUrl(url, prefix = "$name:")
+
+            "vudeo" in host -> vudeoExtractor.videosFromUrl(url)
+
+            listOf("vidhide", "streamhide", "guccihide", "streamvid", "ahvsh").any { it in host } ->
+                vidHideExtractor.videosFromUrl(url)
+
+            "goodstream" in host -> goodStreamExtractor.videosFromUrl(url, name = "$name: ")
+
+            else -> universalExtractor.videosFromUrl(url, headers, prefix = name)
         }
     }
 
-    private suspend fun serverVideoResolver(url: String): List<Video> {
-        val embedUrl = url.lowercase()
-        return when {
-            embedUrl.contains("voe") -> VoeExtractor(client, headers).videosFromUrl(url)
-
-            embedUrl.contains("ok.ru") || embedUrl.contains("okru") -> OkruExtractor(client).videosFromUrl(url)
-
-            embedUrl.contains("filemoon") || embedUrl.contains("moonplayer") -> {
-                val vidHeaders = headers.newBuilder()
-                    .add("Origin", "https://${url.toHttpUrl().host}")
-                    .add("Referer", "https://${url.toHttpUrl().host}/")
-                    .build()
-                FilemoonExtractor(client).videosFromUrl(url, prefix = "Filemoon:", headers = vidHeaders)
-            }
-
-            !embedUrl.contains("disable") && (embedUrl.contains("amazon") || embedUrl.contains("amz")) -> {
-                val body = client.newCall(GET(url)).awaitSuccess().useAsJsoup()
-                if (body.select("script:containsData(var shareId)").toString().isNotBlank()) {
-                    val shareId = body.selectFirst("script:containsData(var shareId)")!!.data()
-                        .substringAfter("shareId = \"").substringBefore("\"")
-                    val amazonApiJson = client.newCall(GET("https://www.amazon.com/drive/v1/shares/$shareId?resourceVersion=V2&ContentType=JSON&asset=ALL"))
-                        .awaitSuccess().useAsJsoup()
-                    val epId = amazonApiJson.toString().substringAfter("\"id\":\"").substringBefore("\"")
-                    val amazonApi =
-                        client.newCall(GET("https://www.amazon.com/drive/v1/nodes/$epId/children?resourceVersion=V2&ContentType=JSON&limit=200&sort=%5B%22kind+DESC%22%2C+%22modifiedDate+DESC%22%5D&asset=ALL&tempLink=true&shareId=$shareId"))
-                            .awaitSuccess().useAsJsoup()
-                    val videoUrl = amazonApi.toString().substringAfter("\"FOLDER\":").substringAfter("tempLink\":\"").substringBefore("\"")
-                    listOf(Video(videoUrl = videoUrl, videoTitle = "Amazon"))
-                } else {
-                    emptyList()
-                }
-            }
-
-            embedUrl.contains("uqload") -> UqloadExtractor(client).videosFromUrl(url)
-
-            embedUrl.contains("mp4upload") -> Mp4uploadExtractor(client).videosFromUrl(url, headers)
-
-            embedUrl.contains("wishembed") || embedUrl.contains("streamwish") || embedUrl.contains("strwish") || embedUrl.contains("wish") || embedUrl.contains("wishfast") -> {
-                val docHeaders = headers.newBuilder()
-                    .add("Origin", "https://streamwish.to")
-                    .add("Referer", "https://streamwish.to/")
-                    .build()
-                StreamWishExtractor(client, docHeaders).videosFromUrl(url, videoNameGen = { "StreamWish:$it" })
-            }
-
-            embedUrl.contains("doodstream") || embedUrl.contains("dood.") || embedUrl.contains("ds2play") || embedUrl.contains("doods.") -> {
-                DoodExtractor(client).videosFromUrl(url.replace("https://doodstream.com/e/", "https://dood.to/e/"), "DoodStream")
-            }
-
-            embedUrl.contains("streamlare") -> StreamlareExtractor(client).videosFromUrl(url)
-
-            embedUrl.contains("yourupload") || embedUrl.contains("upload") -> YourUploadExtractor(client).videoFromUrl(url, headers = headers)
-
-            embedUrl.contains("burstcloud") || embedUrl.contains("burst") -> BurstCloudExtractor(client).videoFromUrl(url, headers = headers)
-
-            embedUrl.contains("fastream") -> FastreamExtractor(client, headers).videosFromUrl(url, prefix = "Fastream:")
-
-            embedUrl.contains("upstream") -> UpstreamExtractor(client).videosFromUrl(url)
-
-            embedUrl.contains("streamtape") || embedUrl.contains("stp") || embedUrl.contains("stape") -> listOf(StreamTapeExtractor(client).videoFromUrl(url, quality = "StreamTape")!!)
-
-            embedUrl.contains("ahvsh") || embedUrl.contains("streamhide") || embedUrl.contains("guccihide") || embedUrl.contains("streamvid") || embedUrl.contains("vidhide") -> VidHideExtractor(client, headers).videosFromUrl(url)
-
-            embedUrl.contains("goodstream") -> GoodStreamExtractor(client, headers).videosFromUrl(url, name = "GoodStream: ")
-
-            else -> UniversalExtractor(client).videosFromUrl(url, headers)
-        }
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        return sortedByDescending { it.hosterName.contains(server, true) }
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
-        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
-        return this.sortedWith(
-            compareBy(
-                { it.videoTitle.contains(server, true) },
-                { it.videoTitle.contains(quality) },
-                { Regex("""(\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
-            ),
-        ).reversed()
+        return sortedWith(
+            compareByDescending<Video> { it.videoTitle.contains(quality) }
+                .thenByDescending { QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+        )
     }
+
+    // ============================= Preferences =============================
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         ListPreference(screen.context).apply {
@@ -335,13 +322,6 @@ abstract class CineCalidad :
             entryValues = SERVER_LIST
             setDefaultValue(PREF_SERVER_DEFAULT)
             summary = "%s"
-
-            setOnPreferenceChangeListener { _, newValue ->
-                val selected = newValue as String
-                val index = findIndexOfValue(selected)
-                val entry = entryValues[index] as String
-                preferences.edit().putString(key, entry).commit()
-            }
         }.also(screen::addPreference)
 
         ListPreference(screen.context).apply {
@@ -351,13 +331,22 @@ abstract class CineCalidad :
             entryValues = QUALITY_LIST
             setDefaultValue(PREF_QUALITY_DEFAULT)
             summary = "%s"
-
-            setOnPreferenceChangeListener { _, newValue ->
-                val selected = newValue as String
-                val index = findIndexOfValue(selected)
-                val entry = entryValues[index] as String
-                preferences.edit().putString(key, entry).commit()
-            }
         }.also(screen::addPreference)
+    }
+
+    companion object {
+        private val EPISODE_REGEX = Regex("""^S(\d+)-E(\d+)$""")
+        private val QUALITY_REGEX = Regex("""(\d+)p""")
+
+        private const val PREF_QUALITY_KEY = "preferred_quality"
+        private const val PREF_QUALITY_DEFAULT = "1080"
+        private val QUALITY_LIST = arrayOf("1080", "720", "480", "360")
+
+        private const val PREF_SERVER_KEY = "preferred_server"
+        private const val PREF_SERVER_DEFAULT = "Vimeos"
+        private val SERVER_LIST = arrayOf(
+            "Vimeos", "Videoapp", "Voe", "Filemoon", "StreamWish", "Doodstream", "Okru",
+            "Mp4Upload", "YourUpload", "BurstCloud", "Upstream", "StreamTape", "Fastream", "Streamlare",
+        )
     }
 }

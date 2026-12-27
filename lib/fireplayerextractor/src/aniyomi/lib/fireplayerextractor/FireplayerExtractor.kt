@@ -2,63 +2,102 @@ package aniyomi.lib.fireplayerextractor
 
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.util.asJsoup
-import keiyoushi.lib.jsunpacker.JsUnpacker
+import keiyoushi.network.post
+import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 
+/**
+ * FirePlayer embeds (`/video/<hash>`), such as play.zephyrix.org and ravok.buzz. Their `getVideo`
+ * endpoint takes the site that embeds the player as `r`, which some hosts have checked, so pass it as
+ * `siteUrl`. The returned master playlist carries every dubbed audio track.
+ */
 class FireplayerExtractor(
     private val client: OkHttpClient,
-    private val defaultHost: String? = null,
+    private val headers: Headers,
 ) {
-    fun videosFromUrl(
-        url: String,
-        videoNameGen: (String) -> String = { quality -> quality },
-        videoHost: String? = null,
-    ): List<Video> {
-        val host = videoHost ?: defaultHost ?: "https://${url.toHttpUrl().host}"
+    // PlaylistUtils lists any response without variants as a video, error pages included,
+    // so the response it parses is checked on its own client
+    private val playlistUtils by lazy {
+        val playlistClient = client.newBuilder().addInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            val isPlaylist = response.isSuccessful &&
+                response.peekBody(PLAYLIST_PEEK_BYTES).string().trimStart().startsWith("#EXTM3U")
+            if (!isPlaylist) {
+                response.close()
+                throw IOException("Not an HLS playlist (HTTP ${response.code}): ${chain.request().url}")
+            }
+            response
+        }.build()
+        PlaylistUtils(playlistClient, headers)
+    }
 
-        val headers = Headers.Builder()
+    suspend fun videosFromUrl(url: String, siteUrl: String, prefix: String = ""): List<Video> {
+        val httpUrl = url.toHttpUrl()
+        val origin = "${httpUrl.scheme}://${httpUrl.host}"
+        val hash = httpUrl.pathSegments.last { it.isNotEmpty() }
+
+        val requestHeaders = headers.newBuilder()
             .set("X-Requested-With", "XMLHttpRequest")
-            .set("Referer", host)
-            .set("Origin", "https://${host.toHttpUrl().host}")
-            .set("X-Requested-With", "XMLHttpRequest")
+            .set("Origin", origin)
+            .set("Referer", url)
             .build()
+        val body = FormBody.Builder()
+            .add("hash", hash)
+            .add("r", siteUrl)
+            .build()
+        val data = client.post("$origin/player/index.php?data=$hash&do=getVideo", requestHeaders, body)
+            .parseAs<VideoDto>()
 
-        var id = url.substringAfterLast("/")
+        // videoSource (master.txt) lists the audio renditions, securedLink may not; it is the fallback
+        val playlistUrls = listOfNotNull(data.videoSource, data.securedLink)
+            .filter(String::isNotBlank)
+            .mapNotNull { httpUrl.resolve(it)?.toString() }
+            .distinct()
 
-        if (id.length < 32) {
-            val doc = client.newCall(GET(url, headers)).execute().asJsoup()
-
-            val script =
-                doc.selectFirst("script:containsData(eval):containsData(p,a,c,k,e,d)")?.data()
-                    ?.replace(Regex("[\\u00E0-\\u00FC]"), "-") // Fix a bug in JsUnpacker with accents
-                    ?.let(JsUnpacker::unpackAndCombine)
-                    ?: doc.selectFirst("script:containsData(FirePlayer)")?.data()
-
-            if (script?.contains("FirePlayer(") == true) {
-                id = script.substringAfter("FirePlayer(\"").substringBefore('"')
+        val streamHeaders = headers.newBuilder().set("Referer", "$origin/").build()
+        var error: Exception? = null
+        for (playlistUrl in playlistUrls) {
+            try {
+                val videos = withContext(Dispatchers.IO) {
+                    playlistUtils.extractFromHls(
+                        playlistUrl = playlistUrl,
+                        referer = "$origin/",
+                        masterHeaders = streamHeaders,
+                        videoHeaders = streamHeaders,
+                        videoNameGen = { quality -> "$prefix$quality" },
+                    )
+                }
+                // A master whose variants are all audio-only yields nothing: try the next link
+                if (videos.isNotEmpty()) return videos
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = error ?: e
             }
         }
+        error?.let { throw it }
+        return emptyList()
+    }
 
-        val postUrl = "$host/player/index.php?data=$id&do=getVideo"
-        val body = FormBody.Builder()
-            .add("hash", id)
-            .add("r", "")
-            .build()
+    @Serializable
+    private class VideoDto(
+        val videoSource: String? = null,
+        val securedLink: String? = null,
+    )
 
-        val masterUrl = client.newCall(POST(postUrl, headers, body = body)).execute()
-            .body.string()
-            .substringAfter("securedLink\":\"")
-            .substringBefore('"')
-            .replace("\\", "")
+    companion object {
+        private const val PLAYLIST_PEEK_BYTES = 1024L
+        private val HASH_REGEX = Regex("""^/video/[a-f0-9]{32}/?$""")
 
-        val playlistUtils = PlaylistUtils(client, headers)
-
-        return playlistUtils.extractFromHls(masterUrl, videoNameGen = videoNameGen)
+        fun isFireplayerUrl(url: String): Boolean = url.toHttpUrlOrNull()?.encodedPath?.let(HASH_REGEX::matches) == true
     }
 }

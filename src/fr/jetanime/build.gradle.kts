@@ -18,6 +18,7 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:unpacker"))
     implementation(project(":lib:playlistutils"))
 }

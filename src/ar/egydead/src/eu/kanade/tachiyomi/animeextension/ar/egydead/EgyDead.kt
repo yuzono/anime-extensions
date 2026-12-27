@@ -30,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -286,7 +287,7 @@ abstract class EgyDead :
         Server.VIDHIDE -> vidHideExtractor.videosFromUrl(url) { "$prefix$it" }
 
         Server.FILEMOON -> withContext(Dispatchers.IO) {
-            filemoonExtractor.videosFromUrl(url, prefix, filemoonHeaders, "$baseUrl/")
+            filemoonExtractor.videosFromUrl(url.toEmbedUrl(), prefix, filemoonHeaders, "$baseUrl/")
         }
 
         Server.VOE -> withContext(Dispatchers.IO) {
@@ -320,6 +321,13 @@ abstract class EgyDead :
         UQLOAD("Uqload"),
         STREAMHIDE("StreamHide"),
         MIRROR("Mirror"),
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     // The site's server names outlive its hosts, so match either

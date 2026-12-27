@@ -21,6 +21,9 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.toJsonRequestBody
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
 import okhttp3.FormBody
@@ -151,13 +154,13 @@ abstract class Fojik :
     // ============================== Episodes ==============================
 
     // The links page gets a new url on every visit, so episodes keep the title's url and
-    // name their season in the fragment.
+    // name their season or episode in the fragment.
     private suspend fun episodeListParse(document: Document, anime: SAnime): List<SEpisode> {
         val index = fetchIndexPage(document) ?: return emptyList()
         val links = parseIndexLinks(index)
         if (links.isEmpty()) return emptyList()
-        val seasons = links.mapNotNull { it.season }.distinct()
-        if (seasons.isEmpty()) {
+        val keyed = links.filter { it.key != null }.distinctBy { it.key!!.lowercase() }
+        if (keyed.isEmpty()) {
             return listOf(
                 SEpisode.create().apply {
                     url = anime.url
@@ -166,12 +169,13 @@ abstract class Fojik :
                 },
             )
         }
-        return seasons.mapIndexed { idx, season ->
+        return keyed.mapIndexed { idx, link ->
             SEpisode.create().apply {
-                val seasonUrl = (baseUrl + anime.url).toHttpUrl().newBuilder().fragment(season).build()
-                url = "${seasonUrl.encodedPath}#${seasonUrl.encodedFragment}"
-                name = season
-                episode_number = NUMBER_REGEX.find(season)?.value?.toFloatOrNull() ?: (idx + 1).toFloat()
+                val key = link.key!!
+                val episodeUrl = (baseUrl + anime.url).toHttpUrl().newBuilder().fragment(key).build()
+                url = "${episodeUrl.encodedPath}#${episodeUrl.encodedFragment}"
+                name = key
+                episode_number = NUMBER_REGEX.find(link.episode ?: link.season!!)?.value?.toFloatOrNull() ?: (idx + 1).toFloat()
             }
         }.reversed()
     }
@@ -180,18 +184,21 @@ abstract class Fojik :
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val url = (baseUrl + episode.url).toHttpUrl()
-        val season = url.fragment
+        val key = url.fragment
         val page = client.get(url.newBuilder().fragment(null).build()).asJsoup()
         val index = fetchIndexPage(page) ?: return emptyList()
-        val links = parseIndexLinks(index).filter { season == null || it.season.equals(season, ignoreCase = true) }
-
-        // Season links are usually whole-season packs, whose files are only known once the link is resolved.
-        if (season != null) {
-            return links.map { link ->
-                Hoster(hosterName = "${link.server} - ${link.label}", internalData = link.href)
-            }
+        val allLinks = parseIndexLinks(index)
+        val links = if (key == null) {
+            allLinks.filter { it.key == null }.ifEmpty { allLinks.filterNot { it.isPack } }
+        } else {
+            allLinks.filter { it.key.equals(key, ignoreCase = true) }
+                // Episodes listed before keys named their season were keyed by their last heading only.
+                .ifEmpty { allLinks.filter { (it.episode ?: it.season).equals(key, ignoreCase = true) } }
         }
 
+        if (key != null && links.any { it.isPack }) return packHosters(links)
+
+        // Anikku only starts, or falls back to, a video that is not resolved yet when it is marked preferred.
         return links.groupBy { it.server }.map { (server, serverLinks) ->
             Hoster(
                 hosterName = server,
@@ -199,6 +206,7 @@ abstract class Fojik :
                     Video(
                         videoTitle = "$server - ${link.label}",
                         resolution = link.resolution,
+                        preferred = true,
                         internalData = link.href,
                         initialized = false,
                     )
@@ -207,33 +215,56 @@ abstract class Fojik :
         }
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        hoster.videoList?.let { return it }
-        val fileUrl = resolveGo2Link(hoster.internalData)
-        if (fileUrl.encodedPath == "/url") {
-            val target = redirectTarget(fileUrl.newBuilder().encodedPath("/embed").build(), fileUrl) ?: return emptyList()
-            if (target.encodedPath == ALBUM_PATH) return fetchAlbum(target)
-            if (target.isArchive()) return emptyList()
-            return listOf(hoster.toVideo(target.toString(), pageHeaders))
+    /** Season packs are resolved here, as only their link tells whether they are a playable file, an album or an archive. */
+    private suspend fun packHosters(links: List<IndexLink>): List<Hoster> {
+        val results = coroutineScope {
+            links.map { link ->
+                async {
+                    try {
+                        Hoster(hosterName = "${link.server} - ${link.label}", videoList = packVideos(link))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        e
+                    }
+                }
+            }.awaitAll()
         }
-        val (url, headers) = resolveFile(fileUrl) ?: return emptyList()
-        return listOf(hoster.toVideo(url, headers))
+        val hosters = results.filterIsInstance<Hoster>().filter { !it.videoList.isNullOrEmpty() }
+        if (hosters.isEmpty() && results.any { it is ArchiveException }) {
+            throw Exception("Only .zip season packs are available here, which can't be played")
+        }
+        return hosters
     }
 
-    private fun Hoster.toVideo(url: String, headers: Headers) = Video(
-        videoUrl = url,
-        videoTitle = hosterName,
-        resolution = resolutionOf(hosterName),
-        headers = headers,
-        initialized = true,
-    )
+    private suspend fun packVideos(link: IndexLink): List<Video> {
+        val fileUrl = resolveGo2Link(link.href)
+        val (url, headers) = if (fileUrl.encodedPath == "/url") {
+            val target = redirectTarget(fileUrl.newBuilder().encodedPath("/embed").build(), fileUrl) ?: return emptyList()
+            if (target.encodedPath == ALBUM_PATH) return fetchAlbum(target)
+            target.checkNotArchive().toString() to pageHeaders
+        } else {
+            resolveFile(fileUrl) ?: return emptyList()
+        }
+        return listOf(
+            Video(
+                videoUrl = url,
+                videoTitle = "${link.server} - ${link.label}",
+                resolution = link.resolution,
+                headers = headers,
+                initialized = true,
+            ),
+        )
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
     override suspend fun fetchResolvedVideo(video: Video): Video? {
         if (video.initialized) return video
         val target = video.internalData.toHttpUrlOrNull() ?: return null
         val (url, headers) = catching {
             if (target.encodedPath == ALBUM_FILE_PATH) {
-                redirectTarget(target, target)?.takeUnless { it.isArchive() }?.let { it.toString() to pageHeaders }
+                redirectTarget(target, target)?.let { it.checkNotArchive().toString() to pageHeaders }
             } else {
                 resolveFile(resolveGo2Link(video.internalData))
             }
@@ -287,13 +318,21 @@ abstract class Fojik :
     private fun parseIndexLinks(index: Document): List<IndexLink> {
         val content = index.selectFirst(".entry-content, .site-content") ?: return emptyList()
         var season: String? = null
+        var episode: String? = null
         val links = mutableListOf<IndexLink>()
         for (element in content.select("*")) {
-            if (element.tagName() in HEADER_TAGS) {
+            // A link's own line is not a heading: it would carry its episode over to the lines below it.
+            if (element.tagName() in HEADER_TAGS && element.selectFirst("a[href*=go2.php]") == null) {
                 val text = element.text()
-                val lower = text.lowercase()
-                if (text.length < 50 && HEADER_PREFIXES.any(lower::startsWith)) {
-                    season = seasonKey(text.substringBefore(" : "))
+                if (text.length < 50) {
+                    val heading = headingKey(text.substringBefore(" : "))
+                    when {
+                        heading.isSeason() -> {
+                            season = heading
+                            episode = null
+                        }
+                        heading.isEpisode() -> episode = heading
+                    }
                 }
             }
 
@@ -303,9 +342,11 @@ abstract class Fojik :
 
             val line = element.parents().firstOrNull { it.tagName() in LINE_TAGS }?.text().orEmpty()
             val label = line.substringBefore(":").trim().ifEmpty { element.text() }
+            // A line labelled like "Epi 1" or "Season 2" is an episode or season of its own.
+            val labelKey = headingKey(label)
             links += IndexLink(
-                // Without season headings, a line labelled like "Epi 1-12" is an episode of its own.
-                season = season ?: label.takeIf { HEADER_PREFIXES.any(label.lowercase()::startsWith) }?.let(::seasonKey),
+                season = season ?: labelKey.takeIf { it.isSeason() },
+                episode = episode ?: labelKey.takeIf { it.isEpisode() },
                 server = element.text().filter(Char::isLetterOrDigit).ifEmpty { "Server" },
                 label = label,
                 resolution = resolutionOf(label),
@@ -315,8 +356,12 @@ abstract class Fojik :
         return links
     }
 
-    // Seasons name episode urls, so leave out the file size, which changes when a file is uploaded again.
-    private fun seasonKey(text: String) = text.replace(SIZE_REGEX, "").trim()
+    // Headings name episode urls, so leave out the file size, which changes when a file is uploaded again.
+    private fun headingKey(text: String) = text.replace(SIZE_REGEX, "").trim()
+
+    private fun String.isSeason() = startsWith("season", ignoreCase = true)
+
+    private fun String.isEpisode() = EPISODE_PREFIXES.any { startsWith(it, ignoreCase = true) }
 
     private fun String.isVideoLink() = contains("go2.php")
 
@@ -340,8 +385,8 @@ abstract class Fojik :
     private suspend fun resolveFile(fileUrl: HttpUrl): Pair<String, Headers>? = when {
         fileUrl.encodedPath == "/url" ->
             redirectTarget(fileUrl.newBuilder().encodedPath("/embed").build(), fileUrl)
-                ?.takeUnless { it.isArchive() || it.encodedPath == ALBUM_PATH }
-                ?.let { it.toString() to pageHeaders }
+                ?.takeUnless { it.encodedPath == ALBUM_PATH }
+                ?.let { it.checkNotArchive().toString() to pageHeaders }
         fileUrl.host.endsWith(SHAREPOINT_HOST) -> sharePointDownload(fileUrl)
         else -> cloudDownloadLink(fileUrl)?.let { it to pageHeaders }
     }
@@ -357,20 +402,21 @@ abstract class Fojik :
     /** Lists the files of a season pack; each one is handed out by a redirect from its own link. */
     private suspend fun fetchAlbum(albumUrl: HttpUrl): List<Video> {
         val page = client.get(albumUrl, pageHeaders, CacheControl.FORCE_NETWORK).asJsoup()
-        return page.select("div.file-card").mapNotNull { card ->
+        val files = page.select("div.file-card").mapNotNull { card ->
             val link = card.selectFirst("a.file-dl-link")?.absUrl("href")?.ifEmpty { null } ?: return@mapNotNull null
             val name = card.selectFirst(".file-title")?.text().orEmpty()
             if (name.isEmpty() || ARCHIVE_REGEX.containsMatchIn(name)) return@mapNotNull null
             Video(videoTitle = name, resolution = resolutionOf(name), internalData = link, initialized = false)
         }
+        // Only the first file is preferred: the others are the pack's other episodes, not fallbacks for it.
+        return files.mapIndexed { idx, video -> if (idx == 0) video.copy(preferred = true) else video }
     }
 
     /** SharePoint shares download with `download=1`, behind a redirect that sets the session cookie. */
     private suspend fun sharePointDownload(shareUrl: HttpUrl): Pair<String, Headers>? {
         val downloadUrl = shareUrl.newBuilder().setQueryParameter("download", "1").build()
         return noRedirectClient.get(downloadUrl, pageHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { response ->
-            val target = response.header("Location")?.let(downloadUrl::resolve) ?: return null
-            if (target.isArchive()) return null
+            val target = response.header("Location")?.let(downloadUrl::resolve)?.checkNotArchive() ?: return null
             val cookies = response.headers("Set-Cookie").joinToString("; ") { it.substringBefore(";") }
             val headers = pageHeaders.newBuilder().apply { if (cookies.isNotEmpty()) set("Cookie", cookies) }.build()
             target.toString() to headers
@@ -379,15 +425,17 @@ abstract class Fojik :
 
     private fun HttpUrl.isArchive() = ARCHIVE_REGEX.containsMatchIn(encodedPath)
 
+    private fun HttpUrl.checkNotArchive(): HttpUrl = if (isArchive()) throw ArchiveException() else this
+
     private suspend fun cloudDownloadLink(fileUrl: HttpUrl): String? {
         // The first request starts the session the download form needs.
         client.get(fileUrl, pageHeaders, CacheControl.FORCE_NETWORK).close()
         val headers = pageHeaders.newBuilder().set("Referer", fileUrl.toString()).build()
         val body = FormBody.Builder().add("clouddownload", "").build()
         val page = client.post(fileUrl, headers, body).asJsoup()
-        return page.select("a[href*=r2.cloudflarestorage.com]")
-            .map { it.absUrl("href") }
-            .firstOrNull { it.toHttpUrlOrNull()?.isArchive() == false }
+        val links = page.select("a[href*=r2.cloudflarestorage.com]").mapNotNull { it.absUrl("href").toHttpUrlOrNull() }
+        if (links.isNotEmpty() && links.all { it.isArchive() }) throw ArchiveException()
+        return links.firstOrNull()?.toString()
     }
 
     private suspend fun postForm(url: String, referer: String, vararg fields: Pair<String, String>): Document {
@@ -460,11 +508,19 @@ abstract class Fojik :
 
     private class IndexLink(
         val season: String?,
+        val episode: String?,
         val server: String,
         val label: String,
         val resolution: Int?,
         val href: String,
-    )
+    ) {
+        val key = listOfNotNull(season, episode).joinToString(" - ").ifEmpty { null }
+
+        // A whole season, or a range of episodes like "Epi 1-12", that is uploaded as one pack.
+        val isPack = key != null && (episode == null || EPISODE_RANGE_REGEX.containsMatchIn(episode))
+    }
+
+    private class ArchiveException : Exception("Archive")
 
     companion object {
         private const val ANIME_SELECTOR = "div.result-item, article.item:not([id^=post-featured])"
@@ -475,11 +531,12 @@ abstract class Fojik :
         private const val ALBUM_FILE_PATH = "/embed.php"
 
         private val HEADER_TAGS = setOf("span", "p", "strong", "em", "h1", "h2", "h3", "h4", "h5", "h6")
-        private val HEADER_PREFIXES = listOf("season", "epi ", "epi:", "episode")
+        private val EPISODE_PREFIXES = listOf("epi ", "epi:", "episode")
         private val LINE_TAGS = setOf("p", "li", "div", "h1", "h2", "h3", "h4", "h5", "h6")
 
         private val PAGINATION_REGEX = Regex("""Page (\d+) of (\d+)""")
         private val NUMBER_REGEX = Regex("""\d+""")
+        private val EPISODE_RANGE_REGEX = Regex("""\d+\s*(?:-|to)\s*\d+""", RegexOption.IGNORE_CASE)
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE)
         private val HIDDEN_REGEX = Regex("""display:\s*none""")
         private val SIZE_REGEX = Regex("""\s*\[[^\]]*\]""")

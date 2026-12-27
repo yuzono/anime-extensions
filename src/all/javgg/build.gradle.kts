@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "JavGG"
-    versionCode = 25
+    versionCode = 30
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
@@ -19,6 +19,7 @@ yuzono {
 dependencies {
     implementation(project(":lib:okruextractor"))
     implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:vidaraextractor"))
     implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:voeextractor"))
     implementation(project(":lib:youruploadextractor"))

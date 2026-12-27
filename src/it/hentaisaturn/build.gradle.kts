@@ -6,13 +6,22 @@ plugins {
 
 yuzono {
     name = "Hentai Saturn"
-    versionCode = 8
+    versionCode = 9
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
     source {
         name = "HentaiSaturn"
         lang = "it"
-        baseUrl = "https://www.hentaisaturn.tv"
+        baseUrl {
+            mirrors(
+                "https://hentaisaturn.tv",
+                "https://hentaisaturn.com",
+            )
+        }
     }
+}
+
+dependencies {
+    implementation(project(":lib:playlistutils"))
 }

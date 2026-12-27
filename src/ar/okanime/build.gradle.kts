@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Okanime"
-    versionCode = 30
+    versionCode = 32
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimeKhor"
-    versionCode = 24
+    versionCode = 29
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "animestream"
@@ -25,5 +25,6 @@ dependencies {
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:rumbleextractor"))
     implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:vidaraextractor"))
     implementation(project(":lib:vidhideextractor"))
 }

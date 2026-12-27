@@ -1,160 +1,76 @@
 package aniyomi.lib.vkextractor
 
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.await
-import eu.kanade.tachiyomi.network.awaitSuccess
+import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.utils.bodyString
-import keiyoushi.utils.toHex
+import keiyoushi.utils.parseAs
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.OkHttpClient
-import java.security.MessageDigest
 
 class VkExtractor(private val client: OkHttpClient, headers: Headers) {
-    // Credit: https://github.com/skoruppa/docchi-stremio-addon/blob/main/app/players/vk.py
-    private val documentHeaders = headers.newBuilder()
-        .add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-        .add("Accept-Language", "en-US,en;q=0.9")
-        .build()
 
-    private val videoHeaders = headers.newBuilder()
-        .add("Accept", "video/webm,video/ogg,video/*;q=0.9,application/ogg;q=0.7,audio/*;q=0.6,*/*;q=0.5")
+    // Only the user agent comes from the source: its other headers are meant for its own site
+    private val vkHeaders = Headers.Builder()
+        .add("Accept", "*/*")
         .add("Origin", VK_URL)
         .add("Referer", "$VK_URL/")
+        .apply { headers["User-Agent"]?.let { add("User-Agent", it) } }
         .build()
 
+    /**
+     * Resolves a VK embed or video page url the way VK's own embed player does: the embed page
+     * holds a guest token, which `video.getEmbed` needs to list the streams.
+     *
+     * @throws Exception with VK's own message when it refuses the video (private, deleted, ...).
+     */
     suspend fun videosFromUrl(url: String, prefix: String = ""): List<Video> {
-        val videoId = extractVideoId(url) ?: return emptyList()
+        val (ownerId, videoId) = extractVideoId(url) ?: return emptyList()
+        val hash = HASH_REGEX.find(url)?.groupValues?.get(1)
 
-        val apiVideos = getVideosViaApi(videoId)
-        if (apiVideos.isNotEmpty()) {
-            return apiVideos.map {
-                Video(videoUrl = it.url, videoTitle = "${prefix}${it.quality}", headers = videoHeaders)
-            }
+        val embedUrl = buildString {
+            append("$VK_URL/video_ext.php?oid=$ownerId&id=$videoId")
+            if (hash != null) append("&hash=$hash")
         }
+        val embedResponse = client.get(embedUrl, vkHeaders)
+        val token = TOKEN_REGEX.find(embedResponse.bodyString())?.groupValues?.get(1)
+            ?: throw Exception("VK: guest token not found")
 
-        val embedUrl = if (url.contains("video_ext.php")) {
-            url
-        } else {
-            val parts = videoId.split("_")
-            if (parts.size == 2) "$VK_URL/video_ext.php?oid=${parts[0]}&id=${parts[1]}&autoplay=0" else url
-        }
+        // The CDN only serves the kind of browser that asked for the streams. Not every source sets
+        // a user agent, so take the one that was actually sent.
+        val streamHeaders = vkHeaders.newBuilder()
+            .apply { embedResponse.request.header("User-Agent")?.let { set("User-Agent", it) } }
+            .build()
 
-        val htmlContent = handleWafChallenge(embedUrl)
-        return extractVideosFromHtml(htmlContent, prefix)
-    }
-
-    private suspend fun handleWafChallenge(url: String): String {
-        val response = client.newCall(GET(url, documentHeaders)).await()
-        val responseUrl = response.request.url.toString()
-
-        if (responseUrl.contains("429.html") || response.code == 429) {
-            response.close()
-            val cookies = client.cookieJar.loadForRequest(response.request.url)
-            val hash429Cookie = cookies.firstOrNull { it.name == "hash429" }?.value
-
-            if (hash429Cookie != null) {
-                val hash429 = md5(hash429Cookie)
-                val challengeUrl = response.request.url.newBuilder()
-                    .addQueryParameter("key", hash429)
-                    .build()
-                    .toString()
-
-                client.newCall(GET(challengeUrl, documentHeaders)).awaitSuccess().close()
-
-                return client.newCall(GET(url, documentHeaders)).awaitSuccess().bodyString()
-            } else {
-                throw Exception("hash429 cookie not found, cannot bypass WAF")
-            }
-        } else {
-            return response.bodyString()
-        }
-    }
-
-    private suspend fun getVideosViaApi(videoId: String): List<RawVideo> {
         val body = FormBody.Builder()
-            .add("act", "show")
-            .add("al", "1")
-            .add("video", videoId)
+            .add("owner_id", ownerId)
+            .add("video_id", videoId)
+            .add("access_token", token)
+            .apply { if (hash != null) add("hash", hash) }
             .build()
 
-        val apiHeaders = documentHeaders.newBuilder()
-            .add("X-Requested-With", "XMLHttpRequest")
-            .add("Content-Type", "application/x-www-form-urlencoded")
-            .build()
+        val result = client.post(API_URL, streamHeaders, body).parseAs<EmbedResponse>()
+        result.error?.let { throw Exception("VK: ${it.message}") }
 
-        return try {
-            val cleanJson = client.newCall(POST(VK_API_URL, apiHeaders, body)).awaitSuccess()
-                .bodyString()
-                .substringAfter("<!--")
-
-            parseVideoUrls(cleanJson)
-        } catch (_: Exception) {
-            emptyList()
+        return result.response?.video?.mp4Streams().orEmpty().map { (quality, videoUrl) ->
+            Video(videoUrl = videoUrl, videoTitle = "$prefix${quality}p", headers = streamHeaders)
         }
     }
 
-    private fun extractVideosFromHtml(html: String, prefix: String): List<Video> = parseVideoUrls(html).map {
-        Video(videoUrl = it.url, videoTitle = "${prefix}${it.quality}", headers = videoHeaders)
-    }
-
-    private fun parseVideoUrls(text: String): List<RawVideo> {
-        val videos = mutableListOf<RawVideo>()
-        val patterns = listOf(
-            """"url(\d+)":"(.*?)"""".toRegex(),
-            """"mp4_(\d+)":"(.*?)"""".toRegex(),
-        )
-
-        patterns.forEach { regex ->
-            regex.findAll(text).forEach { match ->
-                val quality = match.groupValues[1] + "p"
-                val url = match.groupValues[2].replace("\\/", "/")
-                if (url.startsWith("http")) {
-                    videos.add(RawVideo(url, quality))
-                }
-            }
-        }
-
-//        val hlsRegex = """"hls":"(.*?)"""".toRegex()
-//        hlsRegex.find(text)?.let {
-//            val url = it.groupValues[1].replace("\\/", "/")
-//            videos.add(RawVideo(url, "HLS"))
-//        }
-
-        return videos
-            .distinctBy { it.quality }
-            .sortedByDescending { it.quality.removeSuffix("p").toIntOrNull() ?: 0 }
-    }
-
-    private fun extractVideoId(url: String): String? {
-        val patterns = listOf(
-            "oid=(-?\\d+).*?id=(\\d+)".toRegex(),
-            "video(-?\\d+_\\d+)".toRegex(),
-            "clip(-?\\d+_\\d+)".toRegex(),
-        )
-
-        for (regex in patterns) {
-            val match = regex.find(url) ?: continue
-            return if (match.groupValues.size == 3) {
-                "${match.groupValues[1]}_${match.groupValues[2]}"
-            } else {
-                match.groupValues[1]
-            }
-        }
-        return null
-    }
-
-    private fun md5(input: String): String {
-        val md = MessageDigest.getInstance("MD5")
-        return md.digest(input.toByteArray()).toHex()
-    }
-
-    data class RawVideo(val url: String, val quality: String)
+    private fun extractVideoId(url: String): Pair<String, String>? = VIDEO_ID_REGEXES
+        .firstNotNullOfOrNull { it.find(url) }
+        ?.let { it.groupValues[1] to it.groupValues[2] }
 
     companion object {
         private const val VK_URL = "https://vk.com"
-        private const val VK_API_URL = "https://vk.com/al_video.php?act=show"
+        private const val API_URL = "https://api.vk.com/method/video.getEmbed?v=5.293"
+
+        private val TOKEN_REGEX = Regex(""""access_token":"([^"]+)"""")
+        private val HASH_REGEX = Regex("""\bhash=(\w+)""")
+        private val VIDEO_ID_REGEXES = listOf(
+            Regex("""oid=(-?\d+).*?\bid=(\d+)"""),
+            Regex("""(?:video|clip)(-?\d+)_(\d+)"""),
+        )
     }
 }

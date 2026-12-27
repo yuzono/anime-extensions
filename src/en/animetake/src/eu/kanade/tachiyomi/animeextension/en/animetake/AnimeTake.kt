@@ -4,6 +4,7 @@ import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
+import aniyomi.lib.vidaraextractor.VidaraExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -17,9 +18,6 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parseAs
-import keiyoushi.utils.post
-import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.tryParse
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
@@ -147,6 +145,8 @@ abstract class AnimeTake :
 
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
 
+    private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
+
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val response = client.get(baseUrl + episode.url)
         val document = response.asJsoup()
@@ -193,28 +193,9 @@ abstract class AnimeTake :
             server == "Streamtape" || "streamtape" in embedUrl ->
                 streamTapeExtractor.videosFromUrl(embedUrl)
 
-            server == "Vidara" || "vidara" in embedUrl -> videosFromVidara(embedUrl)
+            server == "Vidara" || "vidara" in embedUrl -> vidaraExtractor.videosFromUrl(embedUrl)
             else -> emptyList()
         }
-    }
-
-    // Vidara embeds (a JWPlayer wrapper) resolve their real stream client-side via a
-    // POST to /api/stream keyed by the embed URL's last path segment ("filecode").
-    // There's no third-party extractor for this host, so we replicate that call.
-    private suspend fun videosFromVidara(embedUrl: String): List<Video> {
-        val embedHttpUrl = embedUrl.toHttpUrl()
-        val filecode = embedHttpUrl.pathSegments.last()
-        val apiUrl = "${embedHttpUrl.scheme}://${embedHttpUrl.host}/api/stream"
-
-        val embedHeaders = headersBuilder()
-            .set("Referer", embedUrl)
-            .set("Origin", "${embedHttpUrl.scheme}://${embedHttpUrl.host}")
-            .build()
-
-        val response = client.post(apiUrl, embedHeaders, VidaraStreamRequestDto(filecode).toJsonRequestBody())
-
-        val dto = response.parseAs<VidaraStreamDto>()
-        return listOf(dto.toVideo(embedHeaders))
     }
 
     private suspend fun resolveEmbed(redirectUrl: String): String? = runCatching {

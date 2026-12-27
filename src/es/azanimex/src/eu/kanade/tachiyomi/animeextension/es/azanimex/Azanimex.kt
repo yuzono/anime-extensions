@@ -1,254 +1,395 @@
 package eu.kanade.tachiyomi.animeextension.es.azanimex
 
-import android.util.Log
+import aniyomi.lib.mediafireextractor.MediaFireExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
-import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
-import kotlinx.serialization.json.Json
+import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonString
+import keiyoushi.utils.tryParse
+import keiyoushi.utils.useAsJsoup
+import okhttp3.CacheControl
+import okhttp3.FormBody
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
+import kotlin.coroutines.cancellation.CancellationException
 
 @Source
 abstract class Azanimex : AniSource() {
 
     override val supportsLatest = false
 
+    private val noRedirectClient: OkHttpClient by lazy {
+        client.newBuilder().followRedirects(false).build()
+    }
+
+    private val mediaFireExtractor by lazy { MediaFireExtractor(client, headers) }
+
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = getSearchAnime(page, "", AnimeFilterList())
 
-    private fun popularRequest(page: Int): Request {
-        val url = if (page > 1) "$baseUrl/?query-22-page=$page" else baseUrl
-        return GET(url)
+    // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val queryUrl = query.toHttpUrlOrNull()
+        if (queryUrl != null) {
+            return AnimesPage(listOf(searchByUrl(queryUrl)), false)
+        }
+
+        val url = baseUrl.toHttpUrl().newBuilder().apply {
+            if (page > 1) addPathSegments("page/$page/")
+            addQueryParameter("s", query.trim())
+            listOfNotNull(
+                filters.firstInstanceOrNull<GenreFilter>(),
+                filters.firstInstanceOrNull<TypeFilter>(),
+                filters.firstInstanceOrNull<VersionFilter>(),
+            ).filter { it.selected.isNotEmpty() }
+                .forEach { addQueryParameter(it.param, it.selected) }
+        }.build()
+
+        val document = client.get(url).useAsJsoup()
+        val animes = document.select("li.wp-block-post").mapNotNull(::animeFromElement)
+        return AnimesPage(animes, document.hasNextPage())
     }
 
-    private fun popularParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
-        val animes = document.select(popularAnimeSelector()).map(::popularAnimeFromElement)
-        val hasNextPage = document.selectFirst(popularAnimeNextPageSelector()) != null
-        return AnimesPage(animes, hasNextPage)
-    }
-
-    private fun popularAnimeSelector(): String = "li.wp-block-post"
-
-    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
-        setUrlWithoutDomain(element.selectFirst("h2.wp-block-post-title a")?.attr("href") ?: "")
-        title =
-            element.selectFirst("h2.wp-block-post-title a")?.text()?.substringBefore("[") ?: ""
-        thumbnail_url =
-            element.selectFirst("figure.wp-block-post-featured-image img")?.attr("data-src")
-
-        val genres = mutableListOf<String>()
-        element.select("div[class*=taxonomy-genero] a").forEach { genres.add(it.text()) }
-        element.select("div[class*=taxonomy-tipo] a")
-            .forEach { genres.add("Tipo: ${it.text()}") }
-        genre = genres.joinToString(", ")
-    }
-
-    private fun popularAnimeNextPageSelector(): String = "a.page-numbers:not(.prev):not(.next)"
-
-    // ============================== Episodes ==============================
-    private fun getPathFromUrl(url: String): String {
-        val cleanUrl = url.replace("https://", "").replace("http://", "")
-        return cleanUrl.substringAfter("/").replace("//", "/").replaceFirst("es/", "")
-    }
-
-    private fun episodesParse(document: Document): List<SEpisode> {
-        val mainUrl = document.select("a.su-button[href*='.az-animex.com']").firstOrNull()
-            ?.attr("href") ?: throw Exception("No se encontró la URL de los episodios")
-
-        val updatedUrl = updateDomainInUrl(mainUrl)
-
-        val path = getPathFromUrl(updatedUrl)
-
-        val url1 = updatedUrl.substringAfter("https://").substringBefore("/")
-
-        val apiUrl = "https://$url1/api?path=$path"
-
-        val apiResponse = client.newCall(
-            GET(apiUrl, headers = headers),
-        ).execute()
-
-        return try {
-            val json = Json { ignoreUnknownKeys = true }
-            val responseBody = apiResponse.body.string()
-            val result = json.decodeFromString<OneDriveResponse>(responseBody)
-
-            val episodes = mutableListOf<SEpisode>()
-
-            result.file?.let { file ->
-                if (file.name.endsWith(".mp4")) {
-                    val episode = SEpisode.create().apply {
-                        val animeurl = "https://$url1/api/raw/?path=$path"
-                        name = file.name.substringAfter("] ").substringBeforeLast(" [")
-                        episode_number = parseEpisodeNumber(file.name)
-                        Log.d("Azanimex", "URL del anime: $animeurl")
-
-                        url = animeurl
-                    }
-                    episodes.add(episode)
-                }
-            }
-
-            result.folder?.value?.forEach { file ->
-                if (file.name.endsWith(".mp4")) {
-                    val episode = SEpisode.create().apply {
-                        val fileUrl = URLEncoder.encode(file.name, "UTF-8")
-                        val animeurl = "https://$url1/api/raw/?path=$path/$fileUrl"
-
-                        // Ajuste para extraer correctamente el nombre del episodio
-                        name = file.name.substringAfter("] ").substringBeforeLast(" [")
-                        episode_number = parseEpisodeNumber(file.name)
-                        Log.d("Azanimex", "URL del anime: $animeurl")
-
-                        url = animeurl
-                    }
-                    episodes.add(episode)
-                }
-            }
-            episodes.sortedByDescending { it.name }
-        } catch (e: Exception) {
-            throw Exception("Error al procesar los episodios: ${e.message}, Respuesta JSON: ")
+    private suspend fun searchByUrl(url: HttpUrl): SAnime {
+        val slug = url.pathSegments.firstOrNull { it.isNotEmpty() }
+        if (url.host != baseUrl.toHttpUrl().host || slug == null) {
+            throw Exception("URL no soportada")
+        }
+        val path = "/$slug/"
+        val document = client.get(baseUrl + path).useAsJsoup()
+        return animeDetailsParse(document).apply {
+            this.url = path
+            initialized = true
         }
     }
 
-    private fun parseEpisodeNumber(filename: String): Float {
-        val regex = Regex("""-(\d+)\s*\[""")
-        return regex.find(filename)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
+    private fun animeFromElement(element: Element): SAnime? {
+        val link = element.selectFirst(".wp-block-post-title a") ?: return null
+        return SAnime.create().apply {
+            setUrlWithoutDomain(link.absUrl("href"))
+            title = link.text()
+            thumbnail_url = element.selectFirst(".wp-block-post-featured-image img")?.imageUrl()
+        }
     }
 
-    private fun updateDomainInUrl(url: String): String = when {
-        url.contains("series-am") -> url.replace("series-am", "series-am2")
-        url.contains("series-nz") -> url.replace("series-nz", "series-nz2")
-        else -> url
+    private fun Document.hasNextPage(): Boolean {
+        val pagination = selectFirst(".wp-block-query-pagination-numbers") ?: return false
+        val current = pagination.selectFirst(".page-numbers.current")?.text()?.toIntOrNull() ?: return false
+        val last = pagination.select("a.page-numbers").mapNotNull { it.text().toIntOrNull() }.maxOrNull() ?: return false
+        return last > current
     }
 
-    // =========================== Anime Details ===========================
-    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
-        title = document.select("span.post-info:contains(Título) + br").first()?.previousSibling()?.toString()?.trim() ?: ""
+    override fun getFilterList() = getFilters()
 
-        val infoMap = document.select("span.post-info").associate { span ->
-            val label = span.text().trim()
-            val value = span.nextSibling()?.toString()?.trim() ?: ""
-            label to value
-        }
-
-        description = document.select("div.su-spoiler-content").first()?.text()?.trim() ?: ""
-
-        genre = infoMap["Géneros"]?.substringBefore(".")
-        author = infoMap["Estudio"]
-        status = when (infoMap["Episodios"]?.substringAfter("de ")?.trim()) {
-            infoMap["Episodios"]?.substringBefore(" de")?.trim() -> SAnime.COMPLETED
-            else -> SAnime.ONGOING
-        }
-
-        // Información adicional para la descripción
-        val additionalInfo = buildString {
-            appendLine("\n\nInformación:")
-            if (!infoMap["Año"].isNullOrBlank()) appendLine("• Año: ${infoMap["Año"]}")
-            if (!infoMap["Episodios"].isNullOrBlank()) appendLine("• Episodios: ${infoMap["Episodios"]}")
-            if (!infoMap["Duración"].isNullOrBlank()) appendLine("• Duración: ${infoMap["Duración"]}")
-            if (!infoMap["Fansub"].isNullOrBlank()) appendLine("• Fansub: ${infoMap["Fansub"]}")
-            if (!infoMap["Versión"].isNullOrBlank()) appendLine("• Versión: ${infoMap["Versión"]}")
-            if (!infoMap["Resolución"].isNullOrBlank()) appendLine("• Resolución: ${infoMap["Resolución"]}")
-            if (!infoMap["Formato"].isNullOrBlank()) appendLine("• Formato: ${infoMap["Formato"]}")
-        }
-
-        description += additionalInfo
-    }
-
+    // =========================== Anime Details ============================
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
         episodes: List<SEpisode>,
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
-        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-        val document = client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess()
-            .use { it.asJsoup() }
-
+        val document = client.get(baseUrl + anime.url).useAsJsoup()
         return SAnimeUpdate(
-            anime = if (fetchDetails) detailsParse(document).apply { url = anime.url } else anime,
-            episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
         )
     }
 
-    // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        if (query.startsWith("https://")) {
-            val url = query.toHttpUrl()
-            if (url.host != baseUrl.toHttpUrl().host) {
-                throw Exception("Unsupported url")
+    private suspend fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+        title = document.selectFirst("h1.wp-block-post-title")!!.text()
+        thumbnail_url = document.selectFirst(".col1-destacada img, .wp-block-post-featured-image img")?.imageUrl()
+        genre = document.select(".taxonomy-genero a").joinToString { it.text() }.ifEmpty { null }
+
+        val info = runCatching { fetchInfo(document) }.getOrDefault(emptyMap())
+        author = info["Estudio"]
+        artist = document.sideValue("Fansub") ?: info["Fansub"]
+        status = parseStatus(document.sideValue("Episodios"))
+
+        description = buildString {
+            document.selectFirst(".col2-synop")?.text()?.let(::append)
+
+            val extra = buildList {
+                document.selectFirst(".taxonomy-tipo a")?.text()?.let { add("Tipo" to it) }
+                document.selectFirst(".taxonomy-version a")?.text()?.let { add("Versión" to it) }
+                document.sideValue("Episodios")?.let { add("Episodios" to it) }
+                INFO_KEYS.forEach { key -> info[key]?.let { add(key to it) } }
             }
-            val id = url.pathSegments.getOrNull(1)
-                ?: throw Exception("Unsupported url")
-            return getSearchAnime(page, "$PREFIX_SEARCH$id", filters)
+            if (extra.isNotEmpty()) {
+                if (isNotEmpty()) append("\n\n")
+                extra.joinTo(this, "\n") { (key, value) -> "$key: $value" }
+            }
+        }.ifEmpty { null }
+    }
+
+    private fun Document.sideValue(label: String): String? = selectFirst("main.col1-main:has(.col1-topspan:containsOwn($label)) + main.col1-maintrans")
+        ?.text()
+        ?.takeIf { it.isNotEmpty() }
+
+    private fun parseStatus(episodes: String?): Int {
+        val (aired, total) = episodes?.split(" de ")?.takeIf { it.size == 2 } ?: return SAnime.UNKNOWN
+        val airedCount = aired.trim().toIntOrNull() ?: return SAnime.UNKNOWN
+        val totalCount = total.trim().toIntOrNull() ?: return SAnime.ONGOING
+        return if (airedCount >= totalCount) SAnime.COMPLETED else SAnime.ONGOING
+    }
+
+    /** Reads the lazily loaded "Información" tab. */
+    private suspend fun fetchInfo(document: Document): Map<String, String> {
+        val tabs = document.selectFirst(".atb-tabs-wrapper[data-atb-config]") ?: return emptyMap()
+        val instanceKey = tabs.attr("data-atb-config").parseAs<TabsConfig>().instanceKey
+        val tabIndex = tabs.select("button.atb-tab-btn")
+            .firstOrNull { it.selectFirst(".atb-tab-label")?.text() == "Información" }
+            ?.attr("data-tab-index")
+            ?: return emptyMap()
+
+        val url = "$baseUrl/wp-json/ajax-tabs/v1/tab-content".toHttpUrl().newBuilder()
+            .addQueryParameter("instance_key", instanceKey)
+            .addQueryParameter("tab_index", tabIndex)
+            .build()
+        val html = client.get(url).parseAs<TabContent>().html
+
+        return Jsoup.parseBodyFragment(html, baseUrl).select(".aij-field").mapNotNull { field ->
+            val key = field.selectFirst(".aij-key")?.text() ?: return@mapNotNull null
+            val value = field.selectFirst(".aij-val")?.text()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            key to value
+        }.toMap()
+    }
+
+    // ============================== Episodes ==============================
+    private suspend fun episodeListParse(document: Document): List<SEpisode> {
+        // A broken mirror shouldn't hide the episodes another mirror still serves.
+        val failures = mutableListOf<Exception>()
+        val files = document.select("a.col1-boton[href]").flatMap { button ->
+            val url = button.absUrl("href").toHttpUrlOrNull() ?: return@flatMap emptyList()
+            try {
+                when {
+                    url.host.endsWith(FIRELOAD_DOMAIN) -> fireloadFiles(url)
+                    url.host.endsWith(MEDIAFIRE_DOMAIN) -> mediaFireFiles(url)
+                    else -> emptyList()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failures += e
+                emptyList()
+            }
+        }.filter { file -> VIDEO_EXTENSIONS.any { file.name.endsWith(it, ignoreCase = true) } }
+
+        if (files.isEmpty() && failures.isNotEmpty()) throw failures.first()
+
+        // Mirrors keep the same file names, so the cleaned name identifies an episode across hosts.
+        val episodes = files.groupBy { it.cleanName.lowercase() }.values
+        val numberCounts = episodes.mapNotNull { it.first().episodeNumber }.groupingBy { it }.eachCount()
+
+        return episodes
+            .map { sameEpisode ->
+                val first = sameEpisode.first()
+                val number = first.episodeNumber
+                SEpisode.create().apply {
+                    url = sameEpisode.map { EpisodeLink(it.host, it.url) }.toJsonString()
+                    name = if (number != null && numberCounts[number] == 1) {
+                        "Episodio ${number.toString().removeSuffix(".0")}"
+                    } else {
+                        first.cleanName
+                    }
+                    episode_number = number ?: -1f
+                    date_upload = sameEpisode.maxOf { it.date }
+                }
+            }
+            .sortedWith(compareBy<SEpisode> { it.episode_number < 0 }.thenBy { it.episode_number }.thenBy { it.name })
+            .reversed()
+    }
+
+    private suspend fun fireloadFiles(url: HttpUrl): List<HostFile> {
+        if (url.pathSegments.firstOrNull() != "folder") {
+            val name = url.pathSegments.getOrNull(1)?.takeIf { it.isNotEmpty() }?.replace('_', ' ')
+                ?: client.get(url).useAsJsoup().title().substringBeforeLast(" | ")
+            return listOf(HostFile(FIRELOAD, url.toString(), name, 0L))
         }
-        return client.newCall(searchRequest(page, query.removePrefix(PREFIX_SEARCH), filters))
-            .awaitSuccess()
-            .use(::searchParse)
-    }
 
-    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val url = if (page > 1) {
-            "$baseUrl/page/$page/?s=$query"
-        } else {
-            "$baseUrl/?s=$query"
+        // The folder link redirects to a URL that holds the folder's hash.
+        val folderPage = client.get(url)
+        val hash = folderPage.request.url.pathSegments.getOrNull(1)
+        val nodeId = folderPage.use { FIRELOAD_NODE_ID_REGEX.find(it.body.string())?.groupValues?.get(1) }
+        if (hash == null || nodeId == null) return emptyList()
+
+        val files = mutableListOf<HostFile>()
+        var start = 0
+        while (true) {
+            val body = FormBody.Builder()
+                .add("url_hash", hash)
+                .add("nodeId", nodeId)
+                .add("pageStart", start.toString())
+                .add("perPage", FIRELOAD_PAGE_SIZE.toString())
+                .build()
+            val listing = client.post(FIRELOAD_LISTING_URL, body).useAsJsoup()
+            val items = listing.select("li[dtfullurl]")
+            items.mapTo(files) {
+                HostFile(
+                    host = FIRELOAD,
+                    url = it.attr("dtfullurl"),
+                    name = it.attr("dtfilename"),
+                    date = fireloadDateFormat.tryParse(it.attr("dtuploaddate")),
+                )
+            }
+            val total = listing.selectFirst("#rspTotalResults")?.attr("value")?.toIntOrNull() ?: 0
+            start += FIRELOAD_PAGE_SIZE
+            if (items.isEmpty() || start >= total) break
         }
-
-        return GET(url, headers)
+        return files
     }
 
-    private fun searchParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
-        val animes = document.select(searchAnimeSelector()).map(::searchAnimeFromElement)
-        val hasNextPage = document.selectFirst(searchAnimeNextPageSelector()) != null
-        return AnimesPage(animes, hasNextPage)
+    private suspend fun mediaFireFiles(url: HttpUrl): List<HostFile> {
+        val segments = url.pathSegments.filter { it.isNotEmpty() }
+        return when (segments.firstOrNull()) {
+            "folder" -> segments.getOrNull(1)?.let { mediaFireFolder(it, depth = 0) }.orEmpty()
+            "file", "view" -> segments.getOrNull(1)?.let { mediaFireFile(it) }.orEmpty()
+            // Legacy links (mediafire.com/?key) can point to a file or a folder.
+            else -> url.encodedQuery?.substringBefore('&')?.takeIf { it.isNotEmpty() }?.let { key ->
+                mediaFireFile(key).ifEmpty { mediaFireFolder(key, depth = 0) }
+            }.orEmpty()
+        }
     }
 
-    private fun searchAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-
-        val urlElement = element.selectFirst("h2.wp-block-post-title a")
-        anime.setUrlWithoutDomain(urlElement?.attr("href") ?: "")
-
-        anime.title = urlElement?.text() ?: "Título desconocido"
-
-        anime.thumbnail_url = element.selectFirst("figure.gs-hover-scale-img img")?.attr("src") ?: ""
-        Log.d("Azanimex", "URL de la imagen: ${anime.thumbnail_url}")
-
-        val genres = element.select("div.taxonomy-tipo a, div.taxonomy-version a").joinToString { it.text() }
-        anime.genre = genres.ifEmpty { "Desconocido" }
-
-        return anime
+    private suspend fun mediaFireFile(quickKey: String): List<HostFile> {
+        val url = "$MEDIAFIRE_API/file/get_info.php".toHttpUrl().newBuilder()
+            .addQueryParameter("quick_key", quickKey)
+            .addQueryParameter("response_format", "json")
+            .build()
+        val response = client.get(url, ensureSuccess = false)
+            .parseAs<MediaFireResponse<MediaFireFileInfoResponse>>().response
+        val file = response.fileInfo?.takeIf { response.result == "Success" } ?: return emptyList()
+        return listOf(file.toHostFile())
     }
 
-    private fun searchAnimeNextPageSelector(): String = popularAnimeNextPageSelector()
+    private suspend fun mediaFireFolder(folderKey: String, depth: Int): List<HostFile> {
+        val files = mutableListOf<HostFile>()
+        for (contentType in listOf("files", "folders")) {
+            if (contentType == "folders" && depth >= MEDIAFIRE_MAX_DEPTH) break
+            var chunk = 1
+            while (true) {
+                val url = "$MEDIAFIRE_API/folder/get_content.php".toHttpUrl().newBuilder()
+                    .addQueryParameter("folder_key", folderKey)
+                    .addQueryParameter("content_type", contentType)
+                    .addQueryParameter("chunk", chunk.toString())
+                    .addQueryParameter("response_format", "json")
+                    .build()
+                val response = client.get(url, ensureSuccess = false)
+                    .parseAs<MediaFireResponse<MediaFireFolderResponse>>().response
+                val content = response.folderContent?.takeIf { response.result == "Success" } ?: break
+                content.files?.mapTo(files) { it.toHostFile() }
+                content.folders?.forEach { files += mediaFireFolder(it.folderkey, depth + 1) }
+                if (content.moreChunks != "yes") break
+                chunk++
+            }
+        }
+        return files
+    }
 
-    private fun searchAnimeSelector(): String = popularAnimeSelector()
+    private fun MediaFireFile.toHostFile() = HostFile(
+        host = MEDIAFIRE,
+        url = "https://www.mediafire.com/file/$quickkey/file",
+        name = filename,
+        date = mediaFireDateFormat.tryParse(created),
+    )
 
-    // ============================ Video URLS =============================
-    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val videoUrl = episode.url
-        val video = Video(videoUrl = videoUrl, videoTitle = "az-animex")
-        return listOf(video).toHosterList()
+    override fun getEpisodeUrl(episode: SEpisode): String = episode.links().firstOrNull()?.url ?: super.getEpisodeUrl(episode)
+
+    private fun SEpisode.links(): List<EpisodeLink> = runCatching { url.parseAs<List<EpisodeLink>>() }.getOrDefault(emptyList())
+
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = episode.links().map {
+        Hoster(hosterUrl = it.url, hosterName = it.host, internalData = it.host)
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = when (hoster.internalData) {
+        FIRELOAD -> fireloadVideoUrl(hoster.hosterUrl)?.let {
+            listOf(Video(videoUrl = it, videoTitle = hoster.hosterName, preferred = true))
+        }.orEmpty()
+        MEDIAFIRE -> mediaFireExtractor.videosFromUrl(hoster.hosterUrl, hoster.hosterName)
+            .map { it.copy(preferred = true) }
+        else -> emptyList()
+    }
+
+    private suspend fun fireloadVideoUrl(url: String): String? {
+        // The page sets the session cookie the download link needs.
+        val page = client.get(url, CacheControl.FORCE_NETWORK).use { it.body.string() }
+        val dlink = FIRELOAD_DATA_REGEX.find(page)?.groupValues?.get(1)?.parseAs<FireloadPage>()?.dlink
+            ?: return null
+        val linkHeaders = headersBuilder().set("Referer", url).build()
+        return noRedirectClient.get(dlink, linkHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false).use {
+            it.header("Location")?.let { location -> it.request.url.resolve(location)?.toString() }
+        }
+    }
+
+    // ============================= Utilities ==============================
+    private fun Element.imageUrl(): String? = sequenceOf("data-src", "data-lazy-src", "src")
+        .map { absUrl(it) }
+        .firstOrNull { it.isNotEmpty() }
+
+    private class HostFile(
+        val host: String,
+        val url: String,
+        val name: String,
+        val date: Long,
+    ) {
+        val cleanName: String = name.substringBeforeLast('.')
+            .replace(LEADING_TAG_REGEX, "")
+            .replace(TRAILING_TAGS_REGEX, "")
+            .trim()
+
+        val episodeNumber: Float? = EPISODE_NUMBER_REGEX.find(cleanName)?.groupValues?.get(1)?.toFloatOrNull()
     }
 
     companion object {
-        const val PREFIX_SEARCH = "id:"
+        private const val FIRELOAD = "Fireload"
+        private const val MEDIAFIRE = "MediaFire"
+        private const val FIRELOAD_DOMAIN = "fireload.com"
+        private const val MEDIAFIRE_DOMAIN = "mediafire.com"
+        private const val FIRELOAD_LISTING_URL = "https://www.fireload.com/ajax/_view_folder_v2_file_listing.ajax.php"
+        private const val FIRELOAD_PAGE_SIZE = 100
+        private const val MEDIAFIRE_API = "https://www.mediafire.com/api/1.5"
+        private const val MEDIAFIRE_MAX_DEPTH = 2
+
+        private val VIDEO_EXTENSIONS = listOf(".mp4", ".mkv", ".avi", ".webm")
+        private val INFO_KEYS = listOf(
+            "Título en inglés",
+            "Título en japonés",
+            "Sinónimo",
+            "Fecha de emisión",
+            "Temporada",
+            "Duración",
+            "Subtítulos",
+            "Resolución",
+            "Formato",
+            "Peso",
+        )
+
+        private val FIRELOAD_NODE_ID_REGEX = Regex("""#nodeId'\)\.val\('(\d+)'\)""")
+        private val FIRELOAD_DATA_REGEX = Regex("""window\.Fl\s*=\s*(\{.*?\})""")
+        private val LEADING_TAG_REGEX = Regex("""^\s*\[[^\]]*\]\s*""")
+        private val TRAILING_TAGS_REGEX = Regex("""(\s*\[[^\]]*\])+\s*$""")
+        private val EPISODE_NUMBER_REGEX = Regex("""\s-\s(\d+(?:\.\d+)?)(?:v\d+)?$""")
+
+        private val fireloadDateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.ROOT)
+        private val mediaFireDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
     }
 }

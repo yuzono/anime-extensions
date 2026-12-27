@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Cuevana"
-    versionCode = 71
+    versionCode = 74
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

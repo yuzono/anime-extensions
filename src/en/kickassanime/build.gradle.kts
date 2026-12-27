@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "KickAssAnime"
-    versionCode = 66
+    versionCode = 67
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -16,8 +16,8 @@ yuzono {
         // Main site. Other domains are redirects to this site, meaning that any search with these domains fail because of non-existant addresses.
         baseUrl {
             mirrors(
-                "https://kaa.lt",
-                // Removed https://kaa.to as it redirects to kaa.lt
+                "https://kaa.al",
+                // Removed https://kaa.lt and https://kaa.to as they redirect to kaa.al
                 // Removed https://kaa.si as its certificate expired, leading to SSL errors
                 // Removed https://kaa.rs, https://kickass-anime.ro and https://kickass-anime.ru as their domains expired
             )
@@ -25,12 +25,13 @@ yuzono {
     }
 
     deeplink {
+        host("kaa.al")
         host("kaa.lt")
+        host("kaa.to")
         path("/..*")
     }
 }
 
 dependencies {
-    implementation(project(":lib:cryptoaes"))
     implementation(project(":lib:playlistutils"))
 }
