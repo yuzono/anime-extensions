@@ -1148,8 +1148,8 @@ override val streamInterceptors = listOf(
 
 Return the real urls. Videos, tracks and HLS/DASH playlist entries it `handles` are played through
 `client`: on an Animiru whose mpv opens `okhttp://` urls (extensions-lib 18), `AniSource` hands them
-out as such urls and serves them itself; elsewhere through a local proxy, Animiru's own server when it
-can start one, otherwise one the extension starts itself. Never write `okhttp://` or proxy urls
+out as such urls and serves them itself; elsewhere through a local proxy, which older Animiru versions
+run themselves and the extension starts on Anikku. Never write `okhttp://` or proxy urls
 yourself. The proxy only serves urls `handles` accepts, so it must also cover the segments and keys of
 a handled playlist, and a master playlist that lists handled urls must be handled itself. Match only
 stream urls (a CDN host, not the whole site): any app on the device can read what the proxy serves.
