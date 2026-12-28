@@ -38,10 +38,6 @@ abstract class CastleTv :
 
     override val supportsLatest = true
 
-    private val segmentInterceptor = SegmentInterceptor()
-
-    override val streamInterceptors = listOf(segmentInterceptor)
-
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
@@ -248,10 +244,9 @@ abstract class CastleTv :
     }
 
     private fun VideoDto.toVideo(height: Int?): Video {
-        segmentInterceptor.addPlaylist(videoUrl!!)
         val quality = height?.let { "${it}p" } ?: "Video"
         return Video(
-            videoUrl = videoUrl,
+            videoUrl = videoUrl!!,
             videoTitle = if (isPreview == true) "$quality (members only, short preview)" else quality,
             resolution = height,
             headers = headers,
