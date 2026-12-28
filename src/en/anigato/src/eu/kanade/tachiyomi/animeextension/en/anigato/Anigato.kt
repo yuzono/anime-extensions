@@ -43,10 +43,6 @@ abstract class Anigato :
 
     override val supportsLatest = true
 
-    private val streamInterceptor = AnigatoStreamInterceptor { baseUrl.toHttpUrl().host }
-
-    override val streamInterceptors = listOf(streamInterceptor)
-
     private val preferences by getPreferencesLazy()
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds) {
