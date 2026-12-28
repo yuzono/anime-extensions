@@ -8,7 +8,7 @@ import org.nanohttpd.protocols.http.response.IStatus
 import org.nanohttpd.protocols.http.response.Response
 
 /**
- * Proxy for apps that don't start one (Anikku, older Animiru). It runs for the rest of the process,
+ * Proxy for apps that don't start one (Anikku). It runs for the rest of the process,
  * so urls handed to external players and queued downloads keep working.
  */
 internal object SelfProxy {
