@@ -27,7 +27,6 @@ import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.source.stream.MpvStreamUrl
 import keiyoushi.source.stream.ProxyUrl
 import keiyoushi.source.stream.ProxyUrlInterceptor
-import keiyoushi.source.stream.SelfProxy
 import keiyoushi.source.stream.StreamDispatchInterceptor
 import keiyoushi.source.stream.StreamHeaders
 import keiyoushi.source.stream.StreamInterceptor
@@ -195,7 +194,8 @@ abstract class AniSource : AniSourceBase() {
     private fun proxyBase(): HttpUrl = if (AppFeatures.animiruHttpServer) {
         "${ProxyUrl.ANIMIRU_PLACEHOLDER}/".toHttpUrl()
     } else {
-        "http://127.0.0.1:${SelfProxy.ensureStarted()}/".toHttpUrl()
+        // Any of them starts the same server; only a handled url gets here, so there is one
+        "http://127.0.0.1:${streamInterceptors.first().startSelfProxy()}/".toHttpUrl()
     }
 
     /** Turns the urls of one video into stream urls, requested with [streamHeaders]. */
