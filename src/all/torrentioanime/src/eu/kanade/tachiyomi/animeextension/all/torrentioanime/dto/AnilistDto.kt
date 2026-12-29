@@ -11,6 +11,8 @@ data class AnilistMeta(
 
 @Serializable
 data class AnilistPageData(
+    @SerialName("Media")
+    val media: AnilistMedia? = null,
     @SerialName("Page")
     val page: AnilistPage? = null,
 )
@@ -53,6 +55,7 @@ data class AnilistPageInfo(
 // Re-usable Media
 @Serializable
 data class AnilistMedia(
+    val bannerImage: String? = null,
     val id: Int? = null,
     val siteUrl: String? = null,
     val title: AnilistTitle? = null,
