@@ -215,6 +215,10 @@ abstract class Torrentio :
         val meta = if (fetchDetails || fetchEpisodes) fetchMeta(anime.url) else null
         val season = anime.url.substringAfterLast(',').toIntOrNull()
         val updatedAnime = if (fetchDetails) applyDetails(anime, meta, season) else anime
+        val showTitle = meta?.name?.trim()
+        if (fetchDetails && season != null && season > 0 && !showTitle.isNullOrEmpty()) {
+            updatedAnime.title = "$showTitle Season $season"
+        }
         val updatedEpisodes = if (fetchEpisodes) buildEpisodes(meta, season) else episodes
         return SAnimeUpdate(anime = updatedAnime, episodes = updatedEpisodes)
     }
@@ -277,7 +281,6 @@ abstract class Torrentio :
                             .thenByDescending { it.first.number ?: it.first.episode ?: 0 },
                     )
                     .map { (video, releaseTime) ->
-                        val season = video.season ?: 1
                         val number = video.number ?: video.episode ?: 0
 
                         SEpisode.create().apply {
@@ -286,7 +289,7 @@ abstract class Torrentio :
                             date_upload = releaseTime
 
                             name = buildString {
-                                append("S$season:E$number")
+                                append("E$number")
                                 (video.name ?: video.title)
                                     ?.takeIf { it.isNotBlank() }
                                     ?.let {
