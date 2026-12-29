@@ -18,6 +18,7 @@ import eu.kanade.tachiyomi.animeextension.all.torrentio.dto.StreamDataTorrent
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
@@ -26,6 +27,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeSeasonUpdate
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.applicationContext
 import keiyoushi.utils.bodyString
@@ -129,7 +131,7 @@ abstract class Torrentio :
             val meta = fetchMeta("$imdbId,movie") ?: return AnimesPage(emptyList(), false)
             val resolvedType = meta.type?.lowercase() ?: "movie"
 
-            val anime = SAnime.create().apply { url = "$imdbId,$resolvedType" }
+            val anime = catalogEntry(imdbId, resolvedType)
             return AnimesPage(listOf(applyDetails(anime, meta)), false)
         }
 
@@ -184,6 +186,33 @@ abstract class Torrentio :
         return null
     }
 
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate {
+        val meta = if (fetchDetails || fetchSeasons) fetchMeta(anime.url) else null
+        val updatedSeasons = if (fetchSeasons && meta != null) {
+            meta.visibleVideos()
+                .map { (video, _) -> video.season ?: 1 }
+                .distinct()
+                .sortedDescending()
+                .map { number ->
+                    val season = SAnime.create().apply {
+                        url = "${anime.url.substringBefore(',')},series,$number"
+                        season_number = number.toDouble()
+                        fetch_type = FetchType.Episodes
+                    }
+                    applyDetails(season, meta, number)
+                }
+                .toList()
+        } else {
+            seasons
+        }
+        return SAnimeSeasonUpdate(if (fetchDetails) applyDetails(anime, meta) else anime, updatedSeasons)
+    }
+
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
         episodes: List<SEpisode>,
@@ -191,16 +220,22 @@ abstract class Torrentio :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         val meta = if (fetchDetails || fetchEpisodes) fetchMeta(anime.url) else null
-        val updatedAnime = if (fetchDetails) applyDetails(anime, meta) else anime
-        val updatedEpisodes = if (fetchEpisodes) buildEpisodes(meta) else episodes
+        val season = anime.url.substringAfterLast(',').toIntOrNull()
+        val updatedAnime = if (fetchDetails) applyDetails(anime, meta, season) else anime
+        val updatedEpisodes = if (fetchEpisodes) buildEpisodes(meta, season) else episodes
         return SAnimeUpdate(anime = updatedAnime, episodes = updatedEpisodes)
     }
 
-    private fun applyDetails(anime: SAnime, meta: CinemetaMetaDetail?): SAnime {
+    private fun applyDetails(anime: SAnime, meta: CinemetaMetaDetail?, season: Int? = null): SAnime {
         if (meta == null) return anime
 
-        meta.name?.let { anime.title = it }
-        meta.poster?.takeIf { it.isNotBlank() }?.let { anime.thumbnail_url = it }
+        if (season != null) {
+            anime.title = if (season == 0) "Specials" else "Season $season"
+        } else {
+            meta.name?.let { anime.title = it }
+        }
+        val poster = season?.let { meta.appExtras?.seasonPosters?.get(it.toString()) }
+        (poster?.takeIf { it.isNotBlank() } ?: meta.poster)?.takeIf { it.isNotBlank() }?.let { anime.thumbnail_url = it }
         meta.background?.takeIf { it.isNotBlank() }?.let { anime.background_url = it }
         meta.description?.takeIf { it.isNotBlank() }?.let { anime.description = it.trim() }
         (meta.genres ?: meta.genre)?.takeIf { it.isNotEmpty() }?.let { anime.genre = it.joinToString() }
@@ -223,20 +258,23 @@ abstract class Torrentio :
             ?: SIMPLE_DATE_FORMATTER.tryParse(value)
     }
 
-    private fun buildEpisodes(meta: CinemetaMetaDetail?): List<SEpisode> {
+    private fun CinemetaMetaDetail.visibleVideos(): Sequence<Pair<EpisodeVideo, Long>> {
+        val showUpcoming = preferences.getBoolean(UPCOMING_EP_KEY, UPCOMING_EP_DEFAULT)
+        val showSeasonZero = preferences.getBoolean(SHOW_SEASON_ZERO_KEY, SHOW_SEASON_ZERO_DEFAULT)
+        val now = System.currentTimeMillis()
+        return videos.orEmpty().asSequence()
+            .filter { video -> showSeasonZero || (video.season ?: 1) > 0 }
+            .map { video -> video to parseReleaseTime(video.firstAired ?: video.released) }
+            .filter { (_, releaseTime) -> showUpcoming || releaseTime in 1L..now }
+    }
+
+    private fun buildEpisodes(meta: CinemetaMetaDetail?, selectedSeason: Int?): List<SEpisode> {
         if (meta == null) return emptyList()
 
         return when (meta.type) {
             "series" -> {
-                val showUpcoming = preferences.getBoolean(UPCOMING_EP_KEY, UPCOMING_EP_DEFAULT)
-                val showSeasonZero = preferences.getBoolean(SHOW_SEASON_ZERO_KEY, SHOW_SEASON_ZERO_DEFAULT)
-                val now = System.currentTimeMillis()
-
-                meta.videos.orEmpty()
-                    .asSequence()
-                    .filter { video -> showSeasonZero || (video.season ?: 0) > 0 }
-                    .map { video -> video to parseReleaseTime(video.firstAired ?: video.released) }
-                    .filter { (_, releaseTime) -> showUpcoming || releaseTime in 1L..now }
+                meta.visibleVideos()
+                    .filter { (video, _) -> selectedSeason == null || (video.season ?: 1) == selectedSeason }
                     .sortedWith(
                         compareByDescending<Pair<EpisodeVideo, Long>> { it.first.season ?: 1 }
                             .thenByDescending { it.first.number ?: it.first.episode ?: 0 },
@@ -455,8 +493,17 @@ abstract class Torrentio :
         )
     }
 
-    fun CinemetaMeta.toSAnime(): SAnime = SAnime.create().apply {
-        url = "${id.orEmpty()},${type.orEmpty()}"
+    private fun catalogEntry(id: String, type: String): SAnime = SAnime.create().apply {
+        if (type.equals("series", ignoreCase = true)) {
+            url = "$id,series,seasons"
+            fetch_type = FetchType.Seasons
+        } else {
+            url = "$id,$type"
+            fetch_type = FetchType.Episodes
+        }
+    }
+
+    fun CinemetaMeta.toSAnime(): SAnime = catalogEntry(id.orEmpty(), type.orEmpty()).apply {
         title = name.orEmpty()
         thumbnail_url = poster.orEmpty()
     }

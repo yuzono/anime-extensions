@@ -44,6 +44,7 @@ data class CinemetaMetaDetail(
 
 @Serializable
 data class AppExtras(
+    val seasonPosters: Map<String, String?>? = null,
     val cast: List<CastMember>? = null,
 )
 

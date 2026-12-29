@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Torrentio (Torrent / Debrid)"
-    versionCode = 14
+    versionCode = 15
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     torrent = true
