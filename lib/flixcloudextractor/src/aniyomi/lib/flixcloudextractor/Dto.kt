@@ -5,9 +5,6 @@ import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Track
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
-
-// ============================= Embed page =============================
 
 @Serializable
 internal class EmbedData(
@@ -46,37 +43,3 @@ internal class Chapter(
         return TimeStamp(start?.toDouble() ?: return null, end?.toDouble() ?: return null, name, type)
     }
 }
-
-// ============================= enc-dec.app ============================
-
-@Serializable
-internal class TokenRequest(private val data: JsonObject)
-
-@Serializable
-internal class StreamRequest(private val data: Data) {
-    @Serializable
-    class Data(
-        private val context: JsonObject,
-        @SerialName("stream_response") private val streamResponse: JsonObject,
-    )
-}
-
-@Serializable
-internal class DecResponse<T>(
-    private val status: Int,
-    private val result: T? = null,
-) {
-    fun resultOrNull(): T? = result.takeIf { status == 200 }
-}
-
-@Serializable
-internal class TokenResult(
-    val token: String = "",
-    val context: JsonObject = JsonObject(emptyMap()),
-)
-
-@Serializable
-internal class StreamResult(
-    val stream: String = "",
-    val context: JsonObject = JsonObject(emptyMap()),
-)

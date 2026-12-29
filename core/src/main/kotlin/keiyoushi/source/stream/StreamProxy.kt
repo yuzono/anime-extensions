@@ -78,11 +78,14 @@ internal object StreamSources {
 internal class ProxyUrlInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
+        // An okhttp:// stream url the app turned into https:// to fetch it, e.g. to download
+        MpvStreamUrl.fromFetched(request.url)?.let { return chain.proceed(request.newBuilder().url(it).build()) }
         val (sourceId, target) = ProxyUrl.decode(request.url) ?: return chain.proceed(request)
         val source = StreamSources[sourceId] ?: return chain.proceed(request.newBuilder().url(target).build())
         val targetRequest = request.newBuilder().url(target).build()
         val response = chain.proceed(targetRequest)
-        return StreamPipeline.rewritePlaylist(source, ProxyUrl.baseOf(request.url), target, response) {
+        val base = ProxyUrl.baseOf(request.url)
+        return StreamPipeline.rewritePlaylist(target, response, source.proxyUrls(base)) {
             chain.proceed(targetRequest.newBuilder().removeHeader("Range").build())
         }
     }
@@ -94,6 +97,11 @@ internal class StreamDispatchInterceptor(private val interceptors: List<StreamIn
         val interceptor = interceptors.firstOrNull { it.handles(url) } ?: return chain.proceed(chain.request())
         return interceptor.intercept(chain)
     }
+}
+
+/** Urls the source's StreamInterceptors handle become proxy urls on [base]. */
+private fun AniSource.proxyUrls(base: HttpUrl): (HttpUrl) -> String = { url ->
+    if (handlesStream(url)) ProxyUrl.encode(base, id, url).toString() else url.toString()
 }
 
 internal object StreamPipeline {
@@ -127,31 +135,35 @@ internal object StreamPipeline {
             .method(if (method.equals("HEAD", ignoreCase = true)) "HEAD" else "GET", null)
             .build()
         val response = source.client.newCall(request).execute()
-        return rewritePlaylist(source, base, target, response) {
+        return rewritePlaylist(target, response, source.proxyUrls(base)) {
             source.client.newCall(request.newBuilder().removeHeader("Range").build()).execute()
         }
     }
 
-    // Urls a StreamInterceptor handles become proxy urls, the rest absolute
-    // (a root-relative url would escape the proxy path)
+    /**
+     * Rewrites every url in a playlist [response] with [toUrl]: urls a StreamInterceptor handles
+     * become stream urls, the rest absolute (a root-relative url would escape a proxy path).
+     * Returns [response] itself when it is no playlist. [proxied] is false when [toUrl] makes no
+     * proxy urls, see [rewriteDash].
+     */
     fun rewritePlaylist(
-        source: AniSource,
-        base: HttpUrl,
         target: HttpUrl,
         response: Response,
+        toUrl: (HttpUrl) -> String,
+        proxied: Boolean = true,
         fetchWhole: () -> Response,
     ): Response = try {
-        rewritePlaylistOrNull(source, base, target, response, fetchWhole) ?: response
+        rewritePlaylistOrNull(target, response, toUrl, proxied, fetchWhole) ?: response
     } catch (e: Exception) {
         response.close()
         throw e
     }
 
     private fun rewritePlaylistOrNull(
-        source: AniSource,
-        base: HttpUrl,
         target: HttpUrl,
         original: Response,
+        toUrl: (HttpUrl) -> String,
+        proxied: Boolean,
         fetchWhole: () -> Response,
     ): Response? {
         if (original.request.method != "GET" || (original.code != 200 && original.code != 206)) return null
@@ -170,12 +182,9 @@ internal object StreamPipeline {
         }
         val body = response.body.string()
         val playlistUrl = response.request.url
-        val toUrl = { url: HttpUrl ->
-            if (source.handlesStream(url)) ProxyUrl.encode(base, source.id, url).toString() else url.toString()
-        }
         val rewritten = when (kind) {
             PlaylistKind.Hls -> rewriteHls(body) { raw -> playlistUrl.resolve(raw)?.let(toUrl) ?: raw }
-            PlaylistKind.Dash -> rewriteDash(body, playlistUrl, redirected = playlistUrl != target, toUrl = toUrl)
+            PlaylistKind.Dash -> rewriteDash(body, playlistUrl, redirected = playlistUrl != target, proxied = proxied, toUrl = toUrl)
         }
         return response.newBuilder()
             .removeHeader("Content-Length")
@@ -232,11 +241,13 @@ internal object StreamPipeline {
      * Rewrites `BaseURL`s and absolute or root-relative urls in [manifest] with [toUrl], resolved
      * against the `BaseURL`s above them. Other relative urls stay relative, so the player still
      * applies them per `Representation`, unless their `..` would climb out of the proxy path.
+     * Only [proxied] ones are escaped, for the local server that decodes them.
      */
     internal fun rewriteDash(
         manifest: String,
         manifestUrl: HttpUrl,
         redirected: Boolean = false,
+        proxied: Boolean = true,
         toUrl: (HttpUrl) -> String,
     ): String {
         val rewrite = { base: HttpUrl, raw: String ->
@@ -276,7 +287,11 @@ internal object StreamPipeline {
                 val rewritten = dashUrlAttribute.replace(attributes) { m ->
                     val (attribute, equals, quote, raw) = m.destructured
                     val keep = !raw.startsWith("/") && !raw.contains("://") && !climbsAboveRoot(base, raw)
-                    val url = if (keep) escapeKept(raw) else rewrite(base, raw)
+                    val url = when {
+                        !keep -> rewrite(base, raw)
+                        proxied -> escapeKept(raw)
+                        else -> raw
+                    }
                     url?.let { "$attribute$equals$quote$it$quote" } ?: m.value
                 }
                 out.append(if (attributes.isEmpty()) tag.value else tag.value.replace(attributes, rewritten))

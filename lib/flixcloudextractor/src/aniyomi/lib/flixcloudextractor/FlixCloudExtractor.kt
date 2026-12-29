@@ -1,17 +1,13 @@
 package aniyomi.lib.flixcloudextractor
 
 import android.content.SharedPreferences
-import aniyomi.lib.flixcloudextractor.FlixCloudStreamInterceptor.Companion.DEC_API
 import aniyomi.lib.flixcloudextractor.FlixCloudStreamInterceptor.Companion.MASK_SIZE
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
-import keiyoushi.network.post
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.parseAs
-import keiyoushi.utils.stringOrNull
-import keiyoushi.utils.toJsonRequestBody
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,12 +15,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
 /**
  * Extracts the HLS streams of a FlixCloud embed (`https://flixcloud.cc/e/<id>`), with its subtitles,
- * intro/outro timestamps and seek previews. The stream's address is decrypted by enc-dec.app.
+ * intro/outro timestamps and seek previews.
  *
  * The streams only play through a [FlixCloudStreamInterceptor], so the source has to be an `AniSource`:
  *
@@ -53,14 +50,6 @@ class FlixCloudExtractor(
             .set("Accept", "*/*")
             .set("Origin", FLIXCLOUD_URL)
             .set("Referer", "$FLIXCLOUD_URL/")
-            .build()
-    }
-
-    private val decHeaders by lazy {
-        headers.newBuilder()
-            .set("Accept", "*/*")
-            .removeAll("Origin")
-            .removeAll("Referer")
             .build()
     }
 
@@ -112,9 +101,10 @@ class FlixCloudExtractor(
         val subtitles = embed.subtitleTracks(defaultsFirst = followEmbedTracks)
         installFonts(html, json, subtitles)
 
-        val stream = resolveStream(JsonObject(data - UNUSED_KEYS)) ?: return emptyList()
-        val wPayload = stream.context["w_payload"]?.stringOrNull ?: return emptyList()
-        val playlistUrl = streamInterceptor.streamUrl(stream.stream, wPayload, mask)
+        val decryptor = FlixCloudDecryptor(data)
+        val playlistUrl = client.get("$FLIXCLOUD_URL/api/m3u8/${decryptor.token}", flixCloudHeaders)
+            .parseAs<JsonObject>().let(decryptor::decryptStreamUrl)
+        streamInterceptor.register(playlistUrl, decryptor.playlistKey, mask)
 
         // The playlist is fetched with blocking calls
         val videos = withContext(Dispatchers.IO) {
@@ -128,7 +118,8 @@ class FlixCloudExtractor(
             )
         }
         // What extractFromHls returns when the master playlist fails to load, which can't be played
-        if (playlistUrl.startsWith(DEC_API) && videos.singleOrNull()?.videoUrl == playlistUrl) return emptyList()
+        val isMaster = playlistUrl.toHttpUrl().pathSegments.last() !in MEDIA_PLAYLISTS
+        if (isMaster && videos.singleOrNull()?.videoUrl == playlistUrl) return emptyList()
 
         val timestamps = embed.timestamps()
         return videos.map { video ->
@@ -139,15 +130,6 @@ class FlixCloudExtractor(
                 internalData = embed.thumbnailsVtt?.let { THUMBNAILS_PREFIX + it } ?: video.internalData,
             )
         }
-    }
-
-    private suspend fun resolveStream(embedData: JsonObject): StreamResult? {
-        val token = client.post("$DEC_API/dec-flixcloud?type=token", decHeaders, TokenRequest(embedData).toJsonRequestBody())
-            .parseAs<DecResponse<TokenResult>>().resultOrNull() ?: return null
-        val encrypted = client.get("$FLIXCLOUD_URL/api/m3u8/${token.token}", flixCloudHeaders).parseAs<JsonObject>()
-        val request = StreamRequest(StreamRequest.Data(token.context, encrypted))
-        return client.post("$DEC_API/dec-flixcloud?type=stream", decHeaders, request.toJsonRequestBody())
-            .parseAs<DecResponse<StreamResult>>().resultOrNull()
     }
 
     /**
@@ -204,8 +186,7 @@ class FlixCloudExtractor(
 
         private const val PREF_MASK_KEY = "flixcloud_xor_mask"
 
-        // enc-dec.app doesn't need these
-        private val UNUSED_KEYS = setOf("subtitles", "intro_chapter", "outro_chapter")
+        private val MEDIA_PLAYLISTS = setOf("video.m3u8", "audio.m3u8")
 
         private val EMBED_DATA_REGEX = Regex("""type:\s*"data",\s*data:\s*(\{.*?\})\s*,\s*uses:""", RegexOption.DOT_MATCHES_ALL)
         private val HLS_SCRIPT_REGEX = Regex("""href="([^"]*hls\.js[^"]*)""")
