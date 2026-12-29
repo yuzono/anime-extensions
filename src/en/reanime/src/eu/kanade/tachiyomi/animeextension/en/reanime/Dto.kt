@@ -282,6 +282,7 @@ class FlixcloudChapterDto(
 class FlixcloudSubtitleDto(
     val url: String,
     val language: String? = null,
+    val default: Boolean = false,
 )
 
 @Serializable
