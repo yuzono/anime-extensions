@@ -4,26 +4,25 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class CinemetaSearchResponse(
-    val metas: List<CinemetaMeta>? = null,
+data class CatalogResponse(
+    val metas: List<AioMeta>? = null,
 )
 
 @Serializable
-data class CinemetaMeta(
+data class AioMeta(
     val id: String? = null,
     val type: String? = null,
     val name: String? = null,
     val poster: String? = null,
-    val popularity: Double? = null,
 )
 
 @Serializable
-data class CinemetaMetaDetailResponse(
-    val meta: CinemetaMetaDetail? = null,
+data class AioMetaDetailResponse(
+    val meta: AioMetaDetail? = null,
 )
 
 @Serializable
-data class CinemetaMetaDetail(
+data class AioMetaDetail(
     val id: String? = null,
     val type: String? = null,
     val name: String? = null,
