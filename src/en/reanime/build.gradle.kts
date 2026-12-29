@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Re:ANIME"
-    versionCode = 24
+    versionCode = 25
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
@@ -24,5 +24,6 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:cryptoaes"))
     implementation(project(":lib:playlistutils"))
 }

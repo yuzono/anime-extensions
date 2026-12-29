@@ -8,7 +8,6 @@ import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import aniyomi.lib.playlistutils.PlaylistUtils
-import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.decApi
 import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.flixCloudUrl
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -33,7 +32,6 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
-import keiyoushi.utils.toJsonBody
 import keiyoushi.utils.tryParse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -44,10 +42,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.putJsonObject
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -868,10 +862,6 @@ abstract class ReAnime :
             .set("Referer", "$flixCloudUrl/")
             .build()
 
-        val decHeaders = headers.newBuilder()
-            .set("Accept", "*/*")
-            .build()
-
         return try {
             // Step 1: Fetch embed page; has XOR key in HEX format
             val html = client.get(dataLink, flixHeaders).body.string()
@@ -910,7 +900,7 @@ abstract class ReAnime :
 
             val rawJson = json5ToJson(dataMatch.groupValues[1])
 
-            // Parse the embed data for subtitles + chapters (before stripping them for enc-dec)
+            // Parse the embed data for subtitles + chapters
             val embedDataDto = try {
                 rawJson.parseAs<FlixcloudEmbedDataDto>()
             } catch (_: Exception) {
@@ -935,67 +925,19 @@ abstract class ReAnime :
                 }
             }
 
-            // Strip subtitles/chapters from the payload (enc-dec.app doesn't need them)
-            val embedData = try {
-                val obj = rawJson.parseAs<JsonObject>().toMutableMap()
-                obj.remove("subtitles")
-                obj.remove("intro_chapter")
-                obj.remove("outro_chapter")
-                JsonObject(obj).toString()
-            } catch (_: Exception) {
-                rawJson
+            // Step 2: Fetch and decrypt the playlist url
+            val decryptor = FlixCloudDecryptor(rawJson.parseAs<JsonObject>())
+            val playlistUrl = client.get("$flixCloudUrl/api/m3u8/${decryptor.token}", flixHeaders).use {
+                decryptor.decryptStreamUrl(it.parseAs<JsonObject>())
             }
 
-            // Step 2: Get Token
-            val tokenPayload = """{"data":$embedData}"""
-            val tokenDto = client.newCall(
-                Request.Builder()
-                    .url("$decApi/dec-flixcloud?type=token")
-                    .post(tokenPayload.toJsonBody())
-                    .headers(decHeaders)
-                    .build(),
-            ).awaitSuccess().use { it.parseAs<DecFlixCloudTokenResponseDto>() }
-
-            if (tokenDto.status != 200 || tokenDto.result == null) return emptyList()
-
-            // Step 3: Fetch encrypted stream
-            val m3u8Body = client.get("$flixCloudUrl/api/m3u8/${tokenDto.result.token}", flixHeaders).body.string()
-
-            val m3u8JsonElement = try {
-                m3u8Body.parseAs<JsonObject>()
-            } catch (_: Exception) {
-                return emptyList()
-            }
-
-            // Step 4: Decrypt Stream
-            val streamPayload = buildJsonObject {
-                putJsonObject("data") {
-                    put("context", tokenDto.result.context)
-                    put("stream_response", m3u8JsonElement.jsonObject)
-                }
-            }.toString()
-
-            val streamDto = client.newCall(
-                Request.Builder()
-                    .url("$decApi/dec-flixcloud?type=stream")
-                    .post(streamPayload.toJsonBody())
-                    .headers(decHeaders)
-                    .build(),
-            ).awaitSuccess().use { it.parseAs<DecFlixCloudStreamResponseDto>() }
-
-            if (streamDto.status != 200 || streamDto.result == null) return emptyList()
-
-            val streamUrl = streamDto.result.stream
-            val wPayload = streamDto.result.context["w_payload"]?.jsonPrimitive?.content
-                ?: return emptyList()
-
-            // Step 5: Real playlist url; AniSource plays it through the stream proxy
-            val playlistUrl = flixStream.streamUrl(streamUrl, wPayload, xorMask)
+            // Step 3: AniSource plays it through the stream proxy
+            flixStream.register(playlistUrl, decryptor.playlistKey, xorMask)
 
             // Cache skip times for this episode
             skipTimesCache.put(playlistUrl, skipTimes)
 
-            // Step 6: Pass to PlaylistUtils
+            // Step 4: Pass to PlaylistUtils
             // Build TimeStamps for Aniyomi's skip button
             val skipTimeStamps = buildList {
                 skipTimes.introStart?.let { start ->
