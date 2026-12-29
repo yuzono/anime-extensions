@@ -908,6 +908,7 @@ abstract class ReAnime :
             }
 
             val subtitleTracks = embedDataDto.subtitles
+                ?.sortedByDescending { it.default }
                 ?.mapNotNull { sub ->
                     if (!sub.url.startsWith("https://")) return@mapNotNull null
                     Track(sub.url, sub.language ?: "Unknown")
