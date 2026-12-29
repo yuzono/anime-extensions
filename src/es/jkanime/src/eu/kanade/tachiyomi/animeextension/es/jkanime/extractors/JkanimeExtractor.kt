@@ -48,7 +48,20 @@ class JkanimeExtractor(
 
     private suspend fun page(url: String, headers: Headers): Document = client.get(url, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
 
-    private fun video(streamUrl: String, title: String) = listOf(Video(videoUrl = streamUrl, videoTitle = title, headers = headers, initialized = true))
+    private fun video(streamUrl: String, title: String) = listOf(
+        Video(
+            videoUrl = streamUrl,
+            videoTitle = title,
+            headers = headers,
+            initialized = true,
+            mpvArgs = listOf(
+                "demuxer-lavf-o" to "force_mpegts=1",
+            ),
+            ffmpegStreamArgs = listOf(
+                "force_mpegts" to "1",
+            ),
+        ),
+    )
 
     @Serializable
     private class NozomiResponse(val file: String? = null)
