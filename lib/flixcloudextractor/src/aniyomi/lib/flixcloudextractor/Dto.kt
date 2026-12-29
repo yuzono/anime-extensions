@@ -15,10 +15,10 @@ internal class EmbedData(
     /** Index of the audio track the player starts with, from the embed url's `a` parameter. */
     @SerialName("default_audio_track") val defaultAudioTrack: Int? = null,
 ) {
-    /** @param defaultsFirst lists the subtitles the player turns on before the others. */
-    fun subtitleTracks(defaultsFirst: Boolean): List<Track> = subtitles.orEmpty()
+    /** The subtitles, starting with the ones the player turns on. */
+    fun subtitleTracks(): List<Track> = subtitles.orEmpty()
         .filter { it.url.startsWith("https://") }
-        .let { list -> if (defaultsFirst) list.sortedByDescending { it.default == true } else list }
+        .sortedByDescending { it.default == true }
         .map { Track(it.url, it.language ?: "Unknown") }
 
     fun timestamps(): List<TimeStamp> = listOfNotNull(

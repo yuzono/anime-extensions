@@ -55,11 +55,12 @@ class FlixCloudExtractor(
 
     /**
      * Returns a video per quality of the embed at [url], or an empty list if it can't be resolved.
+     * The subtitles the player turns on are listed first.
      *
      * @param followEmbedTracks for a server that means one audio language, which the embed url's `a`
      * parameter picks (0, the default, is the original and 1 the dub): keeps only that audio track,
-     * as the app would otherwise choose one by its own language settings, and lists the subtitles the
-     * player turns on with it first. When false, every track is returned as listed.
+     * as the app would otherwise choose one by its own language settings. When false, every audio track
+     * is returned.
      * @param videoNameGen builds each video's title from its quality.
      */
     suspend fun videosFromUrl(
@@ -98,7 +99,7 @@ class FlixCloudExtractor(
         val json = EMBED_DATA_REGEX.find(html)?.groupValues?.get(1)?.let(::json5ToJson) ?: return emptyList()
         val data = json.parseAs<JsonObject>()
         val embed = runCatching { data.parseAs<EmbedData>() }.getOrDefault(EmbedData())
-        val subtitles = embed.subtitleTracks(defaultsFirst = followEmbedTracks)
+        val subtitles = embed.subtitleTracks()
         installFonts(html, json, subtitles)
 
         val decryptor = FlixCloudDecryptor(data)
