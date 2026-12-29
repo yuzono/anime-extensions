@@ -5,7 +5,6 @@ import eu.kanade.tachiyomi.animeextension.en.reanime.ReAnime.Companion.parseStat
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
 
 @Serializable
 class SearchResponseDto(
@@ -306,29 +305,4 @@ class SkipTimes(
     val introEnd: Long? = null,
     val outroStart: Long? = null,
     val outroEnd: Long? = null,
-)
-
-// ======================== FlixCloud Decryption DTO ========================
-@Serializable
-class DecFlixCloudTokenResponseDto(
-    val status: Int,
-    val result: DecFlixCloudTokenResultDto? = null,
-)
-
-@Serializable
-class DecFlixCloudTokenResultDto(
-    val token: String = "",
-    val context: JsonObject = JsonObject(emptyMap()),
-)
-
-@Serializable
-class DecFlixCloudStreamResponseDto(
-    val status: Int,
-    val result: DecFlixCloudStreamResultDto? = null,
-)
-
-@Serializable
-class DecFlixCloudStreamResultDto(
-    val stream: String = "",
-    val context: JsonObject = JsonObject(emptyMap()),
 )
