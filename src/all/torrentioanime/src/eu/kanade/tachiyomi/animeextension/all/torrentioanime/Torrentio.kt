@@ -248,7 +248,11 @@ abstract class Torrentio :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         val id = anime.url.trim()
-        val media = if (fetchDetails) fetchAniListDetails(id) else null
+        val media = when {
+            !fetchDetails -> null
+            fetchEpisodes -> runCatchingCancellable { fetchAniListDetails(id) }.getOrNull()
+            else -> fetchAniListDetails(id)
+        }
         val updatedAnime = if (media != null) buildDetails(anime, media) else anime
         val updatedEpisodes = if (fetchEpisodes) loadEpisodes(id) else episodes
         return SAnimeUpdate(anime = updatedAnime, episodes = updatedEpisodes)
@@ -287,62 +291,57 @@ abstract class Torrentio :
                     v.id?.takeIf { it.startsWith("kitsu:") }?.split(":")?.getOrNull(1)
                 }
 
-        if (!meta.videos.isNullOrEmpty() && !kitsuId.isNullOrBlank()) {
-            val type = meta.type ?: "series"
-            val isMovie = type == "movie"
-
-            if (isMovie) {
-                val video = meta.videos.firstOrNull()
-                val dateUpload = parseDate(video?.released ?: meta.released) ?: 0L
-
-                if (dateUpload <= futureTolerance) {
-                    val isFuture = dateUpload > currentTime
-                    if (isFuture || video?.available != false) {
-                        return listOf(
-                            SEpisode.create().apply {
-                                episode_number = 1f
-                                name = "Movie"
-                                url = "/stream/movie/kitsu:$kitsuId.json"
-                                date_upload = dateUpload
-                                summary = cleanText(video?.overview)
-                                preview_url = video?.thumbnail
-                            },
-                        )
-                    }
-                }
-            } else {
-                val epList = meta.videos.orEmpty()
-                    .filter { video ->
-                        val dateUpload = parseDate(video.released) ?: return@filter false
-                        if (dateUpload > futureTolerance) return@filter false
-                        val isFuture = dateUpload > currentTime
-                        isFuture || video.available != false
-                    }
-                    .sortedByDescending { it.episode }
-                    .mapNotNull { video ->
-                        val epNum = video.episode ?: return@mapNotNull null
-                        val dateUpload = parseDate(video.released) ?: return@mapNotNull null
-
-                        SEpisode.create().apply {
-                            episode_number = epNum.toFloat()
-                            url = "/stream/series/kitsu:$kitsuId:$epNum.json"
-                            date_upload = dateUpload
-
-                            name = (video.title ?: video.name)
-                                ?.takeIf { it.isNotBlank() && it != "Episode $epNum" }
-                                ?.let { "Episode $epNum: $it" }
-                                ?: "Episode $epNum"
-
-                            summary = cleanText(video.overview)
-                            preview_url = video.thumbnail
-                        }
-                    }
-
-                if (epList.isNotEmpty()) return epList
+        if (meta.type == "movie") {
+            val video = meta.videos?.firstOrNull()
+            val streamId = meta.imdbId?.takeIf { it.isNotBlank() }
+                ?: meta.providerImdbId?.takeIf { it.isNotBlank() }
+                ?: video?.imdbId?.takeIf { it.isNotBlank() }
+                ?: kitsuId?.takeIf { it.isNotBlank() }?.let { "kitsu:$it" }
+                ?: return emptyList()
+            val dateUpload = parseDate(video?.released) ?: parseDate(meta.released) ?: 0L
+            if (dateUpload > futureTolerance || (dateUpload <= currentTime && video?.available == false)) {
+                return emptyList()
             }
+
+            return listOf(
+                SEpisode.create().apply {
+                    episode_number = 1f
+                    name = "Movie"
+                    url = "/stream/movie/$streamId.json"
+                    date_upload = dateUpload
+                    summary = cleanText(video?.overview)
+                    preview_url = video?.thumbnail
+                },
+            )
         }
 
-        return emptyList()
+        if (kitsuId.isNullOrBlank()) return emptyList()
+        return meta.videos.orEmpty()
+            .filter { video ->
+                val dateUpload = parseDate(video.released) ?: return@filter false
+                if (dateUpload > futureTolerance) return@filter false
+                val isFuture = dateUpload > currentTime
+                isFuture || video.available != false
+            }
+            .sortedByDescending { it.episode }
+            .mapNotNull { video ->
+                val epNum = video.episode ?: return@mapNotNull null
+                val dateUpload = parseDate(video.released) ?: return@mapNotNull null
+
+                SEpisode.create().apply {
+                    episode_number = epNum.toFloat()
+                    url = "/stream/series/kitsu:$kitsuId:$epNum.json"
+                    date_upload = dateUpload
+
+                    name = (video.title ?: video.name)
+                        ?.takeIf { it.isNotBlank() && it != "Episode $epNum" }
+                        ?.let { "Episode $epNum: $it" }
+                        ?: "Episode $epNum"
+
+                    summary = cleanText(video.overview)
+                    preview_url = video.thumbnail
+                }
+            }
     }
 
     // ============================== Related Anime ==========================

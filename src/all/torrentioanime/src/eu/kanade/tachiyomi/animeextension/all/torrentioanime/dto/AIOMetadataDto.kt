@@ -12,6 +12,8 @@ data class AioMetaResponse(
 data class AioMeta(
     val type: String? = null,
     val released: String? = null,
+    @SerialName("imdb_id") val imdbId: String? = null,
+    @SerialName("_imdbId") val providerImdbId: String? = null,
     @SerialName("_kitsuId") val kitsuId: String? = null,
     val videos: List<AioVideo>? = null,
 )
