@@ -60,7 +60,8 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
         streams[keyOf(streamUrl.toHttpUrl())] = Stream(mask.takeIf { it.size == MASK_SIZE } ?: FALLBACK_MASK, playlistKey)
     }
 
-    override fun handles(url: HttpUrl): Boolean = keyOf(url) in streams
+    // get() marks the stream as recently used, containsKey() does not
+    override fun handles(url: HttpUrl): Boolean = streams[keyOf(url)] != null
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
