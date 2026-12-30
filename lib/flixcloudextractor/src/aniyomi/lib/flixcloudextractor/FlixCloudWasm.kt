@@ -1,4 +1,4 @@
-package eu.kanade.tachiyomi.animeextension.en.reanime
+package aniyomi.lib.flixcloudextractor
 
 import kotlin.experimental.xor
 
@@ -7,7 +7,7 @@ import kotlin.experimental.xor
  * (combine the key parts) and `_c` (make the playlist key), but `_r` scrambles each byte with
  * operations picked at random on every page load, so it has to be run.
  */
-class FlixCloudWasm(module: ByteArray) {
+internal class FlixCloudWasm(module: ByteArray) {
 
     private val combineCode: ByteArray
 

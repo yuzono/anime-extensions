@@ -1,4 +1,4 @@
-package eu.kanade.tachiyomi.animeextension.en.reanime
+package aniyomi.lib.flixcloudextractor
 
 import android.util.Log
 import keiyoushi.source.stream.StreamInterceptor
@@ -31,8 +31,13 @@ import kotlin.time.Duration.Companion.seconds
  * Handles the streams given to [register] and every url listed in a playlist it served, so segments
  * and variant playlists are decrypted whichever host they are on, while other requests to
  * flixcloud (embed page, api) are left alone.
+ *
+ * List it in the source's `streamInterceptors` and pass the same instance to [FlixCloudExtractor].
+ *
+ * @param sourceHeaders the source's headers, read on each request. In a property initializer pass
+ * them as `{ headers }`: they aren't set yet at that point.
  */
-class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamInterceptor {
+class FlixCloudStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamInterceptor {
 
     private class Stream(val mask: ByteArray, val playlistKey: ByteArray)
 
@@ -55,9 +60,13 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
             .build()
     }
 
-    /** Decrypts [streamUrl] and what it lists from now on. */
-    fun register(streamUrl: String, playlistKey: ByteArray, mask: ByteArray) {
-        streams[keyOf(streamUrl.toHttpUrl())] = Stream(mask.takeIf { it.size == MASK_SIZE } ?: FALLBACK_MASK, playlistKey)
+    /**
+     * Decrypts [streamUrl] and what it lists from now on.
+     *
+     * @param mask the XOR mask of the stream's segments, or null for the last known one.
+     */
+    internal fun register(streamUrl: String, playlistKey: ByteArray, mask: ByteArray?) {
+        streams[keyOf(streamUrl.toHttpUrl())] = Stream(mask?.takeIf { it.size == MASK_SIZE } ?: FALLBACK_MASK, playlistKey)
     }
 
     // get() marks the stream as recently used, containsKey() does not
@@ -71,8 +80,8 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
             .removeAll("Origin").removeAll("Referer")
             .removeAll("Sec-Fetch-Dest").removeAll("Sec-Fetch-Mode")
             .removeAll("Sec-Fetch-Site").removeAll("Accept-Encoding")
-            .add("Origin", flixCloudUrl)
-            .add("Referer", "$flixCloudUrl/")
+            .add("Origin", FlixCloudExtractor.FLIXCLOUD_URL)
+            .add("Referer", "${FlixCloudExtractor.FLIXCLOUD_URL}/")
             .add("Sec-Fetch-Dest", "empty")
             .add("Sec-Fetch-Mode", "cors")
             .add("Sec-Fetch-Site", "same-site")
@@ -143,7 +152,7 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
             } catch (e: SocketTimeoutException) {
                 attempt++
                 if (attempt >= 3) throw e
-                Log.w("ReAnime", "Manifest timeout, retrying... (Attempt $attempt/3)")
+                Log.w("FlixCloud", "Manifest timeout, retrying... (Attempt $attempt/3)")
             }
         }
         if (!response.isSuccessful) return response
@@ -194,10 +203,13 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
     private fun keyOf(url: HttpUrl): String = url.host + url.encodedPath.substringBeforeLast('/') + "/"
 
     companion object {
-        val flixCloudUrl = "https://flixcloud.cc"
-        private const val MASK_SIZE = 16
+        internal const val MASK_SIZE = 16
         private const val MAX_STREAMS = 64
 
+        /**
+         * The mask in use on 2026-12-22, for when the player's script can't be read. To update it, open
+         * an embed in a browser, search its scripts for `for(var f=[` and copy the 16 numbers.
+         */
         private val FALLBACK_MASK = listOf(157, 42, 241, 71, 179, 142, 92, 112, 166, 25, 228, 59, 216, 98, 15, 197)
             .map { it.toByte() }
             .toByteArray()

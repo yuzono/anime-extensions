@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.animeextension.en.anisnatch
 
 import android.util.Base64
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.flixcloudextractor.FlixCloudExtractor
+import aniyomi.lib.flixcloudextractor.FlixCloudStreamInterceptor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -17,6 +19,7 @@ import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.JSON_MEDIA_TYPE
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.bodyString
@@ -47,6 +50,10 @@ abstract class AniSnatch :
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(4)
 
     override fun headersBuilder() = super.headersBuilder().add("Referer", "$baseUrl/")
+
+    private val flixCloudStream = FlixCloudStreamInterceptor { headers }
+
+    override val streamInterceptors: List<StreamInterceptor> = listOf(flixCloudStream)
 
     // ================================= Api ================================
 
@@ -267,13 +274,16 @@ abstract class AniSnatch :
     }
 
     override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
+        flixCloudExtractor.videoThumbnails(video)?.let { return it }
         val vttUrl = video.internalData.toHttpUrlOrNull() ?: return null
         return VideoThumbnails.fromVtt(client.get(vttUrl, video.headers ?: headers))
     }
 
     private val playerResolver by lazy { PlayerResolver(headers["User-Agent"]) }
 
-    private val playerExtractor by lazy { PlayerExtractor(client, headers) }
+    private val flixCloudExtractor by lazy { FlixCloudExtractor(client, headers, flixCloudStream, preferences) }
+
+    private val playerExtractor by lazy { PlayerExtractor(client, headers, flixCloudExtractor) }
 
     // ============================== Settings ==============================
 

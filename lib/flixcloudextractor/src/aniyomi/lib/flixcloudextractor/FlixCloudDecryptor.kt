@@ -1,4 +1,4 @@
-package eu.kanade.tachiyomi.animeextension.en.reanime
+package aniyomi.lib.flixcloudextractor
 
 import keiyoushi.lib.cryptoaes.CryptoAES
 import kotlinx.serialization.json.JsonObject
@@ -19,7 +19,7 @@ import kotlin.experimental.xor
  * The page's data has a random seed that the names of the other fields are derived from. The AES key
  * is split between the page, the token api and a small wasm module, see [FlixCloudWasm].
  */
-class FlixCloudDecryptor(private val data: JsonObject) {
+internal class FlixCloudDecryptor(private val data: JsonObject) {
 
     private val seed = data.string("obfuscation_seed")
     private val names = hashRounds(seed)

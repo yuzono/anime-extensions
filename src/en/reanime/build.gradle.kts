@@ -24,6 +24,5 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:cryptoaes"))
-    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:flixcloudextractor"))
 }

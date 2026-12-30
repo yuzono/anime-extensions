@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.en.anisnatch
 
+import aniyomi.lib.flixcloudextractor.FlixCloudExtractor
 import aniyomi.lib.megaplayextractor.MegaPlayExtractor
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.ChapterType
@@ -18,9 +19,13 @@ import org.jsoup.Jsoup
 
 /**
  * Reads the videos of a player page: the site's own player (`const source = {…}`), served on
- * the site or in an iframe, or a MegaPlay embed.
+ * the site or in an iframe, or a MegaPlay or FlixCloud embed.
  */
-class PlayerExtractor(private val client: OkHttpClient, private val headers: Headers) {
+class PlayerExtractor(
+    private val client: OkHttpClient,
+    private val headers: Headers,
+    private val flixCloudExtractor: FlixCloudExtractor,
+) {
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private val megaPlayExtractor by lazy { MegaPlayExtractor(client) }
@@ -28,6 +33,12 @@ class PlayerExtractor(private val client: OkHttpClient, private val headers: Hea
     suspend fun videosFromPlayer(html: String, playerUrl: String, siteUrl: String, name: String): List<Video> {
         if (RATE_LIMITED in html) throw Exception("The site is rate limiting, try again in a moment")
         if (SOURCE_REGEX.containsMatchIn(html)) return videosFromSource(html, playerUrl, siteUrl, name)
+
+        // The page's script opens this one in an iframe, always as the v=2 copy
+        FLIXCLOUD_REGEX.find(html)?.let { match ->
+            val embedUrl = match.groupValues[1].toHttpUrl().newBuilder().setQueryParameter("v", "2").build()
+            return flixCloudExtractor.videosFromUrl(embedUrl.toString(), followEmbedTracks = true) { "$name - $it" }
+        }
 
         val embedUrl = Jsoup.parse(html, playerUrl).selectFirst("iframe[src]")?.absUrl("src")
             ?.takeIf { it.toHttpUrlOrNull() != null }
@@ -128,6 +139,7 @@ class PlayerExtractor(private val client: OkHttpClient, private val headers: Hea
     companion object {
         private const val RATE_LIMITED = "You are being rate limited"
 
+        private val FLIXCLOUD_REGEX = Regex("""\bstreamURL\s*=\s*'(https://flixcloud\.cc/e/[^']+)'""")
         private val SOURCE_REGEX = Regex("""const\s+source\s*=\s*(\{.*?\})\s*(?:;|,\s*\w+\s*=)""", RegexOption.DOT_MATCHES_ALL)
         private val SRC_REGEX = Regex("""\bsrc:\s*(\{[^\{\}]*\})""")
         private val SRCS_REGEX = Regex("""\bsrcs:\s*(\[[^\]]*\])""")

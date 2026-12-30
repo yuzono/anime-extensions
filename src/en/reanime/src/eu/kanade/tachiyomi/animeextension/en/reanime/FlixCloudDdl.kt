@@ -6,7 +6,7 @@ import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
-import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.flixCloudUrl
+import aniyomi.lib.flixcloudextractor.FlixCloudExtractor.Companion.FLIXCLOUD_URL
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.network.post
 import keiyoushi.utils.applicationContext
@@ -61,10 +61,10 @@ object FlixCloudDdl {
                         .encodedPath("/" + pathSegments.joinToString("/"))
                         .build()
                 } catch (_: Exception) {
-                    "$flixCloudUrl/d/$aid".toHttpUrl()
+                    "$FLIXCLOUD_URL/d/$aid".toHttpUrl()
                 }
             } else {
-                "$flixCloudUrl/d/$aid".toHttpUrl()
+                "$FLIXCLOUD_URL/d/$aid".toHttpUrl()
             }
 
             val jsonUrl = baseUrlForAid.newBuilder()
@@ -109,7 +109,7 @@ object FlixCloudDdl {
             } catch (_: Exception) {}
 
             val resolvedFileId = fileId ?: FILE_ID_REGEX.find(dataBody)?.value ?: return null
-            val resolvedBase = base ?: FETCH_BASE_REGEX.find(dataBody)?.value ?: flixCloudUrl
+            val resolvedBase = base ?: FETCH_BASE_REGEX.find(dataBody)?.value ?: FLIXCLOUD_URL
             val resolvedResolution = resolution ?: RESOLUTION_REGEX.find(dataBody)?.groupValues?.get(1)
             val resolvedSizeHuman = sizeHuman ?: SIZE_REGEX.find(dataBody)?.value
             val resolvedTokenPath = tokenPath ?: run {
@@ -124,7 +124,7 @@ object FlixCloudDdl {
                 null
             }
 
-            val tokenPostUrl = "$flixCloudUrl$resolvedTokenPath"
+            val tokenPostUrl = "$FLIXCLOUD_URL$resolvedTokenPath"
             val postPayload = if (turnstileToken != null) {
                 mapOf("token" to turnstileToken).toJsonString().toJsonBody()
             } else {
