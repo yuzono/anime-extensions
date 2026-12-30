@@ -2,7 +2,9 @@ package eu.kanade.tachiyomi.animeextension.en.reanime
 
 import android.util.LruCache
 import eu.kanade.tachiyomi.animeextension.en.reanime.ReAnime.Companion.parseStatus
+import eu.kanade.tachiyomi.animesource.model.ChapterType
 import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -274,8 +276,9 @@ class RecTitleDto(
 // ======================== FlixCloud Embed Data DTO ========================
 @Serializable
 class FlixcloudChapterDto(
-    val start: Long? = null,
-    val end: Long? = null,
+    val title: String? = null,
+    val start: Double = 0.0,
+    val end: Double = 0.0,
 )
 
 @Serializable
@@ -288,16 +291,54 @@ class FlixcloudSubtitleDto(
 @Serializable
 class FlixcloudEmbedDataDto(
     val subtitles: List<FlixcloudSubtitleDto>? = null,
+    val chapters: List<FlixcloudChapterDto>? = null,
     @SerialName("intro_chapter") private val introChapter: FlixcloudChapterDto? = null,
     @SerialName("outro_chapter") private val outroChapter: FlixcloudChapterDto? = null,
     @SerialName("thumbnails_vtt") val thumbnailsVtt: String? = null,
 ) {
-    fun toSkipTimes(): SkipTimes = SkipTimes(
-        introStart = introChapter?.start,
-        introEnd = introChapter?.end,
-        outroStart = outroChapter?.start,
-        outroEnd = outroChapter?.end,
-    )
+    fun toTimestamps(): List<TimeStamp> {
+        val list = chapters.orEmpty().filter { it.end > it.start }.map { chapter ->
+            val title = chapter.title ?: "Chapter"
+            val lowerName = title.lowercase()
+            val type = when {
+                "opening" in lowerName || "intro" in lowerName || lowerName == "op" -> ChapterType.Opening
+                "ending" in lowerName || "credits" in lowerName || "outro" in lowerName || lowerName == "ed" -> ChapterType.Ending
+                "recap" in lowerName -> ChapterType.Recap
+                else -> ChapterType.Other
+            }
+            TimeStamp(chapter.start, chapter.end, title, type)
+        }
+        if (list.isNotEmpty()) return list
+
+        return buildList {
+            introChapter?.let { intro ->
+                val start = intro.start
+                val end = intro.end
+                if (end > start) {
+                    add(TimeStamp(start, end, "Intro", ChapterType.Opening))
+                }
+            }
+            outroChapter?.let { outro ->
+                val start = outro.start
+                val end = outro.end
+                if (end > start) {
+                    add(TimeStamp(start, end, "Outro", ChapterType.Ending))
+                }
+            }
+        }
+    }
+
+    fun toSkipTimes(): SkipTimes {
+        val timestamps = toTimestamps()
+        val intro = timestamps.firstOrNull { it.type == ChapterType.Opening }
+        val outro = timestamps.firstOrNull { it.type == ChapterType.Ending }
+        return SkipTimes(
+            introStart = intro?.start?.toLong(),
+            introEnd = intro?.end?.toLong(),
+            outroStart = outro?.start?.toLong(),
+            outroEnd = outro?.end?.toLong(),
+        )
+    }
 }
 
 val skipTimesCache by lazy { LruCache<String, SkipTimes>(64) }
