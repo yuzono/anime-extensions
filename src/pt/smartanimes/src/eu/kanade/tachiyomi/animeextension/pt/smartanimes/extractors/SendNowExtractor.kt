@@ -10,7 +10,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.get
 import eu.kanade.tachiyomi.network.post
 import eu.kanade.tachiyomi.util.asJsoup
