@@ -12,11 +12,9 @@ import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Compa
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
-import eu.kanade.tachiyomi.animesource.model.ChapterType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
@@ -739,7 +737,12 @@ abstract class ReAnime :
 
         parsed.servers.forEach { server ->
             if (isAudioExcluded(server.dataType, server.hardsub)) return@forEach
-            val dataLink = server.dataLink ?: return@forEach
+            val rawDataLink = server.dataLink ?: return@forEach
+            val dataLink = if (server.dataType == "dub" && !rawDataLink.contains("a=1")) {
+                rawDataLink.toHttpUrl().newBuilder().setQueryParameter("a", "1").build().toString()
+            } else {
+                rawDataLink
+            }
             val serverName = if (server.hardsub) "H-SUB" else server.serverName
             val label = buildString {
                 append(audioTagOf(server.dataType, server.hardsub))
@@ -761,7 +764,12 @@ abstract class ReAnime :
             parsed.servers.forEach { server ->
                 val serverName = if (server.hardsub) "H-SUB" else server.serverName
                 if (isAudioExcluded(server.dataType, server.hardsub) || isExcluded(serverName, " Download")) return@forEach
-                val dataLink = server.dataLink?.takeIf { EMBED_AID_REGEX.containsMatchIn(it) } ?: return@forEach
+                val rawDataLink = server.dataLink?.takeIf { EMBED_AID_REGEX.containsMatchIn(it) } ?: return@forEach
+                val dataLink = if (server.dataType == "dub" && !rawDataLink.contains("a=1")) {
+                    rawDataLink.toHttpUrl().newBuilder().setQueryParameter("a", "1").build().toString()
+                } else {
+                    rawDataLink
+                }
 
                 val label = buildString {
                     append(audioTagOf(server.dataType, server.hardsub))
@@ -939,20 +947,10 @@ abstract class ReAnime :
             skipTimesCache.put(playlistUrl, skipTimes)
 
             // Step 4: Pass to PlaylistUtils
-            // Build TimeStamps for Aniyomi's skip button
-            val skipTimeStamps = buildList {
-                skipTimes.introStart?.let { start ->
-                    skipTimes.introEnd?.let { end ->
-                        add(TimeStamp(start.toDouble(), end.toDouble(), name = "Intro", type = ChapterType.Opening))
-                    }
-                }
-                skipTimes.outroStart?.let { start ->
-                    skipTimes.outroEnd?.let { end ->
-                        add(TimeStamp(start.toDouble(), end.toDouble(), name = "Outro", type = ChapterType.Ending))
-                    }
-                }
-            }
+            // Build TimeStamps and chapters from embed data
+            val timestamps = embedDataDto.toTimestamps()
 
+            val isDub = label.contains("[Dub]", true)
             val videos = playlistUtils.extractFromHls(
                 playlistUrl = playlistUrl,
                 referer = flixCloudUrl,
@@ -961,8 +959,16 @@ abstract class ReAnime :
                 videoNameGen = { quality -> quality },
                 subtitleList = subtitleTracks,
             ).map { video ->
+                val sortedAudioTracks = video.audioTracks.sortedByDescending { track ->
+                    if (isDub) {
+                        track.lang.contains("eng", true) || track.url.contains("english", true)
+                    } else {
+                        track.lang.contains("jpn", true) || track.url.contains("native", true)
+                    }
+                }
                 video.copy(
-                    timestamps = skipTimeStamps.ifEmpty { video.timestamps },
+                    audioTracks = sortedAudioTracks,
+                    timestamps = timestamps.ifEmpty { video.timestamps },
                     internalData = embedDataDto.thumbnailsVtt?.let { THUMBNAILS_PREFIX + it } ?: video.internalData,
                 )
             }
