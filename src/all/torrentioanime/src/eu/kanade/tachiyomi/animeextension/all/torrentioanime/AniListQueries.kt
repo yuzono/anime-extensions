@@ -129,6 +129,7 @@ fun anilistRelationsQuery() = """
                     node {
                         id
                         type
+                        isAdult
                         title {
                             romaji
                             english

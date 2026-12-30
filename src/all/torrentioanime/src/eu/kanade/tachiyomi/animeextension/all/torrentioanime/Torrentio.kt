@@ -362,7 +362,7 @@ abstract class Torrentio :
             .mapNotNull { edge ->
                 val node = edge.node ?: return@mapNotNull null
                 val nodeId = node.id ?: return@mapNotNull null
-                if (node.type != "ANIME") return@mapNotNull null
+                if (node.type != "ANIME" || node.isAdult == true) return@mapNotNull null
 
                 SAnime.create().apply {
                     url = nodeId.toString()

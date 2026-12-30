@@ -132,6 +132,7 @@ data class AnilistRelationEdge(
 data class AnilistRelationNode(
     val id: Int? = null,
     val type: String? = null,
+    val isAdult: Boolean? = null,
     val title: AnilistTitle? = null,
     val coverImage: AnilistCoverImage? = null,
     val status: String? = null,
