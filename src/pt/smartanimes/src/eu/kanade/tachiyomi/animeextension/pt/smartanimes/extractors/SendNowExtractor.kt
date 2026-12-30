@@ -135,16 +135,20 @@ class SendNowExtractor(private val client: OkHttpClient, private val headers: He
         val source = postDoc.selectFirst("source")
         if (source == null) {
             Log.e(tag, "No <source> element in POST response")
-            return emptyList()
+            return videosFromDocument(postDoc, name)
         }
 
         val videoUrl = source.attr("src")
         Log.d(tag, "Video source found: ${videoUrl.toHttpUrlOrNull()?.host ?: "unknown"}")
 
-        return videosFromDocument(postDoc, name)
+        val videoHeaders = Headers.headersOf("Referer", "https://$host/")
+
+        return listOf(
+            Video(videoUrl = videoUrl, videoTitle = name, headers = videoHeaders),
+        )
     }
 
-    fun videosFromDocument(doc: Document, name: String): List<Video> {
+    suspend fun videosFromDocument(doc: Document, name: String): List<Video> {
         val noRedirectClient = client.newBuilder()
             .followRedirects(false)
             .build()
@@ -164,13 +168,14 @@ class SendNowExtractor(private val client: OkHttpClient, private val headers: He
             .build()
 
         val host = doc.location().toHttpUrl().host
-        val locationUrl = noRedirectClient.newCall(POST("https://$host/", headers, formBody)).execute()
-            .header("location")
+        val locationUrl = noRedirectClient.post("https://$host/", headers, formBody).use { response ->
+            response.header("location")
             .takeIf { !it.isNullOrEmpty() }
             ?: run {
                 Log.e(tag, "location url is null or empty")
                 return emptyList()
             }
+        }
 
         val videoUrl = locationUrl.replaceAfterLast("/", "video.mp4") // the last segment has to be renamed to "video.mp4".
 
