@@ -4,10 +4,13 @@ import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.bloggerextractor.BloggerExtractor
 import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
 import keiyoushi.annotation.Source
+import keiyoushi.utils.parallelCatchingFlatMap
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -16,6 +19,7 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     // ============================== Popular ===============================
     override fun popularAnimeSelector() = "article.w_item_b > a"
+    override fun popularAnimeUrl(page: Int) = latestUpdatesUrl(page)
 
     // =============================== Latest ===============================
     override fun latestUpdatesNextPageSelector() = "div.pagination > a.arrow_pag > i.icon-caret-right"
@@ -23,6 +27,23 @@ abstract class AnimesOnlineCC : DooPlay() {
     // =============================== Search ===============================
     override fun searchAnimeSelector() = "div#animation-2 > article > div.poster > a"
     override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
+
+    // =============================== Episode ===============================
+    override fun episodeFromElement(element: Element, seasonName: String): SEpisode = SEpisode.create().apply {
+        val epNum = element.selectFirst("div.numerando")!!.text()
+            .let(episodeNumberRegex::find)
+            ?.groupValues
+            ?.last() ?: "0"
+        val href = element.selectFirst("a[href]")!!
+        val episodeName = href.ownText()
+        episode_number = epNum.toFloatOrNull() ?: 0F
+        date_upload = element.selectFirst(episodeDateSelector)
+            ?.text()
+            ?.toDate() ?: 0L
+        name = "$episodeSeasonPrefix $seasonName x $epNum - $episodeName"
+        scanlator = "$episodeSeasonPrefix $seasonName"
+        setUrlWithoutDomain(href.attr("href"))
+    }
 
     // =========================== Anime Details ============================
     override val additionalInfoSelector = "div.wp-content"
@@ -54,8 +75,9 @@ abstract class AnimesOnlineCC : DooPlay() {
         return player.ownerDocument()!!
             .selectFirst("a.options[href=\"#$id\"]")
             ?.text()
-            ?.trim()
+            .takeIf { it.equals("legendado", true) || it.equals("dublado", true) }
             .orEmpty()
+            .trim()
     }
 
     override val prefQualityValues = arrayOf("360p", "720p")
@@ -63,19 +85,22 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     private val bloggerExtractor by lazy { BloggerExtractor(client) }
 
+    override suspend fun hosterListParse(document: Document): List<Hoster> = document.select(playerOptionSelector).parallelCatchingFlatMap { player ->
+        playerVideoList(player, playerName(player), document.location())
+    }.toHosterList()
+
     override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
         val url = player.attr("src")
-        val language = name.takeIf { it.equals("legendado", true) || it.equals("dublado", true) }.orEmpty()
 
         return when {
-            "blogger.com" in url -> bloggerExtractor.videosFromUrl(url, headers, language)
+            "blogger.com" in url -> bloggerExtractor.videosFromUrl(url, headers, name)
             else -> emptyList()
         }
     }
 
     // ============================== Filters ===============================
     override fun genresListUrl() = "$baseUrl/generos/"
-    override fun genresListSelector() = "a.genre-link"
+    override fun genresListSelector() = ".wp-content a"
 
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
