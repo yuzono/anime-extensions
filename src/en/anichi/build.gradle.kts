@@ -6,14 +6,14 @@ plugins {
 
 yuzono {
     name = "Anichi"
-    versionCode = 0
-    contentWarning = ContentWarning.SAFE
+    versionCode = 3
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
     theme = "anikototheme"
 
     source {
         lang = "en"
         // https://megaplay.buzz/domains
-        baseUrl = "https://anichi.to"
+        baseUrl = "https://anichi.cz"
     }
 }

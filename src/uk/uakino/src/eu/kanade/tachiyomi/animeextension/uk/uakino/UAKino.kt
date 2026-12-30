@@ -3,6 +3,9 @@ package eu.kanade.tachiyomi.animeextension.uk.uakino
 import android.util.Log
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -11,7 +14,8 @@ import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.parseAs
@@ -20,7 +24,6 @@ import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONObject
 import org.json.JSONTokener
 import org.jsoup.Jsoup
@@ -28,7 +31,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 @Source
-abstract class UAKino : ParsedAnimeHttpLegacySource() {
+abstract class UAKino : AniSource() {
 
     override val supportsLatest = true
     private val animeSelector = "div.movie-item"
@@ -37,19 +40,13 @@ abstract class UAKino : ParsedAnimeHttpLegacySource() {
     private val animeUrl = "/animeukr"
     private val popularUrl = "/f/c.year=1921,2026/sort=rating;desc"
 
-    // =========================== Anime Details ============================
-
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
-        title = document.select("h1 span.solototle").text()
-
-        val posterUrl = document.select("a[data-fancybox=gallery]").attr("abs:href")
-        thumbnail_url = UrlUtils.fixUrl(posterUrl, baseUrl)
-        description = document.select("div.full-text[itemprop=description]").text()
-    }
-
     // ============================== Popular ===============================
 
-    override fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { it.asJsoup().toAnimesPage() }
+
+    private fun popularRequest(page: Int): Request = GET("$baseUrl$animeUrl$popularUrl/page/$page")
+
+    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
         setUrlWithoutDomain(element.select("a.movie-title").attr("href"))
         title = element.select("a.movie-title").text()
 
@@ -57,29 +54,24 @@ abstract class UAKino : ParsedAnimeHttpLegacySource() {
         thumbnail_url = UrlUtils.fixUrl(posterUrl, baseUrl)
     }
 
-    override fun popularAnimeNextPageSelector() = nextPageSelector
-
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl$animeUrl$popularUrl/page/$page")
-
-    override fun popularAnimeSelector(): String = animeSelector
+    private fun Document.toAnimesPage(selector: String = animeSelector): AnimesPage = AnimesPage(
+        select(selector).map(::popularAnimeFromElement),
+        selectFirst(nextPageSelector) != null,
+    )
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest()).awaitSuccess().use { it.asJsoup().toAnimesPage() }
 
-    override fun latestUpdatesNextPageSelector() = nextPageSelector
-
-    override fun latestUpdatesRequest(page: Int): Request = GET(baseUrl + animeUrl)
-
-    override fun latestUpdatesSelector() = animeSelector
+    private fun latestRequest(): Request = GET(baseUrl + animeUrl)
 
     // =============================== Search ===============================
 
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(query)).awaitSuccess().use {
+        it.asJsoup().toAnimesPage(selector = "div.movie-item.short-item")
+    }
 
-    override fun searchAnimeNextPageSelector() = nextPageSelector
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(query: String): Request {
         val body = FormBody.Builder()
             .add("do", "search")
             .add("subaction", "search")
@@ -97,16 +89,34 @@ abstract class UAKino : ParsedAnimeHttpLegacySource() {
         )
     }
 
-    override fun searchAnimeSelector() = "div.movie-item.short-item"
+    // =========================== Anime Details ============================
 
-    // ============================== Episode ===============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) detailsParse(anime) else anime,
+        episodes = if (fetchEpisodes) episodesParse(anime) else episodes,
+    )
 
-    override fun episodeFromElement(element: Element) = throw UnsupportedOperationException()
+    private suspend fun detailsParse(anime: SAnime): SAnime {
+        val document = client.newCall(GET(getAnimeUrl(anime))).awaitSuccess().use { it.asJsoup() }
+        return SAnime.create().apply {
+            title = document.select("h1 span.solototle").text()
 
-    override fun episodeListSelector() = throw UnsupportedOperationException()
+            val posterUrl = document.select("a[data-fancybox=gallery]").attr("abs:href")
+            thumbnail_url = UrlUtils.fixUrl(posterUrl, baseUrl)
+            description = document.select("div.full-text[itemprop=description]").text()
+            url = anime.url
+        }
+    }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val animePage = response.asJsoup()
+    // ============================== Episodes ==============================
+
+    private suspend fun episodesParse(anime: SAnime): List<SEpisode> {
+        val animePage = client.newCall(GET(getAnimeUrl(anime))).awaitSuccess().use { it.asJsoup() }
 
         // Get ID title
         val titleID = animePage.selectFirst("input[id=post_id]")
@@ -199,9 +209,11 @@ abstract class UAKino : ParsedAnimeHttpLegacySource() {
         return episodeList.reversed()
     }
 
-    // ============================ Video ===============================
+    // ============================ Video Links =============================
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = videoList(episode).toHosterList()
+
+    private suspend fun videoList(episode: SEpisode): List<Video> {
         var m3u8Episode = episode.url
         if (!episode.url.contains(".m3u8")) { // If not from another player
             // Get player script
@@ -233,10 +245,6 @@ abstract class UAKino : ParsedAnimeHttpLegacySource() {
             referer = baseUrl,
         )
     }
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 

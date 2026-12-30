@@ -9,23 +9,26 @@ import aniyomi.lib.vidbomextractor.VidBomExtractor
 import eu.kanade.tachiyomi.animeextension.ar.animelek.extractors.SharedExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.useAsJsoup
-import okhttp3.Request
-import okhttp3.Response
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 @Source
 abstract class AnimeLek :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -33,23 +36,24 @@ abstract class AnimeLek :
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeSelector() = "div.slider-episode-container div.episodes-card-container"
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get(baseUrl)
+        .useAsJsoup()
+        .toAnimesPage(POPULAR_SELECTOR, null, ::popularAnimeFromElement)
 
-    override fun popularAnimeRequest(page: Int): Request = GET(baseUrl)
+    private fun Document.toAnimesPage(selector: String, nextPageSelector: String?, fromElement: (Element) -> SAnime) = AnimesPage(
+        animes = select(selector).map(fromElement),
+        hasNextPage = nextPageSelector?.let { selectFirst(it) } != null,
+    )
 
-    override fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+    private fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
         val ahref = element.selectFirst("h3 a")!!
         setUrlWithoutDomain(ahref.attr("href"))
         title = ahref.text()
         thumbnail_url = element.selectFirst("img")?.attr("src")
     }
 
-    override fun popularAnimeNextPageSelector() = null
-
     // ============================== Episodes ==============================
-    override fun episodeListSelector() = "div.ep-card-anime-title-detail h3 a"
-
-    override fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
+    private fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
         setUrlWithoutDomain(element.attr("href"))
         val text = element.text()
         name = text
@@ -60,17 +64,16 @@ abstract class AnimeLek :
         }
     }
 
-    override fun episodeListParse(response: Response) = super.episodeListParse(response).reversed()
-
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response) = videosFromElement(response.useAsJsoup())
-
-    override fun videoListSelector() = "ul#episode-servers li.watch a"
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(baseUrl + episode.url).useAsJsoup()
+        return videosFromElement(document).toHosterList()
+    }
 
     private fun videosFromElement(document: Document): List<Video> {
         val vidbomServers = listOf("vidbam", "vadbam", "vidbom", "vidbm")
 
-        return document.select(videoListSelector()).parallelCatchingFlatMapBlocking { element ->
+        return document.select(VIDEO_LIST_SELECTOR).parallelCatchingFlatMapBlocking { element ->
             val url = element.attr("data-ep-url")
             val qualityy = element.text()
 
@@ -103,20 +106,34 @@ abstract class AnimeLek :
         }
     }
 
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
     // =============================== Search ===============================
     // TODO: Add search filters
-    override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
-
-    override fun searchAnimeNextPageSelector(): String = "li.page-item a[rel=next]"
-
-    override fun searchAnimeSelector() = "div.anime-list-content div.anime-card-container"
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList) = GET("$baseUrl/search/?s=$query&page=$page")
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.get(
+        "$baseUrl/search/".toHttpUrl().newBuilder()
+            .addQueryParameter("s", query)
+            .addQueryParameter("page", page.toString())
+            .build(),
+    )
+        .useAsJsoup()
+        .toAnimesPage(SEARCH_SELECTOR, SEARCH_NEXT_PAGE_SELECTOR, ::popularAnimeFromElement)
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val document = client.get(baseUrl + anime.url).useAsJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) document.select(EPISODE_LIST_SELECTOR).map(::episodeFromElement).reversed() else episodes,
+        )
+    }
+
+    private fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
         val infos = document.selectFirst("div.anime-container-infos")!!
         val datas = document.selectFirst("div.anime-container-data")!!
         thumbnail_url = infos.selectFirst("img")!!.attr("src")
@@ -142,13 +159,9 @@ abstract class AnimeLek :
     }
 
     // =============================== Latest ===============================
-    override fun latestUpdatesNextPageSelector() = searchAnimeNextPageSelector()
-
-    override fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
-
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/episode/?page=$page")
-
-    override fun latestUpdatesSelector() = "div.episodes-list-content div.episodes-card-container"
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get("$baseUrl/episode/?page=$page")
+        .useAsJsoup()
+        .toAnimesPage(LATEST_SELECTOR, SEARCH_NEXT_PAGE_SELECTOR, ::popularAnimeFromElement)
 
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -179,6 +192,13 @@ abstract class AnimeLek :
     }
 
     companion object {
+        private const val POPULAR_SELECTOR = "div.slider-episode-container div.episodes-card-container"
+        private const val SEARCH_SELECTOR = "div.anime-list-content div.anime-card-container"
+        private const val SEARCH_NEXT_PAGE_SELECTOR = "li.page-item a[rel=next]"
+        private const val LATEST_SELECTOR = "div.episodes-list-content div.episodes-card-container"
+        private const val EPISODE_LIST_SELECTOR = "div.ep-card-anime-title-detail h3 a"
+        private const val VIDEO_LIST_SELECTOR = "ul#episode-servers li.watch a"
+
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_TITLE = "Preferred quality"
         private const val PREF_QUALITY_DEFAULT = "720p"

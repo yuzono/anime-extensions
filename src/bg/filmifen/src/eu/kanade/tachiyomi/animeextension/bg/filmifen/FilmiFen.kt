@@ -14,7 +14,6 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
@@ -23,10 +22,17 @@ import keiyoushi.lib.jsunpacker.JsUnpacker
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeSeasonUpdate
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parallelMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
@@ -34,12 +40,10 @@ import org.jsoup.nodes.Element
 import java.io.IOException
 
 @Source
-abstract class FilmiFen : AnimeHttpSource() {
+abstract class FilmiFen : AniSource() {
     override val supportsLatest = true
 
-    override val client = network.client.newBuilder()
-        .rateLimit(3) { it.host == baseUrl.toHttpUrl().host }
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3) { it.host == baseUrl.toHttpUrl().host }
 
     override fun headersBuilder() = super.headersBuilder().add("Referer", "$baseUrl/")
 
@@ -55,17 +59,15 @@ abstract class FilmiFen : AnimeHttpSource() {
             .build()
     }
 
-    override fun popularAnimeRequest(page: Int) = catalogueRequest(page, "news_read;desc")
+    // ============================== Popular ===============================
+    override suspend fun getPopularAnime(page: Int): AnimesPage = getCatalogue(popularRequest(page))
 
-    override fun popularAnimeParse(response: Response) = catalogueParse(response)
+    private fun popularRequest(page: Int) = catalogueRequest(page, "news_read;desc")
 
-    override suspend fun getPopularAnime(page: Int) = getCatalogue(popularAnimeRequest(page))
+    // =============================== Latest ===============================
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getCatalogue(latestRequest(page))
 
-    override fun latestUpdatesRequest(page: Int) = catalogueRequest(page, "date;desc")
-
-    override fun latestUpdatesParse(response: Response) = catalogueParse(response)
-
-    override suspend fun getLatestUpdates(page: Int) = getCatalogue(latestUpdatesRequest(page))
+    private fun latestRequest(page: Int) = catalogueRequest(page, "date;desc")
 
     private fun catalogueRequest(page: Int, sort: String, category: String = ""): Request {
         val filter = buildString {
@@ -82,7 +84,10 @@ abstract class FilmiFen : AnimeHttpSource() {
         return GET(url, headers)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = getCatalogue(searchRequest(page, query, filters))
+
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isEmpty()) {
             val category = filters.firstInstanceOrNull<CategoryFilter>()?.value.orEmpty()
             val sort = filters.firstInstanceOrNull<SortFilter>()?.value ?: "news_read;desc"
@@ -97,10 +102,6 @@ abstract class FilmiFen : AnimeHttpSource() {
             .build()
         return GET(url, headers)
     }
-
-    override fun searchAnimeParse(response: Response) = catalogueParse(response)
-
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList) = getCatalogue(searchAnimeRequest(page, query, filters))
 
     private fun catalogueParse(response: Response): AnimesPage {
         val document = response.asJsoup()
@@ -149,7 +150,40 @@ abstract class FilmiFen : AnimeHttpSource() {
         return page
     }
 
-    override fun animeDetailsParse(response: Response): SAnime = detailsFromDocument(response.asJsoup())
+    // =========================== Anime Details ============================
+    private fun detailsRequest(anime: SAnime) = GET(baseUrl + anime.url, headers)
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        return client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
+            val document = response.asJsoup()
+            SAnimeUpdate(
+                anime = if (fetchDetails) detailsFromDocument(document).apply { url = anime.url } else anime,
+                episodes = if (fetchEpisodes) episodesParse(document) else episodes,
+            )
+        }
+    }
+
+    override suspend fun fetchAnimeSeasonUpdate(
+        anime: SAnime,
+        seasons: List<SAnime>,
+        fetchDetails: Boolean,
+        fetchSeasons: Boolean,
+    ): SAnimeSeasonUpdate {
+        if (!fetchDetails && !fetchSeasons) return SAnimeSeasonUpdate(anime, seasons)
+        return client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
+            val document = response.asJsoup()
+            SAnimeSeasonUpdate(
+                anime = if (fetchDetails) detailsFromDocument(document).apply { url = anime.url } else anime,
+                seasons = if (fetchSeasons) seasonsParse(document) else seasons,
+            )
+        }
+    }
 
     private fun detailsFromDocument(document: Document) = SAnime.create().apply {
         url = articlePath(document.location())
@@ -170,8 +204,7 @@ abstract class FilmiFen : AnimeHttpSource() {
         initialized = true
     }
 
-    override fun seasonListParse(response: Response): List<SAnime> {
-        val document = response.asJsoup()
+    private fun seasonsParse(document: Document): List<SAnime> {
         val seasons = document.select(".series-seasons a.series-season").map { element ->
             detailsFromDocument(document).apply {
                 url = articlePath(element.absUrl("href"))
@@ -184,8 +217,7 @@ abstract class FilmiFen : AnimeHttpSource() {
         return seasons.sortedByDescending { it.season_number }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
+    private fun episodesParse(document: Document): List<SEpisode> {
         val navigation = document.selectFirst(".series-episodes")
         if (navigation == null) {
             val title = document.movieTitle()
@@ -219,17 +251,21 @@ abstract class FilmiFen : AnimeHttpSource() {
         }.sortedByDescending { it.episode_number }
     }
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        if (episode.url.substringAfter('#', "") != TRAILER_KEY) return super.getHosterList(episode)
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val request = GET(baseUrl + episode.url, headers)
+        if (episode.url.substringAfter('#', "") != TRAILER_KEY) {
+            return client.newCall(request).awaitSuccess().use(::hostersParse)
+        }
         // Filmifen redirects short article URLs, which removes the trailer fragment.
-        return client.newCall(hosterListRequest(episode)).awaitSuccess().use { response ->
+        return client.newCall(request).awaitSuccess().use { response ->
             val trailer = response.asJsoup().playerUrls()[TRAILER_KEY]?.takeIf { it.isNotEmpty() }
                 ?: throw IllegalStateException("Трейлърът не е намерен")
             listOf(Hoster(hosterUrl = trailer, hosterName = "YouTube", internalData = TRAILER_KEY))
         }
     }
 
-    override fun hosterListParse(response: Response): List<Hoster> {
+    private fun hostersParse(response: Response): List<Hoster> {
         val document = response.asJsoup()
         val urls = document.playerUrls()
         return document.select(".tab-btn[data-player]").mapNotNull { button ->
@@ -240,11 +276,11 @@ abstract class FilmiFen : AnimeHttpSource() {
         }.sortedBy { it.internalData != "okr" }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> = when (hoster.internalData) {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = when (hoster.internalData) {
         "vdn" -> videosFromVidon(hoster.hosterUrl)
         "okr" -> okruExtractor.videosFromUrl(hoster.hosterUrl)
         "voe" -> voeExtractor.videosFromUrl(hoster.hosterUrl)
-        "fmo" -> videosFromByse(hoster.hosterUrl)
+        "fmo" -> withContext(Dispatchers.IO) { videosFromByse(hoster.hosterUrl.toEmbedUrl()) }
         TRAILER_KEY -> youtubeExtractor.videosFromUrl(hoster.hosterUrl, preferredCodecs = listOf("AV1", "VP9", "H.264"))
         else -> throw UnsupportedOperationException("Неподдържан плеър: ${hoster.hosterName}")
     }.map { video ->
@@ -265,6 +301,13 @@ abstract class FilmiFen : AnimeHttpSource() {
             it.endsWith(" fps") || it.substringBefore(" + ") in listOf("AV1", "VP9", "H.264", "HEVC", "Dolby Vision")
         }.joinToString(" - ")
         return if (bandwidth.isEmpty()) details else "$details ~$bandwidth"
+    }
+
+    // A Byse download page (/d/<id>) has the same id as its embed (/e/<id>)
+    private fun String.toEmbedUrl(): String {
+        val url = toHttpUrlOrNull() ?: return this
+        if (url.pathSegments.firstOrNull() != "d") return this
+        return url.newBuilder().setPathSegment(0, "e").build().toString()
     }
 
     private fun videosFromByse(url: String): List<Video> {

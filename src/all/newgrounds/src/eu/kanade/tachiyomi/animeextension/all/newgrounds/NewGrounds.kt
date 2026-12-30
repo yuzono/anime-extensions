@@ -1,9 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.all.newgrounds
 
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
-import androidx.preference.CheckBoxPreference
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
@@ -11,24 +7,28 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
-import keiyoushi.utils.applicationContext
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.tryParse
 import okhttp3.FormBody
-import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
-import org.json.JSONObject
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import tryParse
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -36,7 +36,7 @@ private const val PAGE_SIZE = 20
 
 @Source
 abstract class NewGrounds :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -45,101 +45,197 @@ abstract class NewGrounds :
 
     private val preferences by getPreferencesLazy()
 
-    private val handler by lazy { Handler(Looper.getMainLooper()) }
+    private val jsonHeaders = headers.newBuilder()
+        .set("X-Requested-With", "XMLHttpRequest")
+        .build()
 
+    // requires desktop UA to return all video qualities
     private val videoListHeaders by lazy {
         headers.newBuilder()
-            .add("Accept", "application/json, text/javascript, */*; q=0.01")
-            .add("X-Requested-With", "XMLHttpRequest")
-            .add("Referer", baseUrl)
+            .set("X-Requested-With", "XMLHttpRequest")
+            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 OPR/140.0.0.0")
             .build()
+    }
+
+    private var csrfToken: String? = null
+
+    private suspend fun getCsrfToken(): String {
+        csrfToken?.let { return it }
+
+        val document = client.get(baseUrl).asJsoup()
+
+        return document
+            .selectFirst("meta[name=csrf-token]")
+            ?.attr("content")
+            ?.also { csrfToken = it }
+            ?: throw Exception("CSRF token not found")
+    }
+
+    private suspend fun getListing(page: Int, section: String, filters: AnimeFilterList = AnimeFilterList()): AnimesPage {
+        if (section == PREF_SECTIONS["Your Feed"]) return getUserFeed(section)
+        val offset = (page - 1) * PAGE_SIZE
+
+        val url = "$baseUrl/$section".toHttpUrl().newBuilder()
+            .addQueryParameter("inner", "1")
+            .addQueryParameter("offset", offset.toString())
+
+        if (filters.isNotEmpty()) {
+            filters.firstInstanceOrNull<GenreFilter>().ifFilterSet {
+                url.addQueryParameter("genre", GENRE.values.elementAt(it.state))
+            }
+            filters.firstInstanceOrNull<SortingFilter>().ifFilterSet {
+                if (it.state?.index != 0) {
+                    val sortOption = SORTING.values.elementAt(it.state?.index ?: return@ifFilterSet)
+                    val direction = if (it.state?.ascending == true) "asc" else "desc"
+                    url.addQueryParameter(
+                        "sort",
+                        "$sortOption-$direction",
+                    )
+                }
+            }
+        }
+
+        val requestUrl = url.build()
+        val html = client.get(requestUrl, jsonHeaders).parseAs<ResponseDto>().content
+        val fragment = Jsoup.parseBodyFragment(html, requestUrl.toString())
+
+        val selector = animeSelector(section)
+        val anime = fragment.select(selector).map { animeFromElement(it, section) }
+        val hasNextPage = fragment.selectFirst("#load-more-items a") != null
+
+        return AnimesPage(anime, hasNextPage)
+    }
+
+    private suspend fun getUserFeed(section: String): AnimesPage {
+        val response = client.get("$baseUrl/$section")
+        val document = response.asJsoup()
+
+        val selector = animeSelector(section)
+        val anime = document.select(selector).map { animeFromElement(it, section) }
+
+        return AnimesPage(anime, false)
     }
 
     // Latest
 
     private fun getLatestSection(): String = preferences.getString("LATEST", PREF_SECTIONS["Latest"])!!
 
-    override fun latestUpdatesRequest(page: Int): Request {
-        val offset = (page - 1) * PAGE_SIZE
-        return GET("$baseUrl/${getLatestSection()}?offset=$offset", headers)
-    }
-
-    override fun latestUpdatesNextPageSelector(): String = "#load-more-items a"
-
-    override fun latestUpdatesParse(response: Response): AnimesPage {
-        checkAdultContentFiltered(response.headers)
-        return super.latestUpdatesParse(response)
-    }
-
-    override fun latestUpdatesSelector(): String = animeSelector(getLatestSection())
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = animeFromElement(element, getLatestSection())
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getListing(page, getLatestSection())
 
     // Browse
 
     private fun getPopularSection(): String = preferences.getString("POPULAR", PREF_SECTIONS["Popular"])!!
 
-    override fun popularAnimeRequest(page: Int): Request {
-        val offset = (page - 1) * PAGE_SIZE
-        return GET("$baseUrl/${getPopularSection()}?offset=$offset", headers)
-    }
-
-    override fun popularAnimeNextPageSelector(): String = "#load-more-items a"
-
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        checkAdultContentFiltered(response.headers)
-        return super.popularAnimeParse(response)
-    }
-
-    override fun popularAnimeSelector(): String = animeSelector(getPopularSection())
-
-    override fun popularAnimeFromElement(element: Element): SAnime = animeFromElement(element, getPopularSection())
+    override suspend fun getPopularAnime(page: Int): AnimesPage = getListing(page, getPopularSection())
 
     // Search
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        // Handle deeplink
+        val url = query.toHttpUrlOrNull()
+        if (url != null && url.host == baseUrl.toHttpUrl().host) {
+            val segments = url.pathSegments
+            if (segments.getOrNull(0) == "portal" && segments.getOrNull(1) == "view") {
+                val anime = getAnimeDetails(
+                    SAnime.create().apply {
+                        setUrlWithoutDomain(url.toString())
+                    },
+                ).apply {
+                    setUrlWithoutDomain(url.toString())
+                    initialized = true
+                }
+
+                return AnimesPage(listOf(anime), false)
+            }
+
+            throw Exception("Unsupported url")
+        }
+
+        // Handle search
+
+        // prepare and apply age rating
+        val ageRatingGroup = filters.firstInstanceOrNull<AgeRatingGroup>()
+
+        if (ageRatingGroup?.state?.any { it.state } == true) {
+            val body = FormBody.Builder()
+                .add("_token", getCsrfToken())
+                .apply {
+                    ageRatingGroup.state
+                        .filter { it.state }
+                        .forEach { checkbox ->
+                            val rating = ageRatings.entries
+                                .firstOrNull { it.value == checkbox.name }
+                                ?.key ?: return@forEach
+
+                            add("suitabilities[]", rating)
+                        }
+                }
+                .build()
+
+            client.post(
+                url = "$baseUrl/suitabilities",
+                body = body,
+            ).use { }
+        }
+
+        val hasSearchFilters =
+            filters.firstInstanceOrNull<AuthorFilter>()?.state?.isNotEmpty() == true ||
+                filters.firstInstanceOrNull<TagsFilter>()?.state?.isNotEmpty() == true ||
+                filters.firstInstanceOrNull<LengthFilterGroup>()?.state?.any { it.state.isNotEmpty() } == true ||
+                filters.firstInstanceOrNull<DateFilterGroup>()?.state?.any { it.state.isNotEmpty() } == true ||
+                filters.firstInstanceOrNull<FrontpagedFilter>()?.state == true
+
+        return if (query.isNotEmpty() || hasSearchFilters) {
+            searchWithFilters(page, query, filters)
+        } else {
+            getListing(page, getPopularSection(), filters)
+        }
+    }
+
+    private suspend fun searchWithFilters(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val searchUrl = "$baseUrl/search/conduct/movies".toHttpUrl().newBuilder()
+            .addQueryParameter("inner", "1")
             .addQueryParameter("page", page.toString())
 
         if (query.isNotEmpty()) searchUrl.addQueryParameter("terms", query)
 
-        filters.findInstance<MatchAgainstFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<MatchAgainstFilter>().ifFilterSet {
             searchUrl.addQueryParameter("match", MATCH_AGAINST.values.elementAt(it.state))
         }
-        filters.findInstance<TuningFilterGroup>()?.state
-            ?.findInstance<TuningExactFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<TuningFilterGroup>()?.state?.let { group ->
+            group.firstInstanceOrNull<TuningExactFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("exact", "1")
             }
-        filters.findInstance<TuningFilterGroup>()?.state
-            ?.findInstance<TuningAnyFilter>().ifFilterSet {
+            group.firstInstanceOrNull<TuningAnyFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("any", "1")
             }
-        filters.findInstance<AuthorFilter>().ifFilterSet {
+        }
+        filters.firstInstanceOrNull<AuthorFilter>().ifFilterSet {
             searchUrl.addQueryParameter("user", it.state)
         }
-        filters.findInstance<GenreFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<GenreFilter>().ifFilterSet {
             searchUrl.addQueryParameter("genre", GENRE.values.elementAt(it.state))
         }
-        filters.findInstance<LengthFilterGroup>()?.state
-            ?.findInstance<MinLengthFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<LengthFilterGroup>()?.state?.let { group ->
+            group.firstInstanceOrNull<MinLengthFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("min_length", it.state)
             }
-        filters.findInstance<LengthFilterGroup>()?.state
-            ?.findInstance<MaxLengthFilter>().ifFilterSet {
+            group.firstInstanceOrNull<MaxLengthFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("max_length", it.state)
             }
-        filters.findInstance<FrontpagedFilter>().ifFilterSet {
+        }
+        filters.firstInstanceOrNull<FrontpagedFilter>().ifFilterSet {
             searchUrl.addQueryParameter("frontpaged", "1")
         }
-        filters.findInstance<DateFilterGroup>()?.state
-            ?.findInstance<AfterDateFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<DateFilterGroup>()?.state?.let { group ->
+            group.firstInstanceOrNull<AfterDateFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("after", it.state)
             }
-        filters.findInstance<DateFilterGroup>()?.state
-            ?.findInstance<BeforeDateFilter>().ifFilterSet {
+            group.firstInstanceOrNull<BeforeDateFilter>().ifFilterSet {
                 searchUrl.addQueryParameter("before", it.state)
             }
-        filters.findInstance<SortingFilter>().ifFilterSet {
+        }
+        filters.firstInstanceOrNull<SortingFilter>().ifFilterSet {
             if (it.state?.index != 0) {
                 val sortOption = SORTING.values.elementAt(it.state?.index ?: return@ifFilterSet)
                 val direction = if (it.state?.ascending == true) "asc" else "desc"
@@ -149,27 +245,57 @@ abstract class NewGrounds :
                 )
             }
         }
-        filters.findInstance<TagsFilter>().ifFilterSet {
+        filters.firstInstanceOrNull<TagsFilter>().ifFilterSet {
             searchUrl.addQueryParameter("tags", it.state)
         }
 
-        return GET(searchUrl.build(), headers)
+        val requestUrl = searchUrl.build()
+        val html = client.get(requestUrl, jsonHeaders).parseAs<ResponseDto>().content
+        val fragment = Jsoup.parseBodyFragment(html, requestUrl.toString())
+        val anime = fragment.select("li:not(#results-load-more) a").map(
+            ::animeFromListElement,
+        )
+        val hasNextPage = fragment.selectFirst("#results-load-more") != null
+
+        return AnimesPage(anime, hasNextPage)
     }
 
-    override fun searchAnimeNextPageSelector(): String = "#results-load-more"
+    // Details
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        checkAdultContentFiltered(response.headers)
-        return super.searchAnimeParse(response)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val document = client.get("$baseUrl${anime.url}").asJsoup()
+        val relatedPlaylistUrl = document.selectFirst("div[id^=\"related_playlists\"] a:not([id^=\"related_playlists\"])")?.absUrl("href")
+        val isPartOfSeries = relatedPlaylistUrl?.startsWith("$baseUrl/series") ?: false
+
+        val newEpisodes = when {
+            !fetchEpisodes -> episodes
+            isPartOfSeries -> {
+                val response2 = client.get(relatedPlaylistUrl, headers)
+                val document2 = response2.asJsoup()
+                parseEpisodeList(document2)
+            }
+            else -> listOf(
+                SEpisode.create().apply {
+                    episode_number = 1f
+                    date_upload = dateFormat.tryParse(document.selectFirst("#sidestats  > dl:nth-of-type(2) > dd:first-of-type")?.text())
+                    name = document.selectFirst("meta[name=\"title\"]")!!.attr("content")
+                    setUrlWithoutDomain("$baseUrl${anime.url.replace("/view/","/video/")}")
+                },
+            )
+        }
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) parseAnimeDetails(document) else anime,
+            episodes = newEpisodes,
+        )
     }
 
-    override fun searchAnimeSelector(): String = "ul.itemlist li:not(#results-load-more) a"
-
-    override fun searchAnimeFromElement(element: Element): SAnime = animeFromListElement(element)
-
-    // Etc.
-
-    override fun animeDetailsParse(document: Document): SAnime {
+    private fun parseAnimeDetails(document: Document): SAnime {
         fun getStarRating(): String {
             val score: Double = document.selectFirst("#score_number")?.text()?.toDouble() ?: 0.0
             val fullStars = score.toInt()
@@ -182,13 +308,7 @@ abstract class NewGrounds :
 
         fun getAdultRating(): String {
             val rating = document.selectFirst("#embed_header h2")!!.className().substringAfter("rated-")
-            return when (rating) {
-                "e" -> "🟩 Everyone"
-                "t" -> "🟦 Ages 13+"
-                "m" -> "🟪 Ages 17+"
-                "a" -> "🟥 Adults Only"
-                else -> "❓"
-            }
+            return ageRatings[rating] ?: "❓"
         }
 
         fun getStats(): String {
@@ -215,7 +335,9 @@ abstract class NewGrounds :
             }
 
             if (descriptionElements.contains("long")) {
-                description.append("\n\n" + longDescription)
+                longDescription?.trimStart()?.takeIf { it.isNotEmpty() }?.let {
+                    description.append("\n\n").append(it)
+                }
             }
 
             if (descriptionElements.contains("stats") || preferences.getBoolean("STATS_SUMMARY", false)) {
@@ -244,132 +366,70 @@ abstract class NewGrounds :
         }
     }
 
-    override fun episodeListSelector(): String = throw UnsupportedOperationException("Not Used")
-
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException("Not Used")
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val response = client.newCall(GET("${baseUrl}${anime.url}", headers)).execute()
-        val document = response.asJsoup()
-
-        val relatedPlaylistUrl = document.selectFirst("div[id^=\"related_playlists\"] a:not([id^=\"related_playlists\"])")?.absUrl("href")
-        val isPartOfSeries = relatedPlaylistUrl?.startsWith("$baseUrl/series") ?: false
-
-        val episodes = if (isPartOfSeries) {
-            val response2 = client.newCall(GET(relatedPlaylistUrl, headers)).execute()
-            val document2 = response2.asJsoup()
-            parseEpisodeList(document2)
-        } else {
-            val dateString = document.selectFirst("#sidestats  > dl:nth-of-type(2) > dd:first-of-type")?.text()
-
-            return listOf(
-                SEpisode.create().apply {
-                    episode_number = 1f
-                    date_upload = dateFormat.tryParse(dateString)
-                    name = document.selectFirst("meta[name=\"title\"]")!!.attr("content")
-                    setUrlWithoutDomain("$baseUrl${anime.url.replace("/view/","/video/")}")
-                },
-            )
-        }
-
-        return episodes
-    }
-
-    override fun episodeListRequest(anime: SAnime): Request = throw UnsupportedOperationException()
-
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
-    private fun parseEpisodeList(document: Document): List<SEpisode> {
+    private suspend fun parseEpisodeList(document: Document): List<SEpisode> {
         val ids = document.select("li.visual-link-container").map { it.attr("data-visual-link") }
         val formBody = FormBody.Builder()
             .add("ids", ids.toString())
             .add("component_params[include_author]", "1")
-            .add("include_all_suitabilities", "0")
+            .add("include_all_suitabilities", "1")
             .add("isAjaxRequest", "1")
             .build()
 
-        val request = Request.Builder()
-            .url("$baseUrl/visual-links-fetch")
-            .post(formBody)
-            .headers(headers)
-            .build()
+        val response = client.post("$baseUrl/visual-links-fetch", formBody)
 
-        val response = client.newCall(request).execute()
+        val simples = response.parseAs<VisualLinksResponseDto>().simples
 
-        val jsonObject = JSONObject(response.body.string())
-        val episodes = mutableListOf<SEpisode>()
-
-        val simples = jsonObject.getJSONObject("simples")
-        var index = 1
-        for (key in simples.keys()) {
-            val subObject = simples.getJSONObject(key)
-
-            for (episodeKey in subObject.keys()) {
-                val episodeData = subObject.getJSONObject(episodeKey)
-                val uploaderData = episodeData.getJSONObject("user")
-
-                val episode = SEpisode.create().apply {
-                    episode_number = index.toFloat()
-                    name = episodeData.getString("title")
-                    scanlator = uploaderData.getString("user_name")
-                    setUrlWithoutDomain("$baseUrl/portal/video/${episodeData.getString("id")}")
+        val episodes = simples.values
+            .flatMap { it.values }
+            .mapIndexed { index, ep ->
+                SEpisode.create().apply {
+                    episode_number = (index + 1).toFloat()
+                    name = ep.title
+                    scanlator = ep.user.userName
+                    setUrlWithoutDomain("$baseUrl/portal/video/${ep.id}")
                 }
-
-                episodes.add(episode)
-                index++
             }
-        }
 
         return episodes.reversed()
     }
 
-    override fun videoListRequest(episode: SEpisode): Request = GET("$baseUrl${episode.url}", videoListHeaders)
+    // Video
 
-    override fun videoListParse(response: Response): List<Video> {
-        val responseBody = response.body.string()
-        val json = JSONObject(responseBody)
-        val sources = json.getJSONObject("sources")
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val response = client.get("$baseUrl${episode.url}", videoListHeaders)
+        return videoListParse(response).toHosterList()
+    }
 
-        val videos = mutableListOf<Video>()
+    private fun videoListParse(response: Response): List<Video> {
+        val dto = response.parseAs<VideoDto>()
 
-        for (quality in sources.keys()) {
-            val qualityArray = sources.getJSONArray(quality)
-            for (i in 0 until qualityArray.length()) {
-                val videoObject = qualityArray.getJSONObject(i)
-                val videoUrl = videoObject.getString("src")
-
-                videos.add(
-                    Video(
-                        url = videoUrl,
-                        quality = quality,
-                        videoUrl = videoUrl,
-                        headers = headers,
-                    ),
+        return dto.sources.flatMap { (quality, sources) ->
+            sources.map { source ->
+                Video(
+                    videoTitle = quality,
+                    videoUrl = source.src,
+                    headers = headers,
                 )
             }
         }
-
-        return videos
     }
-
-    override fun videoListSelector(): String = throw UnsupportedOperationException("Not Used")
-
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException("Not Used")
 
     // ============================== Filters ===============================
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
+        AnimeFilter.Header("Common filters"),
         SortingFilter(),
+        GenreFilter(),
+        AnimeFilter.Header("Search filters"),
         MatchAgainstFilter(),
         TuningFilterGroup(),
-        GenreFilter(),
         AuthorFilter(),
         TagsFilter(),
         LengthFilterGroup(),
         DateFilterGroup(),
         FrontpagedFilter(),
-        AnimeFilter.Separator(),
-        AnimeFilter.Header("Age rating: to change age rating open WebView and in Movies tab click on 🟩🟦🟪🟥 icons on the right. Then refresh search."), // uses ng_user0 cookie
+        AnimeFilter.Header("Persistent filters"),
+        AgeRatingGroup(),
     )
 
     // ============================ Preferences =============================
@@ -424,13 +484,6 @@ abstract class NewGrounds :
                 preferences.edit().putStringSet(key, selectedItems as Set<String>).apply()
                 true
             }
-        }.also(screen::addPreference)
-
-        CheckBoxPreference(screen.context).apply {
-            key = "PROMPT_CONTENT_FILTERED"
-            title = "Prompt to log in"
-            setDefaultValue(true)
-            summary = "Show toast when user is not logged in and therefore adult content is not accessible"
         }.also(screen::addPreference)
     }
 
@@ -488,24 +541,6 @@ abstract class NewGrounds :
     }
 
     /**
-     * Checks if cookie with username is present in response headers.
-     * If cookie is missing: displays a toast with information.
-     */
-    private fun checkAdultContentFiltered(headers: Headers) {
-        val usernameCookie: Boolean = headers.values("Set-Cookie").any { it.startsWith("NG_GG_username=") }
-        if (usernameCookie) return // user already logged in
-
-        val shouldPrompt = preferences.getBoolean("PROMPT_CONTENT_FILTERED", true)
-        if (shouldPrompt) {
-            handler.post {
-                Toast.makeText(applicationContext, "Log in via WebView to include adult content", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    private inline fun <reified T> Iterable<*>.findInstance() = find { it is T } as? T
-
-    /**
      * Executes the given [action] if the filter is set to a meaningful value.
      *
      *  @param action A function to execute if the filter is set.
@@ -523,6 +558,13 @@ abstract class NewGrounds :
             "Latest" to "movies/browse",
             "Popular" to "movies/popular",
             "Your Feed" to "social/feeds/show/favorite-artists-movies",
+        )
+
+        val ageRatings = mapOf(
+            "e" to "🟩 Everyone",
+            "t" to "🟦 Ages 13+",
+            "m" to "🟪 Ages 17+",
+            "a" to "🟥 Adults Only",
         )
     }
 }

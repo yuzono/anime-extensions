@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "Meus Animes"
-    versionCode = 1
-    contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    versionCode = 4
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
 
     source {
         lang = "pt-BR"
-        baseUrl = "https://meusanimes.vip"
+        baseUrl = "https://meusanimes.blog"
     }
 }
 

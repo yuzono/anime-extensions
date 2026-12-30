@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Jutsu TV"
-    versionCode = 3
+    versionCode = 5
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

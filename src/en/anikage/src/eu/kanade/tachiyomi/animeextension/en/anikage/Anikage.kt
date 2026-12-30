@@ -8,6 +8,8 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
@@ -16,7 +18,9 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.getPreferencesLazy
@@ -27,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
@@ -37,22 +42,18 @@ import kotlin.collections.isNotEmpty
 
 @Source
 abstract class Anikage :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest: Boolean = true
 
     private val browseApiUrl: HttpUrl get() = "$baseUrl/api/media/anime/browse".toHttpUrl()
 
-    override val disableRelatedAnimesBySearch = true
-
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Origin", baseUrl)
         .set("Referer", "$baseUrl/")
 
-    override val client = network.client.newBuilder()
-        .rateLimit(3)
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3)
 
     private val preferences by getPreferencesLazy()
 
@@ -65,7 +66,7 @@ abstract class Anikage :
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request {
+    private fun popularRequest(page: Int): Request {
         val requestUrl = browseApiUrl
             .newBuilder()
         requestUrl.addQueryParameter("page", page.toString())
@@ -78,11 +79,13 @@ abstract class Anikage :
         return buildGet(requestUrl.build())
     }
 
-    override fun popularAnimeParse(response: Response) = parseAnime(response)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    private fun popularParse(response: Response) = parseAnime(response)
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    private fun latestRequest(page: Int): Request {
         val requestUrl = browseApiUrl
             .newBuilder()
         requestUrl.addQueryParameter("page", page.toString())
@@ -95,13 +98,15 @@ abstract class Anikage :
         return buildGet(requestUrl.build())
     }
 
-    override fun latestUpdatesParse(response: Response) = parseAnime(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    private fun latestParse(response: Response) = parseAnime(response)
 
     // =============================== Search ===============================
 
     override fun getFilterList(): AnimeFilterList = Filters.FILTER_LIST
 
-    override fun searchAnimeRequest(
+    private fun searchRequest(
         page: Int,
         query: String,
         filters: AnimeFilterList,
@@ -141,18 +146,20 @@ abstract class Anikage :
         return buildGet(requestUrl.build())
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = parseAnime(response)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    private fun searchParse(response: Response): AnimesPage = parseAnime(response)
 
     // =========================== Anime Details ============================
 
     override fun getAnimeUrl(anime: SAnime): String = "$baseUrl${anime.url}"
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    private fun detailsRequest(anime: SAnime): Request {
         val animeId = anime.url.removeSuffix("/").substringAfterLast("/")
         return buildGet("$baseUrl/api/media/anime/$animeId".toHttpUrl())
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun detailsParse(response: Response): SAnime {
         val info = response.parseAs<AnimeInfoResponse>().anime
 
         val titleName = if (preferences.titleStyle == "english") {
@@ -186,12 +193,18 @@ abstract class Anikage :
 
     // ========================== Related Anime =============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
+    override val hasRelatedAnime = true
+
+    private fun relatedRequest(anime: SAnime): Request {
         val animeId = anime.url.removeSuffix("/").substringAfterLast("/")
         return buildGet("$baseUrl/api/media/anime/$animeId".toHttpUrl())
     }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = listOf(
+        Related("Related", client.newCall(relatedRequest(anime)).awaitSuccess().use(::relatedParse)),
+    )
+
+    private fun relatedParse(response: Response): List<SAnime> {
         val info = response.parseAs<AnimeInfoResponse>().anime
         val currentSlug = info.slug
 
@@ -239,9 +252,7 @@ abstract class Anikage :
 
     // ============================== Episodes ==============================
 
-    override fun episodeListParse(response: Response) = throw UnsupportedOperationException()
-
-    override fun episodeListRequest(anime: SAnime): Request {
+    private fun episodeRequest(anime: SAnime): Request {
         val animeId = anime.url.removeSuffix("/").substringAfterLast("/")
         val getHeaders = headersBuilder()
             .add("Referer", "$baseUrl${anime.url}")
@@ -255,10 +266,27 @@ abstract class Anikage :
         return GET(animeId.animeEpisodeBuilder(), headers = getHeaders)
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    // ========================== Anime & Episode Updates ==========================
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(detailsRequest(anime)).awaitSuccess().use(::detailsParse).apply { url = anime.url }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) fetchEpisodeList(anime) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private suspend fun fetchEpisodeList(anime: SAnime): List<SEpisode> {
         val animeId = anime.url.removeSuffix("/").substringAfterLast("/")
 
-        val episodesData = client.newCall(episodeListRequest(anime))
+        val episodesData = client.newCall(episodeRequest(anime))
             .awaitSuccess()
             .parseAs<List<EpisodeResult>>()
 
@@ -286,7 +314,9 @@ abstract class Anikage :
 
     private fun videoListRequestUrl(episode: SEpisode, lang: String, provider: String): String = "$baseUrl${episode.url}?lang=$lang&provider=$provider"
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = videoList(episode).toHosterList()
+
+    private suspend fun videoList(episode: SEpisode): List<Video> {
         val isDubPreferred = preferences.subOrDub == "dub"
         val primaryLabel = if (isDubPreferred) "Dub" else "Sub"
         val secondaryLabel = if (isDubPreferred) "Sub" else "Dub"

@@ -2,9 +2,13 @@ package eu.kanade.tachiyomi.multisrc.anilist
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.network.POST
-import keiyoushi.utils.AnimeHttpLegacySource
+import eu.kanade.tachiyomi.network.awaitSuccess
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -17,9 +21,29 @@ import okhttp3.Request
 import okhttp3.Response
 import uy.kohesive.injekt.injectLazy
 
-abstract class AniListAnimeHttpSource : AnimeHttpLegacySource() {
+abstract class AniListAnimeHttpSource : AniSource() {
     override val supportsLatest = true
     val json by injectLazy<Json>()
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails) return SAnimeUpdate(anime, episodes)
+        client.newCall(detailsRequest(anime)).awaitSuccess().use { response ->
+            return SAnimeUpdate(detailsParse(response).apply { url = anime.url }, episodes)
+        }
+    }
+
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = throw UnsupportedOperationException()
 
     /* =============================== Mapping AniList <> Source =============================== */
     abstract fun mapAnimeDetailUrl(animeId: Int): String
@@ -29,7 +53,7 @@ abstract class AniListAnimeHttpSource : AnimeHttpLegacySource() {
     open fun getPreferredTitleLanguage(): TitleLanguage = TitleLanguage.ROMAJI
 
     /* ===================================== Popular Anime ===================================== */
-    override fun popularAnimeRequest(page: Int): Request = buildAnimeListRequest(
+    protected open fun popularRequest(page: Int): Request = buildAnimeListRequest(
         query = ANIME_LIST_QUERY,
         variables = AnimeListVariables(
             page = page,
@@ -37,10 +61,10 @@ abstract class AniListAnimeHttpSource : AnimeHttpLegacySource() {
         ),
     )
 
-    override fun popularAnimeParse(response: Response): AnimesPage = parseAnimeListResponse(response)
+    protected open fun popularParse(response: Response): AnimesPage = parseAnimeListResponse(response)
 
     /* ===================================== Latest Anime ===================================== */
-    override fun latestUpdatesRequest(page: Int): Request = buildAnimeListRequest(
+    protected open fun latestRequest(page: Int): Request = buildAnimeListRequest(
         query = LATEST_ANIME_LIST_QUERY,
         variables = AnimeListVariables(
             page = page,
@@ -48,10 +72,10 @@ abstract class AniListAnimeHttpSource : AnimeHttpLegacySource() {
         ),
     )
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseAnimeListResponse(response)
+    protected open fun latestParse(response: Response): AnimesPage = parseAnimeListResponse(response)
 
     /* ===================================== Search Anime ===================================== */
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    protected open fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = AniListFilters.getSearchParameters(filters)
 
         val variablesObject = buildJsonObject {
@@ -96,19 +120,19 @@ abstract class AniListAnimeHttpSource : AnimeHttpLegacySource() {
         return buildRequest(query = SORT_QUERY, variables = variables)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = parseAnimeListResponse(response)
+    protected open fun searchParse(response: Response): AnimesPage = parseAnimeListResponse(response)
 
     // ============================== Filters ===============================
 
     override fun getFilterList(): AnimeFilterList = AniListFilters.FILTER_LIST
 
     /* ===================================== Anime Details ===================================== */
-    override fun animeDetailsRequest(anime: SAnime): Request = buildRequest(
+    protected open fun detailsRequest(anime: SAnime): Request = buildRequest(
         query = ANIME_DETAILS_QUERY,
         variables = json.encodeToString(AnimeDetailsVariables(mapAnimeId(anime.url))),
     )
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    protected open fun detailsParse(response: Response): SAnime {
         val media = response.parseAs<AniListAnimeDetailsResponse>().data.media
 
         return media.toSAnime()

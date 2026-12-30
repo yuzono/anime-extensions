@@ -5,6 +5,7 @@ import android.util.LruCache
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animeextension.BuildConfig
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -14,12 +15,14 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
-import keiyoushi.utils.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.delegate
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingMapNotNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
@@ -27,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -35,15 +39,18 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.seconds
 
 @keiyoushi.annotation.Source
-abstract class KissKH : Source() {
+abstract class KissKH :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client = network.client.newBuilder()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .rateLimit(5)
         .connectTimeout(30.seconds)
         .readTimeout(30.seconds)
-        .build()
+
+    private val preferences by getPreferencesLazy()
 
     private val hideUnaired: Boolean
         get() = preferences.getBoolean(PREF_HIDE_UNAIRED_KEY, PREF_HIDE_UNAIRED_DEFAULT)
@@ -63,8 +70,6 @@ abstract class KissKH : Source() {
     private val countdownDateFormat by lazy {
         SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ROOT)
     }
-
-    override val supportsRelatedAnimes = false
 
     // ============================== Popular ===============================
 
@@ -113,15 +118,27 @@ abstract class KissKH : Source() {
 
     override fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
         val dto = fetchDramaDetails(anime)
-        return SAnime.create().apply {
-            dto.title?.let { title = it }
-            status = parseStatus(dto.status)
-            dto.description?.let { description = it }
-            dto.thumbnail?.let { thumbnail_url = it }
-            initialized = true
-        }
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(dto, anime) else anime,
+            episodes = if (fetchEpisodes) episodesParse(dto) else episodes,
+        )
+    }
+
+    private fun animeDetailsParse(dto: DramaDetailDto, anime: SAnime): SAnime = SAnime.create().apply {
+        url = anime.url
+        dto.title?.let { title = it }
+        status = parseStatus(dto.status)
+        dto.description?.let { description = it }
+        dto.thumbnail?.let { thumbnail_url = it }
     }
 
     private suspend fun fetchDramaDetails(anime: SAnime): DramaDetailDto {
@@ -140,8 +157,7 @@ abstract class KissKH : Source() {
 
     // ============================== Episodes ==============================
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val dto = fetchDramaDetails(anime)
+    private suspend fun episodesParse(dto: DramaDetailDto): List<SEpisode> {
         val type = dto.type
         val episodesCount = dto.episodesCount ?: 1
         val status = dto.status.orEmpty().lowercase(Locale.ROOT)
@@ -217,7 +233,7 @@ abstract class KissKH : Source() {
 
     // =========================== Hosters & Videos ==========================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val id = episode.url
         val videoDto = fetchEpisodeVideo(id)
 
@@ -242,7 +258,7 @@ abstract class KissKH : Source() {
         )
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val id = hoster.internalData
         val videoUrl = hoster.hosterUrl.takeIf(String::isNotBlank) ?: return emptyList()
 

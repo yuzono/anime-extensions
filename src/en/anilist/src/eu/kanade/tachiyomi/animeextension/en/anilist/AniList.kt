@@ -13,12 +13,12 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.graphQLPost
 import keiyoushi.utils.parseAs
@@ -30,6 +30,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.Interceptor
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
@@ -50,20 +51,18 @@ internal val MAL_API_URLS = listOf(
 
 @Source
 abstract class AniList :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     private val apiUrl = "https://graphql.anilist.co"
 
     override val supportsLatest = true
 
-    override val disableRelatedAnimesBySearch = true
-
     override fun headersBuilder() = super.headersBuilder()
         .set("Referer", "$baseUrl/")
         .set("Origin", baseUrl)
 
-    override val client = network.client.newBuilder()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .addInterceptor(::authInterceptor)
         .addInterceptor(::rateLimitBackoffInterceptor)
         .rateLimit(25, 1.minutes, 2400.milliseconds) { it.host == "graphql.anilist.co" }
@@ -72,7 +71,6 @@ abstract class AniList :
                 it.host == "api.jikan.moe" ||
                 it.host == "jikanfortheweebs.midnightignite.me"
         }
-        .build()
 
     private val preferences by getPreferencesLazy()
 
@@ -159,24 +157,24 @@ abstract class AniList :
         )
     }
 
-    override fun popularAnimeRequest(page: Int): Request = createSortRequest("TRENDING_DESC", page)
+    private fun popularRequest(page: Int): Request = createSortRequest("TRENDING_DESC", page)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val page = response.parseGraphQLAs<PagesResponse.PagesData>().page
         val titleLang = preferences.titleLang
         val animeList = page.media.mapNotNull { it.toSAnimeOrNull(titleLang) }
         return AnimesPage(animeList, page.pageInfo.hasNextPage)
     }
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularAnimeRequest(page)).awaitSuccess().use(::popularAnimeParse)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = createSortRequest("START_DATE_DESC", page, "RELEASING")
+    private fun latestRequest(page: Int): Request = createSortRequest("START_DATE_DESC", page, "RELEASING")
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
+    private fun latestParse(response: Response): AnimesPage = popularParse(response)
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestUpdatesRequest(page)).awaitSuccess().use(::latestUpdatesParse)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
     // =============================== Search ===============================
 
@@ -274,7 +272,7 @@ abstract class AniList :
         }
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = Filters.getSearchParameters(filters)
 
         val effectiveYear = if (params.season.isNotBlank() && params.year.isBlank()) {
@@ -312,14 +310,14 @@ abstract class AniList :
         )
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
+    private fun searchParse(response: Response): AnimesPage = popularParse(response)
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val listFilter = filters.firstOrNull { it is Filters.AniListListFilter } as? Filters.AniListListFilter
         if (listFilter != null && listFilter.isActive()) {
             return getPersonalListAnime(page, listFilter, query)
         }
-        return client.newCall(searchAnimeRequest(page, query, filters)).awaitSuccess().use(::searchAnimeParse)
+        return client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
     }
 
     // ============================== Filters ===============================
@@ -330,7 +328,7 @@ abstract class AniList :
 
     override fun getAnimeUrl(anime: SAnime): String = "$baseUrl/anime/${anime.url}"
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime = detailsMutexes.getOrPut(anime.url) { Mutex() }.withLock {
+    private suspend fun getDetails(anime: SAnime): SAnime = detailsMutexes.getOrPut(anime.url) { Mutex() }.withLock {
         val titleLang = preferences.titleLang
         val additionalCovers = preferences.getBoolean(PREF_ADDITIONAL_COVERS_KEY, false)
         val cacheKey = "${anime.url}:$titleLang:$additionalCovers"
@@ -345,7 +343,7 @@ abstract class AniList :
             }
         }
 
-        val media = client.newCall(animeDetailsRequest(anime)).awaitSuccess().use {
+        val media = client.newCall(detailsRequest(anime)).awaitSuccess().use {
             it.parseGraphQLAs<DetailsResponse.DetailsData>().media
         }
         val freshAnime = media.toSAnime(titleLang)
@@ -354,7 +352,7 @@ abstract class AniList :
         return freshAnime
     }
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    private fun detailsRequest(anime: SAnime): Request {
         val id = anime.url.toIntOrNull() ?: throw IllegalArgumentException("Invalid anime id: ${anime.url}")
         return graphQLPost(
             apiUrl,
@@ -384,7 +382,19 @@ abstract class AniList :
 
     private val coverProviders by lazy { CoverProviders(client, headers) }
 
-    override fun animeDetailsParse(response: Response): SAnime = response.parseGraphQLAs<DetailsResponse.DetailsData>().media.toSAnime(preferences.titleLang)
+    private fun detailsParse(response: Response): SAnime = response.parseGraphQLAs<DetailsResponse.DetailsData>().media.toSAnime(preferences.titleLang)
+
+    // ========================== Anime & Episode Updates ==========================
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) getDetails(anime).apply { url = anime.url } else anime,
+        episodes = if (fetchEpisodes) getEpisodes(anime) else episodes,
+    )
 
     private suspend fun getAdditionalCovers(media: DetailsResponse.DetailsData.MediaObject): List<String> = coroutineScope {
         val mapping = getMappings().firstOrNull { it.anilistId == media.id }
@@ -400,13 +410,13 @@ abstract class AniList :
 
     // ============================== Episodes ==============================
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = episodeMutexes.getOrPut(anime.url) { Mutex() }.withLock {
+    private suspend fun getEpisodes(anime: SAnime): List<SEpisode> = episodeMutexes.getOrPut(anime.url) { Mutex() }.withLock {
         val cached = episodeCache[anime.url]
         if (cached != null && System.nanoTime() - cached.fetchedAt < REFRESH_INTERVAL_NANOS) {
             return@withLock cached.episodes
         }
 
-        val data = client.newCall(episodeListRequest(anime)).awaitSuccess().use {
+        val data = client.newCall(episodeRequest(anime)).awaitSuccess().use {
             it.parseGraphQLAs<AniListEpisodeResponse.DataObject>().media
         }
         val freshEpisodes = fetchEpisodes(data)
@@ -414,7 +424,7 @@ abstract class AniList :
         return freshEpisodes
     }
 
-    override fun episodeListRequest(anime: SAnime): Request {
+    private fun episodeRequest(anime: SAnime): Request {
         val id = anime.url.toIntOrNull() ?: throw IllegalArgumentException("Invalid anime id: ${anime.url}")
         return graphQLPost(
             apiUrl,
@@ -423,8 +433,6 @@ abstract class AniList :
             variables = MediaVariables(id = id, type = "ANIME"),
         )
     }
-
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
 
     private suspend fun fetchEpisodes(data: AniListEpisodeResponse.DataObject.MediaObject): List<SEpisode> {
         if (data.status == "NOT_YET_RELEASED") {
@@ -572,25 +580,9 @@ abstract class AniList :
         return null
     }
 
-    // ============================== Seasons ===============================
-
-    override fun seasonListRequest(anime: SAnime): Request = throw UnsupportedOperationException()
-
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
     // ============================ Video Links =============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> = throw UnsupportedOperationException("AniList is a tracker, not a streaming service.")
-
-    override suspend fun getVideoList(hoster: Hoster): List<Video> = throw UnsupportedOperationException()
-
-    override fun hosterListRequest(episode: SEpisode): Request = throw UnsupportedOperationException("AniList is a tracker, not a streaming service.")
-
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
-    override fun videoListRequest(hoster: Hoster): Request = throw UnsupportedOperationException()
-
-    override fun videoListParse(response: Response, hoster: Hoster): List<Video> = throw UnsupportedOperationException()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = throw UnsupportedOperationException("AniList is a tracker, not a streaming service.")
 
     // ============================= Utilities ==============================
 

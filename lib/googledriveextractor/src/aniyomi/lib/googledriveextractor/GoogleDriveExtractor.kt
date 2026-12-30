@@ -19,35 +19,36 @@ class GoogleDriveExtractor(private val client: OkHttpClient, private val headers
     fun videosFromUrl(itemId: String, videoName: String = "Video"): List<Video> {
         val url = "https://drive.usercontent.google.com/download?id=$itemId"
         val docHeaders = headers.newBuilder().apply {
-            add("Accept", ACCEPT)
-            add("Cookie", cookieList.toStr())
+            set("Accept", ACCEPT)
+            set("Cookie", cookieList.toStr())
+            // With another site's Referer, Google Drive repeats the confirmation page instead of sending the file
+            removeAll("Referer")
         }.build()
 
-        val docResp = client.newCall(
-            GET(url, docHeaders),
-        ).execute()
+        return client.newCall(GET(url, docHeaders)).execute().use { response ->
+            if (!response.isSuccessful) return emptyList()
 
-        if (!docResp.peekBody(15).string().equals("<!DOCTYPE html>", true)) {
-            return listOf(
-                Video(url, videoName, url, docHeaders),
-            )
-        }
-
-        val document = docResp.asJsoup()
-
-        val itemSize = document.selectFirst("span.uc-name-size")
-            ?.let { " ${it.ownText().trim()} " }
-            ?: ""
-
-        val videoUrl = url.toHttpUrl().newBuilder().apply {
-            document.select("input[type=hidden]").forEach {
-                setQueryParameter(it.attr("name"), it.attr("value"))
+            // Small files are sent directly
+            if (response.body.contentType()?.subtype != "html") {
+                return listOf(Video(videoUrl = url, videoTitle = videoName, headers = docHeaders))
             }
-        }.build().toString()
 
-        return listOf(
-            Video(videoUrl, videoName + itemSize, videoUrl, docHeaders),
-        )
+            // Big files need a confirmation. Pages without its form are errors, such as a login or an exceeded quota.
+            val document = response.asJsoup()
+            val form = document.selectFirst("form#download-form") ?: return emptyList()
+
+            val itemSize = document.selectFirst("span.uc-name-size")
+                ?.let { " ${it.ownText()} " }
+                ?: ""
+
+            val videoUrl = url.toHttpUrl().newBuilder().apply {
+                form.select("input[type=hidden]").forEach {
+                    setQueryParameter(it.attr("name"), it.attr("value"))
+                }
+            }.build().toString()
+
+            listOf(Video(videoUrl = videoUrl, videoTitle = videoName + itemSize, headers = docHeaders))
+        }
     }
 
     private fun List<Cookie>.toStr(): String = this.joinToString("; ") { "${it.name}=${it.value}" }

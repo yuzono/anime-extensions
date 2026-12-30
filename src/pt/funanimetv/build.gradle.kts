@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Fun Anime TV"
-    versionCode = 2
+    versionCode = 4
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "pt-BR"

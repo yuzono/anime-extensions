@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -18,28 +19,26 @@ import eu.kanade.tachiyomi.multisrc.animestream.AnimeStreamFilters.StatusFilter
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStreamFilters.StudioFilter
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStreamFilters.SubFilter
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStreamFilters.TypeFilter
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import keiyoushi.utils.parallelCatchingMapNotNull
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
+import java.util.IdentityHashMap
 import java.util.Locale
 
 abstract class AnimeStream :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -83,30 +82,32 @@ abstract class AnimeStream :
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         fetchFilterList()
-        return super.getPopularAnime(page)
+        val document = client.get(popularAnimeUrl(page)).useAsJsoup()
+        return animesPageParse(document, popularAnimeSelector(), popularAnimeNextPageSelector(), ::popularAnimeFromElement)
     }
 
-    override fun popularAnimeRequest(page: Int) = GET("$animeListUrl/?page=$page&order=popular")
+    protected open fun popularAnimeUrl(page: Int) = "$animeListUrl/?page=$page&order=popular"
 
-    override fun popularAnimeSelector() = searchAnimeSelector()
+    protected open fun popularAnimeSelector() = searchAnimeSelector()
 
-    override fun popularAnimeFromElement(element: Element) = searchAnimeFromElement(element)
+    protected open fun popularAnimeFromElement(element: Element) = searchAnimeFromElement(element)
 
-    override fun popularAnimeNextPageSelector(): String? = searchAnimeNextPageSelector()
+    protected open fun popularAnimeNextPageSelector(): String? = searchAnimeNextPageSelector()
 
     // =============================== Latest ===============================
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         fetchFilterList()
-        return super.getLatestUpdates(page)
+        val document = client.get(latestUpdatesUrl(page)).useAsJsoup()
+        return animesPageParse(document, latestUpdatesSelector(), latestUpdatesNextPageSelector(), ::latestUpdatesFromElement)
     }
 
-    override fun latestUpdatesRequest(page: Int) = GET("$animeListUrl/?page=$page&order=update")
+    protected open fun latestUpdatesUrl(page: Int) = "$animeListUrl/?page=$page&order=update"
 
-    override fun latestUpdatesSelector() = searchAnimeSelector()
+    protected open fun latestUpdatesSelector() = searchAnimeSelector()
 
-    override fun latestUpdatesFromElement(element: Element) = searchAnimeFromElement(element)
+    protected open fun latestUpdatesFromElement(element: Element) = searchAnimeFromElement(element)
 
-    override fun latestUpdatesNextPageSelector(): String? = searchAnimeNextPageSelector()
+    protected open fun latestUpdatesNextPageSelector(): String? = searchAnimeNextPageSelector()
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -122,27 +123,27 @@ abstract class AnimeStream :
 
         if (query.startsWith(PREFIX_SEARCH)) {
             val path = query.removePrefix(PREFIX_SEARCH)
-            return client.newCall(GET("$baseUrl/$path"))
-                .awaitSuccess()
-                .use(::searchAnimeByPathParse)
+            val document = client.get("$baseUrl/$path").useAsJsoup()
+            return searchAnimeByPathParse(document)
         }
 
-        return super.getSearchAnime(page, query, filters)
+        val document = client.get(searchAnimeUrl(page, query, filters)).useAsJsoup()
+        return animesPageParse(document, searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
     }
 
-    protected open fun searchAnimeByPathParse(response: Response): AnimesPage {
-        val details = animeDetailsParse(response.useAsJsoup()).apply {
-            setUrlWithoutDomain(response.request.url.toString())
+    protected open fun searchAnimeByPathParse(document: Document): AnimesPage {
+        val details = animeDetailsParse(document).apply {
+            setUrlWithoutDomain(document.location())
             initialized = true
         }
 
         return AnimesPage(listOf(details), false)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    protected open fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
         val params = AnimeStreamFilters.getSearchParameters(filters)
         return if (query.isNotEmpty()) {
-            GET("$baseUrl/page/$page/?s=$query")
+            textSearchUrl(page, query)
         } else {
             val multiString = buildString {
                 if (params.genres.isNotEmpty()) append(params.genres + "&")
@@ -150,19 +151,38 @@ abstract class AnimeStream :
                 if (params.studios.isNotEmpty()) append(params.studios + "&")
             }
 
-            GET("$animeListUrl/?page=$page&$multiString&status=${params.status}&type=${params.type}&sub=${params.sub}&order=${params.order}")
+            "$animeListUrl/?page=$page&$multiString&status=${params.status}&type=${params.type}&sub=${params.sub}&order=${params.order}"
         }
     }
 
-    override fun searchAnimeSelector() = "div.listupd article a.tip"
+    protected fun textSearchUrl(page: Int, query: String): String = baseUrl.toHttpUrl().newBuilder()
+        .addPathSegment("page")
+        .addPathSegment(page.toString())
+        .addPathSegment("")
+        .addQueryParameter("s", query)
+        .build()
+        .toString()
 
-    override fun searchAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+    protected open fun searchAnimeSelector() = "div.listupd article a.tip"
+
+    protected open fun searchAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
         setUrlWithoutDomain(element.attr("abs:href"))
         title = element.selectFirst("div.tt, div.ttl")!!.ownText()
         thumbnail_url = element.selectFirst("img")?.getImageUrl()
     }
 
-    override fun searchAnimeNextPageSelector(): String? = "div.pagination a.next, div.hpage > a.r"
+    protected open fun searchAnimeNextPageSelector(): String? = "div.pagination a.next, div.hpage > a.r"
+
+    protected open fun animesPageParse(
+        document: Document,
+        selector: String,
+        nextPageSelector: String?,
+        fromElement: (Element) -> SAnime,
+    ): AnimesPage {
+        val animes = document.select(selector).map(fromElement)
+        val hasNextPage = nextPageSelector?.let { document.selectFirst(it) } != null
+        return AnimesPage(animes, hasNextPage)
+    }
 
     // ============================== Filters ===============================
 
@@ -175,13 +195,10 @@ abstract class AnimeStream :
 
     protected open suspend fun fetchFilterList() {
         if (fetchFilters && !AnimeStreamFilters.filterInitialized()) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    AnimeStreamFilters.filterElements =
-                        client.newCall(GET(animeListUrl)).awaitSuccess()
-                            .useAsJsoup()
-                            .select(filtersSelector)
-                }
+            runCatching {
+                AnimeStreamFilters.filterElements = client.get(animeListUrl)
+                    .useAsJsoup()
+                    .select(filtersSelector)
             }
         }
     }
@@ -268,7 +285,7 @@ abstract class AnimeStream :
 
     protected open fun getAnimeDescription(document: Document) = document.select(animeDescriptionSelector).lastOrNull()?.text()
 
-    override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+    protected open fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
         setUrlWithoutDomain(document.location())
         title = document.selectFirst(animeTitleSelector)!!.text()
         thumbnail_url = document.selectFirst(animeThumbnailSelector)?.getImageUrl()
@@ -295,13 +312,27 @@ abstract class AnimeStream :
         }
     }
 
-    // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val doc = response.useAsJsoup()
-        return doc.select(episodeListSelector()).map(::episodeFromElement)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+
+        // Details and episodes live on the same page
+        val document = client.get(getAnimeUrl(anime), CacheControl.FORCE_NETWORK).useAsJsoup()
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsParse(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) episodeListParse(document) else episodes,
+        )
     }
 
-    override fun episodeListSelector() = "div.eplister > ul > li > a"
+    // ============================== Episodes ==============================
+    protected open fun episodeListParse(document: Document): List<SEpisode> = document.select(episodeListSelector()).map(::episodeFromElement)
+
+    protected open fun episodeListSelector() = "div.eplister > ul > li > a"
 
     protected open val episodePrefix = when (lang) {
         "pt-BR" -> "Episódio"
@@ -313,7 +344,7 @@ abstract class AnimeStream :
 
     protected open fun getEpisodeNumber(epNum: String) = epNum.substringBefore(" ").toFloatOrNull() ?: 0F
 
-    override fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
+    protected open fun episodeFromElement(element: Element): SEpisode = SEpisode.create().apply {
         setUrlWithoutDomain(element.attr("href"))
         element.selectFirst(".epl-num")!!.text().let {
             name = getEpisodeName(element, it)
@@ -324,26 +355,45 @@ abstract class AnimeStream :
     }
 
     // ============================ Video Links =============================
-    override fun videoListSelector() = "select.mirror > option[data-index], ul.mirror a[data-em]"
 
-    override fun videoListParse(response: Response): List<Video> {
-        val items = response.useAsJsoup().select(videoListSelector())
-        return items.parallelCatchingFlatMapBlocking { element ->
-            val name = element.text()
-            val url = getHosterUrl(element)
-            getVideoList(url, name)
+    /**
+     * Loads every server's videos at once and drops the servers that have none, as many
+     * servers use hosts no extractor supports.
+     */
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val document = client.get(getEpisodeUrl(episode), CacheControl.FORCE_NETWORK).useAsJsoup()
+        return hosterListParse(document).parallelCatchingMapNotNull { hoster ->
+            val videos = fetchVideoList(hoster).takeIf(List<Video>::isNotEmpty) ?: return@parallelCatchingMapNotNull null
+            Hoster(
+                hosterUrl = hoster.hosterUrl,
+                hosterName = hoster.hosterName,
+                videoList = videos,
+                internalData = hoster.internalData,
+            )
         }
     }
 
-    protected open suspend fun getHosterUrl(element: Element): String {
-        val encodedData = when (element.tagName()) {
-            "option" -> element.attr("value")
-            "a" -> element.attr("data-em")
-            else -> throw Exception()
-        }
+    protected open fun videoListSelector() = "select.mirror > option[data-index], ul.mirror a[data-em]"
 
-        return getHosterUrl(encodedData)
+    /** One hoster per server; its [Hoster.internalData] is the server's encoded embed, see [getHosterData]. */
+    protected open fun hosterListParse(document: Document): List<Hoster> = document.select(videoListSelector()).mapNotNull { element ->
+        val data = getHosterData(element).takeIf(String::isNotBlank) ?: return@mapNotNull null
+        Hoster(
+            hosterUrl = document.location(),
+            hosterName = element.text(),
+            internalData = data,
+        )
     }
+
+    protected open fun getHosterData(element: Element): String = when (element.tagName()) {
+        "option" -> element.attr("value")
+        "a" -> element.attr("data-em")
+        else -> throw Exception()
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = getVideoList(getHosterUrl(hoster), hoster.hosterName)
+
+    protected open suspend fun getHosterUrl(hoster: Hoster): String = getHosterUrl(hoster.internalData)
 
     protected open fun getEpisodeIframeSelector() = "iframe[src~=.]"
 
@@ -353,7 +403,7 @@ abstract class AnimeStream :
             String(Base64.decode(encodedData, Base64.DEFAULT))
                 .let(Jsoup::parse) // string -> document
         } else {
-            client.newCall(GET(encodedData, headers)).awaitSuccess().useAsJsoup()
+            client.get(encodedData).useAsJsoup()
         }
 
         return doc.selectFirst(getEpisodeIframeSelector())?.safeUrl()
@@ -374,8 +424,6 @@ abstract class AnimeStream :
         return emptyList()
     }
 
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addListPreference(
@@ -389,6 +437,14 @@ abstract class AnimeStream :
     }
 
     // ============================= Utilities ==============================
+
+    /** Orders servers by their best video, as [sortVideos] ranks all of the episode's videos. */
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val ranks = IdentityHashMap<Video, Int>()
+        flatMap { it.videoList.orEmpty() }.sortVideos().forEachIndexed { index, video -> ranks[video] = index }
+        return sortedBy { hoster -> hoster.videoList.orEmpty().minOfOrNull { ranks[it] ?: Int.MAX_VALUE } ?: Int.MAX_VALUE }
+    }
+
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.videoSortPref
         return sortedWith(

@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "AnimeQ"
-    versionCode = 5
-    contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    versionCode = 7
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
     theme = "dooplay"
 
     source {

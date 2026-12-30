@@ -3,51 +3,118 @@ package eu.kanade.tachiyomi.animeextension.all.yfantasy
 import eu.kanade.tachiyomi.animesource.model.AnimeUpdateStrategy
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 
-interface VideoEntry {
-    val videoId: String
-
-    val title: String
-
-    /** Catalog tags, e.g. `Romance`, used to relate entries to each other. */
-    val tags: List<String>
-
-    /** Some entries have no title upstream, so the id, which is also the site slug, stands in. */
+/** A video of the feed, which lists every published video with its public segment. */
+@Serializable
+class FeedItemDto(
+    val id: String,
+    private val title: String,
+    val tags: List<String> = emptyList(),
+    val publishedAt: String? = null,
+    val collection: CollectionRefDto? = null,
+    private val hiddenSegmentCount: Int = 0,
+    val publicSegment: SegmentDto? = null,
+) {
+    /** Some videos have no title upstream, so the id, which is also the site slug, stands in. */
     val displayTitle: String
-        get() = title.ifEmpty { videoId }
+        get() = title.ifEmpty { id }
 
-    /** Playable segments, ordered as the episode list is displayed. */
+    /** The feed only carries the public segment, the hidden ones are known by their id alone. */
     val segments: List<SegmentDto>
+        get() = listOfNotNull(publicSegment) +
+            (1..hiddenSegmentCount).map { SegmentDto(id = segmentId(id, it), segmentIndex = it) }
 
-    fun toSAnime(): SAnime
+    fun toSAnime() = createSAnime(id, displayTitle, tags, publicSegment, collection?.name)
 }
 
 @Serializable
+class FeedDto(
+    val items: List<FeedItemDto>,
+)
+
+@Serializable
+class CollectionRefDto(
+    val name: String,
+)
+
+/**
+ * A video of the catalog or of a guest session. Both list every segment and whether a guest can
+ * unlock it, but only the session carries the signed urls, which expire.
+ */
+@Serializable
 class AnimeDto(
-    override val videoId: String,
-    override val title: String,
-    override val tags: List<String> = emptyList(),
+    val videoId: String,
+    private val title: String,
+    private val tags: List<String> = emptyList(),
     private val currentSegment: SegmentDto? = null,
     private val hiddenSegments: List<SegmentDto> = emptyList(),
-) : VideoEntry {
-    override val segments: List<SegmentDto>
-        get() = (listOfNotNull(currentSegment) + hiddenSegments).sortedByDescending { it.segmentIndex }
+) {
+    val segments: List<SegmentDto>
+        get() = listOfNotNull(currentSegment) + hiddenSegments
 
-    override fun toSAnime() = createSAnime(videoId, displayTitle, tags, currentSegment)
+    fun toSAnime() = createSAnime(videoId, title.ifEmpty { videoId }, tags, currentSegment, collection = null)
+}
+
+@Serializable
+class SegmentDto(
+    val id: String,
+    val segmentIndex: Int,
+    private val locked: Boolean? = null,
+    val imageUrl: String? = null,
+    val signedUrl: String? = null,
+    val fallbackUrl: String? = null,
+    val speechLanguage: String? = null,
+    val audioLanguages: List<String> = emptyList(),
+) {
+    /** The public segment carries no lock state, as it is never locked. */
+    val isLocked: Boolean
+        get() = locked == true
+
+    fun toSEpisode() = SEpisode.create().apply {
+        url = id
+        name = "Episode ${segmentIndex + 1}" + if (isLocked) " 🔒" else ""
+        episode_number = (segmentIndex + 1).toFloat()
+    }
+}
+
+@Serializable
+class CollectionDto(
+    val name: String,
+    val items: List<CollectionItemDto> = emptyList(),
+)
+
+@Serializable
+class CollectionItemDto(
+    val videoId: String,
+    private val title: String,
+    private val tags: List<String> = emptyList(),
+    private val thumbnailUrl: String? = null,
+    val episodeNumber: Int? = null,
+) {
+    fun toSAnime() = SAnime.create().apply {
+        url = videoId
+        title = this@CollectionItemDto.title.ifEmpty { videoId }
+        thumbnail_url = thumbnailUrl
+        genre = tags.joinToString()
+    }
 }
 
 @Serializable
 class AuthRequestDto(
     private val token: String,
+    private val language: String,
 )
 
 @Serializable
 class AuthDto(
     val sessionToken: String,
+)
+
+@Serializable
+class RateLimitDto(
+    val retryAfterSeconds: Int? = null,
 )
 
 @Serializable
@@ -57,66 +124,30 @@ class ClaimRequestDto(
 )
 
 @Serializable
-class FeedDto(
-    val items: List<FeedItemDto>,
+class ContinueDto(
+    val outcome: String? = null,
 )
 
-@Serializable
-class FeedItemDto(
-    @SerialName("id") override val videoId: String,
-    override val title: String,
-    override val tags: List<String> = emptyList(),
-    private val publicSegment: SegmentDto? = null,
-) : VideoEntry {
-    override val segments: List<SegmentDto>
-        get() = listOfNotNull(publicSegment)
-
-    override fun toSAnime() = createSAnime(videoId, displayTitle, tags, publicSegment)
-}
-
-@Serializable
-class SegmentDto(
-    private val id: String,
-    val segmentIndex: Int,
-    val imageUrl: String? = null,
-    val speechLanguage: String? = null,
-    private val signedUrl: String? = null,
-) {
-    /**
-     * Directory of the stream files, e.g. `https://host/<uid>`.
-     * Locked segments have no [signedUrl], so their id stands in as the episode url.
-     */
-    val videoBaseUrl: String?
-        get() = signedUrl?.toHttpUrlOrNull()?.let { url ->
-            url.newBuilder()
-                .removePathSegment(url.pathSegments.lastIndex)
-                .query(null)
-                .build()
-                .toString()
-        }
-
-    fun toSEpisode(): SEpisode {
-        val baseUrl = videoBaseUrl
-
-        return SEpisode.create().apply {
-            url = baseUrl ?: id
-            name = "Episode ${segmentIndex + 1}" + if (baseUrl == null) " 🔒" else ""
-            episode_number = (segmentIndex + 1).toFloat()
-        }
-    }
-}
+fun segmentId(videoId: String, segmentIndex: Int) = "${videoId}_segment_$segmentIndex"
 
 private fun createSAnime(
     videoId: String,
     title: String,
     tags: List<String>,
     segment: SegmentDto?,
+    collection: String?,
 ) = SAnime.create().apply {
-    this.url = videoId
+    url = videoId
     this.title = title
     thumbnail_url = segment?.imageUrl
     genre = tags.joinToString()
-    description = segment?.speechLanguage?.let { "Speech language: ${it.toLanguageName()}" }
+    description = buildString {
+        collection?.let { appendLine("Collection: $it") }
+        segment?.speechLanguage?.let { appendLine("Speech language: ${it.toLanguageName()}") }
+        segment?.audioLanguages?.takeIf { it.isNotEmpty() }?.let { languages ->
+            appendLine("Audio languages: ${languages.joinToString { it.toLanguageName() }}")
+        }
+    }.trim().ifEmpty { null }
     initialized = true
     update_strategy = AnimeUpdateStrategy.ONLY_FETCH_ONCE
 }

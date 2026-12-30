@@ -68,7 +68,8 @@ data class PlayerDataDto(
     val embeds: JsonElement? = null,
 )
 
-data class EmbedItem(
+@Serializable
+class EmbedItem(
     val server: String,
     val url: String,
     val quality: String? = null,

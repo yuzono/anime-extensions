@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Jable"
-    versionCode = 2
+    versionCode = 5
     contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    libVersion = "16"
 
     listOf("zh", "en", "ja").forEach {
         source {

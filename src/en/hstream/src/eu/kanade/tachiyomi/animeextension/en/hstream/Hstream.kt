@@ -10,12 +10,14 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.post
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
@@ -34,7 +36,7 @@ import java.util.Locale
 
 @Source
 abstract class Hstream :
-    AnimeHttpSource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -42,7 +44,9 @@ abstract class Hstream :
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = GET("$baseUrl/search?order=view-count&page=$page", headers)
+    private fun popularRequest(page: Int) = GET("$baseUrl/search?order=view-count&page=$page", headers)
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
     private fun popularAnimeSelector() = "div.items-center div.w-full > a"
 
@@ -61,7 +65,7 @@ abstract class Hstream :
         thumbnail_url = "$imageBasePath/cover-ep-$epNum.webp"
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(popularAnimeSelector())
             .map(::popularAnimeFromElement)
@@ -70,7 +74,7 @@ abstract class Hstream :
         return AnimesPage(animes, hasNextPage)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    private fun latestParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(popularAnimeSelector())
             .map(::popularAnimeFromElement)
@@ -79,7 +83,7 @@ abstract class Hstream :
         return AnimesPage(animes, hasNextPage)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(popularAnimeSelector())
             .map(::popularAnimeFromElement)
@@ -91,7 +95,9 @@ abstract class Hstream :
     private fun popularAnimeNextPageSelector() = "span[aria-current] + a"
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/search?order=recently-uploaded&page=$page", headers)
+    private fun latestRequest(page: Int) = GET("$baseUrl/search?order=recently-uploaded&page=$page", headers)
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
     // =============================== Search ===============================
     override fun getFilterList() = HstreamFilters.FILTER_LIST
@@ -113,18 +119,18 @@ abstract class Hstream :
             return searchAnimeByIdParse(response)
         }
 
-        return super.getSearchAnime(page, query, filters)
+        return client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
     }
 
     private fun searchAnimeByIdParse(response: Response): AnimesPage {
-        val details = animeDetailsParse(response).apply {
+        val details = detailsParse(response).apply {
             setUrlWithoutDomain(response.request.url.toString())
             initialized = true
         }
         return AnimesPage(listOf(details), false)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = HstreamFilters.getSearchParameters(filters)
 
         val url = "$baseUrl/search".toHttpUrl().newBuilder().apply {
@@ -140,7 +146,17 @@ abstract class Hstream :
     }
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(response: Response): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) detailsParse(client.get(getAnimeUrl(anime))).apply { url = anime.url } else anime,
+        episodes = if (fetchEpisodes) episodesParse(client.get(getAnimeUrl(anime))) else episodes,
+    )
+
+    private fun detailsParse(response: Response): SAnime {
         val document = response.asJsoup()
         return SAnime.create().apply {
             status = SAnime.COMPLETED
@@ -158,7 +174,7 @@ abstract class Hstream :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val doc = response.asJsoup()
         val showPath = response.request.url.encodedPath.trimEnd('/')
 
@@ -185,12 +201,8 @@ abstract class Hstream :
             .sortedByDescending { it.episode_number }
     }
 
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val epResponse = client.get(baseUrl + episode.url, headers)
         val doc = epResponse.asJsoup()
 
@@ -277,7 +289,7 @@ abstract class Hstream :
         }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
     private fun getVideoUrlPath(isLegacy: Boolean, resolution: String): String = if (isLegacy) {
         if (resolution == "720") {

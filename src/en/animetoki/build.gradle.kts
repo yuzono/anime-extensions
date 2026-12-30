@@ -6,8 +6,8 @@ plugins {
 
 yuzono {
     name = "AnimeToki"
-    versionCode = 1
-    contentWarning = ContentWarning.NSFW
+    versionCode = 4
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {

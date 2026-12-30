@@ -2,28 +2,37 @@ package eu.kanade.tachiyomi.animeextension.de.animestream
 
 import eu.kanade.tachiyomi.animeextension.de.animestream.extractors.MetaExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 @Source
-abstract class AnimeStream : ParsedAnimeHttpLegacySource() {
+abstract class AnimeStream : AniSource() {
 
     override val supportsLatest = false
 
-    override fun popularAnimeSelector(): String = "div.movies-list div.ml-item"
+    // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/series/page/$page/")
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use { it.asJsoup().toAnimesPage() }
 
-    override fun popularAnimeFromElement(element: Element): SAnime {
+    private fun popularRequest(page: Int): Request = GET("$baseUrl/series/page/$page/")
+
+    private fun popularAnimeSelector(): String = "div.movies-list div.ml-item"
+
+    private fun popularAnimeFromElement(element: Element): SAnime {
         val anime = SAnime.create()
         anime.setUrlWithoutDomain(element.select("a").attr("href"))
         anime.thumbnail_url = element.select("a img").attr("data-original")
@@ -31,14 +40,53 @@ abstract class AnimeStream : ParsedAnimeHttpLegacySource() {
         return anime
     }
 
-    override fun popularAnimeNextPageSelector(): String = "li.active ~ li"
+    private fun popularAnimeNextPageSelector(): String = "li.active ~ li"
 
-    // episodes
+    private fun Document.toAnimesPage(): AnimesPage = AnimesPage(
+        select(popularAnimeSelector()).map(::popularAnimeFromElement),
+        selectFirst(popularAnimeNextPageSelector()) != null,
+    )
 
-    override fun episodeListSelector() = throw UnsupportedOperationException()
+    // =============================== Search ===============================
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query)).awaitSuccess().use { it.asJsoup().toAnimesPage() }
+
+    private fun searchRequest(page: Int, query: String): Request = GET("$baseUrl/page/$page/?s=$query")
+
+    // =========================== Anime Details ============================
+
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = SAnimeUpdate(
+        anime = if (fetchDetails) detailsParse(anime) else anime,
+        episodes = if (fetchEpisodes) episodesParse(anime) else episodes,
+    )
+
+    private suspend fun detailsParse(anime: SAnime): SAnime {
+        val document = client.newCall(GET(getAnimeUrl(anime))).awaitSuccess().use { it.asJsoup() }
+        return SAnime.create().apply {
+            thumbnail_url = document.select("div.thumb img").attr("src")
+            title = document.select("div.thumb img").attr("alt")
+            description = document.select("div.desc p.f-desc").text()
+            status = parseStatus(document.select("div.mvici-right span[itemprop=\"duration\"]").text())
+            genre = document.select("div.mvici-left p a[rel=\"category tag\"]").joinToString(", ") { it.text() }
+            url = anime.url
+        }
+    }
+
+    private fun parseStatus(status: String?) = when {
+        status == null -> SAnime.UNKNOWN
+        status.contains("Abgeschlossen", ignoreCase = true) -> SAnime.ONGOING
+        else -> SAnime.COMPLETED
+    }
+
+    // ============================== Episodes ==============================
+
+    private suspend fun episodesParse(anime: SAnime): List<SEpisode> {
+        val document = client.newCall(GET(getAnimeUrl(anime))).awaitSuccess().use { it.asJsoup() }
         val episodeList = mutableListOf<SEpisode>()
         val episodeElement = document.select("div.les-content a")
         episodeElement.forEach {
@@ -59,11 +107,11 @@ abstract class AnimeStream : ParsedAnimeHttpLegacySource() {
         return episode
     }
 
-    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
+    // ============================ Video Links =============================
 
-    // Video Extractor
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(getEpisodeUrl(episode))).awaitSuccess().use(::videoParse).toHosterList()
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
         return videosFromElement(document)
     }
@@ -78,52 +126,4 @@ abstract class AnimeStream : ParsedAnimeHttpLegacySource() {
         }
         return videoList.reversed()
     }
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoFromElement(element: Element) = throw UnsupportedOperationException()
-
-    // Search
-
-    override fun searchAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        anime.setUrlWithoutDomain(element.select("a").attr("href"))
-        anime.thumbnail_url = element.select("a img").attr("data-original")
-        anime.title = element.select("a img").attr("alt")
-        return anime
-    }
-
-    override fun searchAnimeNextPageSelector(): String = "li.active ~ li"
-
-    override fun searchAnimeSelector(): String = "div.movies-list div.ml-item"
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = GET("$baseUrl/page/$page/?s=$query")
-
-    // Details
-
-    override fun animeDetailsParse(document: Document): SAnime {
-        val anime = SAnime.create()
-        anime.thumbnail_url = document.select("div.thumb img").attr("src")
-        anime.title = document.select("div.thumb img").attr("alt")
-        anime.description = document.select("div.desc p.f-desc").text()
-        anime.status = parseStatus(document.select("div.mvici-right span[itemprop=\"duration\"]").text())
-        anime.genre = document.select("div.mvici-left p a[rel=\"category tag\"]").joinToString(", ") { it.text() }
-        return anime
-    }
-
-    private fun parseStatus(status: String?) = when {
-        status == null -> SAnime.UNKNOWN
-        status.contains("Abgeschlossen", ignoreCase = true) -> SAnime.ONGOING
-        else -> SAnime.COMPLETED
-    }
-
-    // Latest
-
-    override fun latestUpdatesNextPageSelector(): String = throw UnsupportedOperationException()
-
-    override fun latestUpdatesFromElement(element: Element): SAnime = throw UnsupportedOperationException()
-
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesSelector(): String = throw UnsupportedOperationException()
 }

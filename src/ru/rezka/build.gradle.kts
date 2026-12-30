@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "HDRezka"
-    versionCode = 1
+    versionCode = 3
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

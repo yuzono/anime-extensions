@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "Xfani"
-    versionCode = 8
+    versionCode = 10
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "稀饭动漫"

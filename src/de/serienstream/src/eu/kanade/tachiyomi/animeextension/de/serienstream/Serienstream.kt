@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.de.serienstream
 
-import android.util.Base64
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
@@ -8,518 +7,375 @@ import aniyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import keiyoushi.annotation.Source
-import keiyoushi.utils.ParsedAnimeHttpLegacySource
-import keiyoushi.utils.UrlUtils
+import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
-import keiyoushi.utils.bodyString
 import keiyoushi.utils.delegate
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
-import keiyoushi.utils.parallelMapNotNullBlocking
-import keiyoushi.utils.toHex
+import keiyoushi.utils.parallelMap
 import keiyoushi.utils.useAsJsoup
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import okhttp3.FormBody
-import okhttp3.Request
-import okhttp3.Response
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.CacheControl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import uy.kohesive.injekt.injectLazy
-import java.net.URLEncoder
-import java.security.MessageDigest
 
 @Source
 abstract class Serienstream :
-    ParsedAnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
     private val preferences by getPreferencesLazy()
 
-    private var preferredHoster by preferences.delegate(SConstants.PREFERRED_HOSTER, SConstants.URL_STAPE)
-    private var preferredLang by preferences.delegate(SConstants.PREFERRED_LANG, SConstants.LANG_GER_SUB)
-    private var hosterSelection by preferences.delegate(SConstants.HOSTER_SELECTION, SConstants.HOSTER_NAMES.toSet())
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(DdosGuardInterceptor(network.client))
 
-    override val client = network.client.newBuilder()
-        .addInterceptor(DdosGuardInterceptor(network.client))
-        .build()
+    // ============================== Popular ===============================
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val document = client.get("$baseUrl/beliebte-serien", headers).useAsJsoup()
 
-    private val json: Json by injectLazy()
+        // "Meistgesehen" holds only a dozen entries, so the rest of the page (new seasons, top lists per genre) follows.
+        val mostWatched = document.select("h2")
+            .firstOrNull { it.text().contains("Meistgesehen", ignoreCase = true) }
+            ?.parent()?.parent()
+            ?.select("a.show-card")
+            .orEmpty()
 
+        val animes = (mostWatched + document.select("a.show-card"))
+            .mapNotNull(::animeFromCard)
+            .distinctBy { it.url }
+
+        return AnimesPage(animes, hasNextPage = false)
+    }
+
+    // =============================== Latest ===============================
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        val document = client.get("$baseUrl/neue-episoden", headers).useAsJsoup()
+
+        val animes = document.select("table.new-episodes-table tbody tr a[href^=/serie/]")
+            .mapNotNull { link ->
+                val title = link.text().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                SAnime.create().apply {
+                    this.title = title
+                    url = seriesPath(link.attr("href"))
+                }
+            }
+            .distinctBy { it.url }
+
+        return AnimesPage(animes, hasNextPage = false)
+    }
+
+    // =============================== Search ===============================
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val genre = filters.firstInstanceOrNull<GenreFilter>()?.toUriPart().orEmpty()
+        val url = when {
+            query.isNotBlank() -> "$baseUrl/suche".toHttpUrl().newBuilder()
+                .addQueryParameter("term", query.trim())
+            genre.isNotEmpty() -> "$baseUrl/genre/$genre".toHttpUrl().newBuilder()
+            else -> return getPopularAnime(page)
+        }.apply { if (page > 1) addQueryParameter("page", page.toString()) }.build()
+
+        val document = client.get(url, headers).useAsJsoup()
+
+        // The search page lists every result twice (the "all" and "shows" tabs), so only read the shows tab.
+        val cards = if (query.isNotBlank()) {
+            document.select("div.results-group[data-group=shows] a.show-cover")
+        } else {
+            document.select("a.show-card")
+        }
+        val animes = cards.mapNotNull(::animeFromCard).distinctBy { it.url }
+
+        return AnimesPage(animes, hasNextPage = document.selectFirst("a.page-link[rel=next]") != null)
+    }
+
+    override fun getFilterList() = getSerienstreamFilters()
+
+    private fun animeFromCard(card: Element): SAnime? {
+        val img = card.selectFirst("img")
+        val title = img?.attr("alt")?.takeIf { it.isNotEmpty() } ?: return null
+        val href = card.absUrl("href").takeIf { it.isNotEmpty() } ?: return null
+
+        return SAnime.create().apply {
+            this.title = title
+            url = seriesPath(href)
+            thumbnail_url = imageUrl(img)
+        }
+    }
+
+    // ========================= Details & episodes =========================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val document = client.get(getAnimeUrl(anime), headers).useAsJsoup()
+
+        return SAnimeUpdate(
+            anime = if (fetchDetails) animeDetailsFromDocument(document).apply { url = anime.url } else anime,
+            episodes = if (fetchEpisodes) fetchAllEpisodes(document) else episodes,
+        )
+    }
+
+    private fun animeDetailsFromDocument(document: Document): SAnime = SAnime.create().apply {
+        title = document.selectFirst("h1")!!.text()
+        thumbnail_url = document.selectFirst("div.show-cover-mobile img")?.let(::imageUrl)
+        genre = seriesGroup(document, "Genre").joinToString().takeIf { it.isNotEmpty() }
+        author = seriesGroup(document, "Produzent").joinToString().takeIf { it.isNotEmpty() }
+        artist = seriesGroup(document, "Regisseur").joinToString().takeIf { it.isNotEmpty() }
+        status = parseStatus(document)
+        description = buildString {
+            document.selectFirst("div.series-description .description-text")?.text()?.let(::append)
+            val cast = seriesGroup(document, "Besetzung")
+            if (cast.isNotEmpty()) {
+                if (isNotEmpty()) append("\n\n")
+                append("Besetzung: ${cast.joinToString()}")
+            }
+            val countries = seriesGroup(document, "Land")
+            if (countries.isNotEmpty()) {
+                if (isNotEmpty()) append("\n")
+                append("Land: ${countries.joinToString()}")
+            }
+        }.takeIf { it.isNotEmpty() }
+    }
+
+    private fun seriesGroup(document: Document, label: String): List<String> = document.select("li.series-group")
+        .firstOrNull { it.selectFirst("strong")?.text()?.startsWith(label) == true }
+        ?.select("a")
+        ?.map { it.text() }
+        ?.filter { it.isNotEmpty() }
+        .orEmpty()
+
+    private fun parseStatus(document: Document): Int {
+        val years = document.selectFirst("h1 + p.text-muted")?.text() ?: return SAnime.UNKNOWN
+        val range = YEAR_RANGE_REGEX.find(years) ?: return SAnime.UNKNOWN
+        return if (range.groupValues[2] == "NA") SAnime.ONGOING else SAnime.COMPLETED
+    }
+
+    /** The series page shows the first season only, so the other seasons are fetched from their own pages. */
+    private suspend fun fetchAllEpisodes(document: Document): List<SEpisode> {
+        val seasonLinks = document.select("#season-nav a[data-season-pill]")
+        if (seasonLinks.isEmpty()) return parseEpisodes(document).reversed()
+
+        val semaphore = Semaphore(SEASON_CONCURRENCY)
+        return seasonLinks.parallelMap { link ->
+            if (link.hasClass("bg-primary")) {
+                parseEpisodes(document)
+            } else {
+                semaphore.withPermit {
+                    parseEpisodes(client.get(link.absUrl("href"), headers).useAsJsoup())
+                }
+            }
+        }.flatten().reversed()
+    }
+
+    private fun parseEpisodes(document: Document): List<SEpisode> = document
+        .select("table.episode-table tbody tr.episode-row")
+        .mapNotNull(::episodeFromRow)
+
+    private fun episodeFromRow(row: Element): SEpisode? {
+        val rawUrl = ONCLICK_URL_REGEX.find(row.attr("onclick"))?.groupValues?.get(1)
+            ?: row.selectFirst("a[href*=/episode-]")?.attr("href")
+            ?: return null
+        val path = pathOf(rawUrl)
+        val season = SEASON_REGEX.find(path)?.groupValues?.get(1) ?: "1"
+
+        val number = row.selectFirst("th.episode-number-cell")?.text()
+            ?.takeIf { it.isNotEmpty() }
+            ?: EPISODE_REGEX.find(path)?.groupValues?.get(1)
+            ?: return null
+        val title = row.selectFirst("strong.episode-title-ger")?.text()?.takeIf { it.isNotEmpty() }
+            ?: row.selectFirst("span.episode-title-eng")?.text().orEmpty()
+
+        return SEpisode.create().apply {
+            url = path
+            episode_number = number.toFloatOrNull() ?: 1f
+            name = buildString {
+                if (season == "0") append("Film $number") else append("Staffel $season Folge $number")
+                if (title.isNotEmpty()) append(" : $title")
+            }
+        }
+    }
+
+    // ============================== Hosters ===============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val episodeUrl = getEpisodeUrl(episode)
+        // The play links carry tokens tied to the current session, so they must not come from the cache.
+        val document = client.get(episodeUrl, headers, CacheControl.FORCE_NETWORK).useAsJsoup()
+        val selection = hosterSelection
+
+        return document.select("button[data-play-url]").mapNotNull { button ->
+            val playUrl = button.absUrl("data-play-url").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val provider = button.attr("data-provider-name").trim()
+            val knownHoster = HOSTER_NAMES.firstOrNull { provider.contains(it, ignoreCase = true) }
+            if (knownHoster != null && selection.isNotEmpty() && knownHoster !in selection) return@mapNotNull null
+
+            val language = LANGUAGES[button.attr("data-language-id")]?.label
+                ?: button.attr("data-language-label").trim()
+
+            Hoster(
+                hosterUrl = playUrl,
+                hosterName = "${knownHoster ?: provider.ifEmpty { "Hoster" }} ($language)",
+                internalData = listOf(knownHoster.orEmpty(), language, episodeUrl).joinToString(INTERNAL_DATA_SEPARATOR),
+            )
+        }
+    }
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val language = preferredLanguageLabel
+        val hoster = preferredHosterName
+        return sortedWith(
+            compareByDescending<Hoster> { it.hosterName.endsWith("($language)") }
+                .thenByDescending { it.hosterName.startsWith(hoster, ignoreCase = true) },
+        )
+    }
+
+    // =============================== Videos ===============================
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
     private val doodExtractor by lazy { DoodExtractor(client) }
     private val streamTapeExtractor by lazy { StreamTapeExtractor(client) }
 
-    override fun popularAnimeSelector(): String = "a.show-card"
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val (knownHoster, language, episodeUrl) = hoster.internalData.split(INTERNAL_DATA_SEPARATOR, limit = 3)
+        val url = resolvePlayUrl(hoster.hosterUrl, episodeUrl) ?: return emptyList()
+        val host = url.toHttpUrlOrNull()?.host.orEmpty()
 
-    override fun popularAnimeNextPageSelector(): String? = null
-
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/beliebte-serien")
-
-    override fun popularAnimeFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        val rawHref = element.attr("href")
-        val href = if (rawHref.contains("/staffel")) rawHref.substringBefore("/staffel") else rawHref
-        anime.url = href.ifEmpty { rawHref }
-        val img = element.selectFirst("img")
-        anime.title = img?.attr("alt")?.takeIf { it.isNotBlank() } ?: element.text().trim()
-        anime.thumbnail_url = img?.let { thumbUrl(it) }
-        return anime
-    }
-
-    override fun latestUpdatesSelector(): String = "table.new-episodes-table tbody tr"
-
-    override fun latestUpdatesNextPageSelector(): String? = null
-
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/neue-episoden")
-
-    override fun latestUpdatesParse(response: Response): AnimesPage {
-        val document = response.useAsJsoup()
-        val elements = document.select(latestUpdatesSelector())
-        val animes = elements.mapNotNull { element ->
-            val link = element.selectFirst("td a[href*=\"/serie/\"]") ?: return@mapNotNull null
-            val href = link.attr("href")
-            val serieHref = if (href.contains("/staffel")) href.substringBefore("/staffel") else href.substringBefore("/episode")
-            SAnime.create().apply {
-                url = serieHref
-                title = link.text().trim()
-            }
-        }
-        return AnimesPage(animes.distinctBy { it.url }, false)
-    }
-
-    override fun latestUpdatesFromElement(element: Element): SAnime {
-        val anime = SAnime.create()
-        val link = element.selectFirst("td a[href*=\"/serie/\"]") ?: return anime
-        val href = link.attr("href")
-        val serieHref = if (href.contains("/staffel")) href.substringBefore("/staffel") else href.substringBefore("/episode")
-        anime.url = serieHref
-        anime.title = link.text().trim()
-        return anime
-    }
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        return GET("$baseUrl/api/search/suggest?term=$encoded", headers)
-    }
-    override fun searchAnimeSelector() = throw UnsupportedOperationException()
-
-    override fun searchAnimeNextPageSelector() = throw UnsupportedOperationException()
-
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val body = response.bodyString()
-        return try {
-            val obj = json.decodeFromString<JsonObject>(body)
-            val shows = obj["shows"] as? JsonArray ?: JsonArray(emptyList())
-            val animes = shows.parallelMapNotNullBlocking { elem ->
-                val jo = elem.jsonObject
-                val link = jo["url"]?.jsonPrimitive?.content ?: return@parallelMapNotNullBlocking null
-                val title = jo["name"]?.jsonPrimitive?.content ?: return@parallelMapNotNullBlocking null
-                val thumb = jo["image"]?.jsonPrimitive?.content ?: jo["cover"]?.jsonPrimitive?.content ?: jo["thumbnail"]?.jsonPrimitive?.content
-                animeFromSearch(title, link, thumb?.let { UrlUtils.fixUrl(it, baseUrl) })
-            }
-            AnimesPage(animes, false)
-        } catch (_: Exception) {
-            try {
-                val arr = json.decodeFromString<JsonArray>(body)
-                val animes = arr.parallelMapNotNullBlocking { elem ->
-                    val jo = elem.jsonObject
-                    val link = jo["link"]?.jsonPrimitive?.content ?: return@parallelMapNotNullBlocking null
-                    val title = jo["title"]?.jsonPrimitive?.content ?: return@parallelMapNotNullBlocking null
-                    val thumb = jo["image"]?.jsonPrimitive?.content ?: jo["cover"]?.jsonPrimitive?.content ?: jo["thumbnail"]?.jsonPrimitive?.content
-                    animeFromSearch(title, link, thumb?.let { UrlUtils.fixUrl(it, baseUrl) })
-                }
-                AnimesPage(animes, false)
-            } catch (_: Exception) {
-                AnimesPage(emptyList(), false)
-            }
-        }
-    }
-
-    private fun animeFromSearch(
-        title: String,
-        link: String,
-        thumbnailUrl: String? = null,
-    ): SAnime = SAnime.create().apply {
-        this.title = title.replace("<em>", "").replace("</em>", "")
-        url = link
-        thumbnail_url = thumbnailUrl
-    }
-
-    override fun searchAnimeFromElement(element: Element) = throw UnsupportedOperationException()
-
-    override fun animeDetailsParse(document: Document): SAnime {
-        val anime = SAnime.create()
-        anime.title = document.selectFirst("h1")?.text()?.trim()
-            ?: document.selectFirst("title")?.text()?.substringBefore(" |")?.trim() ?: ""
-        val img = document.selectFirst("div.show-cover-mobile img")
-            ?: document.selectFirst("div.col-5 picture img")
-            ?: document.selectFirst("img[data-src*=\"/media/images/channel/\"]")
-            ?: document.selectFirst("picture img")
-        anime.thumbnail_url = img?.let { thumbUrl(it) }
-        anime.genre = document.select("a[href^=\"/genre/\"]").joinToString(", ") { it.text().trim() }
-        anime.description = document.selectFirst("div.series-description span.description-text")?.text()?.trim()
-            ?: document.selectFirst("div.series-description")?.text()?.trim()
-            ?: document.selectFirst("meta[name=description]")?.attr("content")?.trim() ?: ""
-        val producersChip = document.select("[id^=pg-produzenten-] a").eachText()
-        val directorsChip = document.select("[id^=pg-regisseure-] a").eachText()
-        val actorsChip = document.select("[id^=pg-besetzung-] a").eachText()
-        val producersSerie = document.select("li.series-group:has(strong:contains(Produzent)) a").eachText()
-        val directorsSerie = document.select("li.series-group:has(strong:contains(Regisseur)) a").eachText()
-        val actorsSerie = document.select("li.series-group:has(strong:contains(Besetzung)) a").eachText()
-        val author = when {
-            producersChip.isNotEmpty() -> producersChip.joinToString(", ")
-            directorsChip.isNotEmpty() -> directorsChip.joinToString(", ")
-            actorsChip.isNotEmpty() -> actorsChip.joinToString(", ")
-            producersSerie.isNotEmpty() -> producersSerie.joinToString(", ")
-            directorsSerie.isNotEmpty() -> directorsSerie.joinToString(", ")
-            actorsSerie.isNotEmpty() -> actorsSerie.joinToString(", ")
-            else -> document.select("div.chips-wrap a").joinToString(", ") { it.text().trim() }
-        }
-        if (author.isNotBlank()) anime.author = author
-        anime.status = parseStatus(document)
-        return anime
-    }
-
-    private fun parseStatus(document: Document): Int {
-        val yearBlock = document.selectFirst("p.small.text-muted.mb-2")?.text() ?: return SAnime.UNKNOWN
-        val yearRange = Regex("""((?:19|20)\d{2})\s*[-–]\s*((?:19|20)\d{2}|NA)""").find(yearBlock)
-            ?: return SAnime.UNKNOWN
-        return if (yearRange.groupValues[2] == "NA") SAnime.ONGOING else SAnime.COMPLETED
-    }
-
-    override fun episodeListSelector() = throw UnsupportedOperationException()
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.useAsJsoup()
-        val episodeList = mutableListOf<SEpisode>()
-        var seasonLinks = document.select("nav#season-nav a[data-season-pill]")
-        if (seasonLinks.isEmpty()) seasonLinks = document.select("a[data-season-pill]")
-        if (seasonLinks.isEmpty()) seasonLinks = document.select("#stream > ul:nth-child(1) > li > a")
-        if (seasonLinks.isEmpty()) {
-            val rows = document.select("table.episode-table tbody tr.episode-row")
-            if (rows.isNotEmpty()) {
-                val baseSeasonUrl = response.request.url.toString()
-                episodeList.addAll(rows.mapNotNull { parseEpisodeRow(it, baseSeasonUrl) })
-                return episodeList.reversed()
-            }
-            return emptyList()
-        }
-        val baseRequestUrl = response.request.url.toString()
-        for (seasonLink in seasonLinks) {
-            val seasonHref = seasonLink.attr("abs:href")
-            if (seasonHref.isBlank()) continue
-            val seasonDoc = if (seasonHref == baseRequestUrl) {
-                document
-            } else {
-                try {
-                    client.newCall(GET(seasonHref)).execute().useAsJsoup()
-                } catch (_: Exception) {
-                    continue
-                }
-            }
-            val rows = seasonDoc.select("table.episode-table tbody tr.episode-row")
-            if (rows.isNotEmpty()) {
-                episodeList.addAll(rows.mapNotNull { parseEpisodeRow(it, seasonHref) })
-            } else {
-                val epLinks = seasonDoc.select("nav#episode-nav a[href*=\"/episode-\"]")
-                epLinks.forEach { el ->
-                    val ep = SEpisode.create()
-                    val href = el.attr("abs:href")
-                    ep.url = href.ifEmpty { el.attr("href") }.removePrefix(baseUrl)
-                    val epNum = el.text().trim().toIntOrNull() ?: 1
-                    val seasonNum = seasonHref.substringAfter("/staffel-").substringBefore("/").ifEmpty { "1" }
-                    ep.name = "Staffel $seasonNum Folge $epNum"
-                    ep.episode_number = epNum.toFloat()
-                    episodeList.add(ep)
-                }
-            }
-        }
-        return episodeList.reversed()
-    }
-
-    private fun parseEpisodeRow(element: Element, seasonUrl: String): SEpisode? {
-        val episode = SEpisode.create()
-        val onclick = element.attr("onclick")
-        val href = Regex("""window\.location='([^']+)'""").find(onclick)?.groupValues?.get(1)
-            ?: element.selectFirst("a[href*=\"/episode-\"]")?.attr("href")
-            ?: ""
-        if (href.isBlank()) return null
-        episode.url = href
-        val seasonNumRaw = seasonUrl.substringAfter("/staffel-", "").takeWhile(Char::isDigit).ifEmpty { "1" }
-        val isFilm = seasonNumRaw == "0" || seasonUrl.contains("/staffel-0")
-        val epNumText = element.selectFirst("th.episode-number-cell")?.text()?.trim()
-            ?: Regex("""episode-(\d+)""").find(href)?.groupValues?.get(1) ?: "1"
-        val epNum = epNumText.toIntOrNull() ?: 1
-        val titleGer = element.selectFirst("strong.episode-title-ger")?.text()?.trim()
-            ?: element.selectFirst("td.episode-title-cell strong")?.text()?.trim() ?: ""
-        val titleEng = element.selectFirst("span.episode-title-eng")?.text()?.trim() ?: ""
-        val displayTitle = when {
-            titleGer.isNotBlank() -> titleGer
-            titleEng.isNotBlank() -> titleEng
-            else -> "Episode $epNum"
-        }
-        if (isFilm) {
-            episode.name = "Film $epNum : $displayTitle"
-        } else {
-            episode.name = "Staffel $seasonNumRaw Folge $epNum : $displayTitle"
-        }
-        episode.episode_number = epNum.toFloat()
-        return episode
-    }
-
-    // Unreachable: episodeListParse is overridden and episodeListSelector throws, but the base
-    // class requires a non-null episode here.
-    override fun episodeFromElement(element: Element): SEpisode = parseEpisodeRow(element, element.attr("abs:href").substringBefore("/episode")) ?: SEpisode.create()
-
-    override fun videoListSelector() = throw UnsupportedOperationException()
-
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.useAsJsoup()
-        val csrfToken = document.selectFirst("meta[name=csrf-token]")?.attr("content") ?: ""
-        val formToken = document.selectFirst("input[name=_token]")?.attr("value") ?: csrfToken
-        val buttons = document.select("button.link-box[data-play-url]")
-            .ifEmpty { document.select("div.link-wrapper button[data-play-url]") }
-            .ifEmpty { document.select("button[data-play-url]") }
-        val selection = hosterSelection
-        val altcha = try {
-            fetchAltcha(response.request.url.toString(), csrfToken)
-        } catch (_: Exception) {
-            null
-        }
-
-        return buttons.parallelCatchingFlatMapBlocking { btn ->
-            val provider = btn.attr("data-provider-name").trim()
-            val langId = btn.attr("data-language-id").trim()
-            val langLabel = btn.attr("data-language-label").trim()
-            val playUrl = btn.attr("data-play-url").trim()
-            if (playUrl.isBlank()) return@parallelCatchingFlatMapBlocking emptyList()
-            val language = getLanguage(langId) ?: getLanguage(langLabel) ?: langLabel
-            val preFilterPass = when {
-                selection.isEmpty() -> true
-                provider.equals("VOE", true) -> selection.contains(SConstants.NAME_VOE)
-                provider.equals("Doodstream", true) || provider.contains("Dood", true) -> selection.contains(SConstants.NAME_DOOD)
-                provider.contains("Streamtape", true) -> selection.contains(SConstants.NAME_STAPE)
-                provider.equals("Provider", true) -> true
-                else -> selection.contains(provider)
-            }
-            if (!preFilterPass) return@parallelCatchingFlatMapBlocking emptyList()
-
-            val rawT = if (playUrl.contains("t=")) playUrl.substringAfter("t=").substringBefore("&") else playUrl
-            if (rawT.isBlank()) return@parallelCatchingFlatMapBlocking emptyList()
-            val t = try {
-                java.net.URLDecoder.decode(rawT.replace("+", "%2B"), "UTF-8")
-            } catch (_: Exception) {
-                rawT
-            }
-            if (t.isBlank()) return@parallelCatchingFlatMapBlocking emptyList()
-
-            val hosterUrl = resolveHosterUrl(t, csrfToken, formToken, response.request.url.toString(), playUrl, altcha) ?: return@parallelCatchingFlatMapBlocking emptyList()
-            if (hosterUrl.isBlank() || hosterUrl.contains("/r?") || hosterUrl == "$baseUrl/r" || hosterUrl == baseUrl) return@parallelCatchingFlatMapBlocking emptyList()
-
-            if (provider.equals("Provider", true)) {
-                val isVoe = hosterUrl.contains("voe", true)
-                val isDood = hosterUrl.contains("dood", true) || hosterUrl.contains("myvidplay", true)
-                val isStape = hosterUrl.contains("streamtape", true)
-                when {
-                    isVoe && selection.isNotEmpty() && !selection.contains(SConstants.NAME_VOE) -> return@parallelCatchingFlatMapBlocking emptyList()
-                    isDood && selection.isNotEmpty() && !selection.contains(SConstants.NAME_DOOD) -> return@parallelCatchingFlatMapBlocking emptyList()
-                    isStape && selection.isNotEmpty() && !selection.contains(SConstants.NAME_STAPE) -> return@parallelCatchingFlatMapBlocking emptyList()
-                }
-            }
-
+        val hosterName = knownHoster.ifEmpty {
             when {
-                hosterUrl.contains("voe", true) && (selection.isEmpty() || selection.contains(SConstants.NAME_VOE)) -> voeExtractor.videosFromUrl(hosterUrl, language)
-                hosterUrl.contains("dood", true) || hosterUrl.contains("myvidplay", true) -> {
-                    if (selection.isEmpty() || selection.contains(SConstants.NAME_DOOD)) {
-                        doodExtractor.videoFromUrl(hosterUrl, language)?.let(::listOf) ?: emptyList()
-                    } else {
-                        emptyList()
-                    }
-                }
-                hosterUrl.contains("streamtape", true) -> {
-                    if (selection.isEmpty() || selection.contains(SConstants.NAME_STAPE)) {
-                        streamTapeExtractor.videoFromUrl(hosterUrl, "$language - Streamtape")?.let(::listOf) ?: emptyList()
-                    } else {
-                        emptyList()
-                    }
-                }
-                provider.equals("VOE", true) -> voeExtractor.videosFromUrl(hosterUrl, language)
-                else -> emptyList()
+                "voe" in host -> NAME_VOE
+                DOOD_HOSTS.any { it in host } -> NAME_DOOD
+                "streamtape" in host -> NAME_STAPE
+                else -> ""
             }
         }
-    }
+        val selection = hosterSelection
+        if (hosterName.isNotEmpty() && selection.isNotEmpty() && hosterName !in selection) return emptyList()
 
-    private fun resolveHosterUrl(t: String, csrfToken: String, formToken: String, referer: String, playUrl: String, altcha: String?): String? = try {
-        val formBuilder = FormBody.Builder()
-            .add("_token", formToken.ifEmpty { csrfToken })
-            .add("t", t)
-        if (!altcha.isNullOrBlank()) formBuilder.add("altcha", altcha)
-        val formBody = formBuilder.build()
-        val req = Request.Builder()
-            .url("$baseUrl/r")
-            .post(formBody)
-            .addHeader("Referer", referer)
-            .addHeader("X-CSRF-TOKEN", csrfToken)
-            .addHeader("X-Requested-With", "XMLHttpRequest")
-            .addHeader("Origin", baseUrl)
-            .build()
-        val noRedirectClient = client.newBuilder().followRedirects(false).build()
-        noRedirectClient.newCall(req).execute().use { res ->
-            var loc = res.header("Location")
-            if (loc.isNullOrBlank()) {
-                val body = res.bodyString()
-                val meta = Regex("""url='([^']+)'""").find(body)?.groupValues?.get(1)
-                    ?: Regex("""URL='([^']+)'""", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)
-                loc = meta ?: res.request.url.toString()
-                if (loc.contains("/r?") || loc == "$baseUrl/r") {
-                    val play = UrlUtils.fixUrl(playUrl, baseUrl) ?: return null
-                    client.newCall(GET(play)).execute().use { getRes ->
-                        loc = getRes.header("Location") ?: getRes.request.url.toString()
-                        if (loc.contains("/r?")) {
-                            val b = getRes.bodyString()
-                            loc = Regex("""url='([^']+)'""").find(b)?.groupValues?.get(1) ?: loc
-                        }
-                    }
-                }
-            }
-            loc
-        }
-    } catch (_: Exception) {
-        null
-    }
-
-    private fun fetchAltcha(referer: String, csrfToken: String): String? {
-        val req = Request.Builder()
-            .url("$baseUrl/api/inline/verify-init")
-            .get()
-            .addHeader("Referer", referer)
-            .addHeader("X-CSRF-TOKEN", csrfToken)
-            .addHeader("X-Requested-With", "XMLHttpRequest")
-            .build()
-        return client.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return null
-            val body = res.bodyString()
-            val obj = json.decodeFromString<JsonObject>(body)
-            val algorithm = obj["algorithm"]?.jsonPrimitive?.content ?: return null
-            val challenge = obj["challenge"]?.jsonPrimitive?.content ?: return null
-            val salt = obj["salt"]?.jsonPrimitive?.content ?: return null
-            val signature = obj["signature"]?.jsonPrimitive?.content ?: return null
-            val maxnumber = obj["maxnumber"]?.jsonPrimitive?.content?.toIntOrNull() ?: 100000
-            val number = solveAltcha(challenge, salt, algorithm, maxnumber) ?: return null
-            val payload = buildJsonObject {
-                put("algorithm", algorithm)
-                put("challenge", challenge)
-                put("salt", salt)
-                put("signature", signature)
-                put("number", number)
-            }
-            val jsonStr = json.encodeToString(JsonObject.serializer(), payload)
-            Base64.encodeToString(jsonStr.toByteArray(), Base64.NO_WRAP)
+        return when (hosterName) {
+            NAME_VOE -> voeExtractor.videosFromUrl(url, "($language) ")
+            NAME_DOOD -> doodExtractor.videosFromUrl(url, "($language)")
+            NAME_STAPE -> streamTapeExtractor.videosFromUrl(url, "($language) $NAME_STAPE")
+            else -> emptyList()
         }
     }
 
-    private fun solveAltcha(challenge: String, salt: String, algorithm: String, maxnumber: Int): Int? {
-        val md = try {
-            MessageDigest.getInstance(algorithm)
-        } catch (_: Exception) {
-            return null
+    /**
+     * The play url redirects to the hoster once the site's player check (Turnstile and Altcha) has been passed in
+     * this session. Otherwise it stays on the site, and only the WebView can pass the check. A removed link answers
+     * 404 or 410 and gives null. A link that already points off the site is the hoster itself, so the episode page
+     * is not sent to it as Referer.
+     */
+    private suspend fun resolvePlayUrl(playUrl: String, episodeUrl: String): String? {
+        val siteHost = baseUrl.toHttpUrl().host
+        val playHttpUrl = playUrl.toHttpUrlOrNull() ?: return null
+        if (playHttpUrl.host != siteHost) return playUrl
+        val pageHeaders = headers.newBuilder().set("Referer", episodeUrl).build()
+        val refreshUrl = client.get(playHttpUrl, pageHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false).use { response ->
+            if (response.code == 404 || response.code == 410) return null
+            val finalUrl = response.request.url
+            if (finalUrl.host != siteHost) return finalUrl.toString()
+            META_REFRESH_REGEX.find(response.body.string())?.groupValues?.get(1)
         }
-        for (i in 0..maxnumber) {
-            val hash = md.digest((salt + i.toString()).toByteArray())
-            val hex = hash.toHex()
-            if (hex == challenge) return i
-            md.reset()
-        }
-        return null
+        refreshUrl?.toHttpUrlOrNull()?.takeIf { it.host != siteHost }?.let { return it.toString() }
+
+        throw Exception("Sicherheitsabfrage nötig: Episode in WebView öffnen, die Abfrage bestätigen und es erneut versuchen")
     }
 
-    private fun thumbUrl(img: Element): String? {
-        val url = img.attr("abs:data-src").ifBlank { img.attr("abs:src") }
-            .ifBlank {
-                val raw = img.attr("data-src").ifBlank { img.attr("src") }
-                when {
-                    raw.startsWith("http") -> raw
-                    raw.isNotBlank() -> baseUrl + raw
-                    else -> ""
-                }
-            }
-        return url.ifBlank { null }
-    }
+    // ============================== Utilities =============================
+    private fun imageUrl(img: Element): String? = sequenceOf("data-src", "src")
+        .map { img.absUrl(it) }
+        .firstOrNull { it.startsWith("http") }
 
-    private val langMap = mapOf(
-        "1" to SConstants.LANG_GER_DUB,
-        "Deutsch" to SConstants.LANG_GER_DUB,
-        "3" to SConstants.LANG_GER_SUB,
-        "Ger-Sub" to SConstants.LANG_GER_SUB,
-        "2" to SConstants.LANG_ENG_SUB,
-        "Englisch" to SConstants.LANG_ENG_SUB,
-        "English" to SConstants.LANG_ENG_SUB,
-    )
+    private fun seriesPath(url: String): String = SERIES_PATH_REGEX.find(pathOf(url))?.value ?: pathOf(url)
 
-    private fun getLanguage(key: String): String? {
-        val k = key.trim()
-        langMap[k]?.let { return it }
-        // Only exact matches are meaningful for numeric IDs ("10" must not match "1");
-        // fuzzy matching is reserved for textual labels.
-        if (k.isNotEmpty() && k.all(Char::isDigit)) return null
-        return langMap.entries.firstOrNull { k.contains(it.key, true) }?.value
-    }
+    private fun pathOf(url: String): String = (url.toHttpUrlOrNull() ?: (baseUrl + url).toHttpUrlOrNull())?.encodedPath ?: url
 
-    override fun videoFromElement(element: Element): Video = throw UnsupportedOperationException()
+    // ============================= Preferences ============================
+    private val preferredLanguage by preferences.delegate(PREF_LANG_KEY, PREF_LANG_DEFAULT)
+    private val preferredLanguageLabel
+        get() = LANGUAGES.values.firstOrNull { it.prefValue == preferredLanguage }?.label
+            ?: LANGUAGES.getValue(PREF_LANG_DEFAULT_ID).label
 
-    override fun List<Video>.sortVideos(): List<Video> {
-        val hoster = preferredHoster.takeIf { it.isNotBlank() }
-        val hosterName = when (hoster) {
-            SConstants.URL_VOE -> SConstants.NAME_VOE
-            SConstants.URL_DOOD -> SConstants.NAME_DOOD
-            SConstants.URL_STAPE -> SConstants.NAME_STAPE
-            else -> hoster
-        }
-        val lang = preferredLang
-        return sortedWith(
-            compareByDescending<Video> { hosterName != null && (it.videoUrl.contains(hoster ?: "", true) || it.videoTitle.contains(hosterName, true)) }
-                .thenByDescending { it.videoTitle.contains(lang, true) },
-        )
-    }
+    private val preferredHosterPref by preferences.delegate(PREF_HOSTER_KEY, PREF_HOSTER_DEFAULT)
+    private val preferredHosterName
+        get() = HOSTER_URLS.indexOf(preferredHosterPref).takeIf { it >= 0 }?.let(HOSTER_NAMES::get) ?: NAME_VOE
+
+    private val hosterSelection by preferences.delegate(PREF_HOSTER_SELECTION_KEY, HOSTER_NAMES.toSet())
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addListPreference(
-            key = SConstants.PREFERRED_LANG,
-            default = SConstants.LANG_GER_SUB,
+            key = PREF_LANG_KEY,
             title = "Bevorzugte Sprache",
-            entries = SConstants.LANGS.toList(),
-            entryValues = SConstants.LANGS.toList(),
+            entries = LANGUAGES.values.map { it.label },
+            entryValues = LANGUAGES.values.map { it.prefValue },
+            default = PREF_LANG_DEFAULT,
             summary = "%s",
         )
         screen.addListPreference(
-            key = SConstants.PREFERRED_HOSTER,
-            default = SConstants.URL_STAPE,
+            key = PREF_HOSTER_KEY,
             title = "Standard-Hoster",
-            entries = SConstants.HOSTER_NAMES.toList(),
-            entryValues = SConstants.HOSTER_URLS.toList(),
+            entries = HOSTER_NAMES,
+            entryValues = HOSTER_URLS,
+            default = PREF_HOSTER_DEFAULT,
             summary = "%s",
         )
         screen.addSetPreference(
-            key = SConstants.HOSTER_SELECTION,
-            default = SConstants.HOSTER_NAMES.toSet(),
+            key = PREF_HOSTER_SELECTION_KEY,
             title = "Hoster auswählen",
-            summary = "",
-            entries = SConstants.HOSTER_NAMES.toList(),
-            entryValues = SConstants.HOSTER_NAMES.toList(),
+            summary = "Nicht ausgewählte Hoster werden ausgeblendet.",
+            entries = HOSTER_NAMES,
+            entryValues = HOSTER_NAMES,
+            default = HOSTER_NAMES.toSet(),
         )
+    }
+
+    private class Language(val label: String, val prefValue: String)
+
+    companion object {
+        private val SERIES_PATH_REGEX = Regex("""^/serie/(?:stream/)?[^/?#]+""")
+        private val SEASON_REGEX = Regex("""/staffel-(\d+)""")
+        private val EPISODE_REGEX = Regex("""/episode-(\d+)""")
+        private val META_REFRESH_REGEX = Regex("""url='([^']+)'""", RegexOption.IGNORE_CASE)
+        private val ONCLICK_URL_REGEX = Regex("""window\.location='([^']+)'""")
+        private val YEAR_RANGE_REGEX = Regex("""((?:19|20)\d{2})\s*[-–]\s*((?:19|20)\d{2}|NA)""")
+
+        private const val SEASON_CONCURRENCY = 4
+        private const val INTERNAL_DATA_SEPARATOR = "|"
+
+        private const val NAME_VOE = "VOE"
+        private const val NAME_DOOD = "Doodstream"
+        private const val NAME_STAPE = "Streamtape"
+        private val DOOD_HOSTS = listOf("dood", "d000d", "d0000d", "ds2play", "dsvplay", "myvidplay", "vidply")
+
+        // Stored values are the hoster urls of earlier versions, kept so existing settings still apply.
+        private val HOSTER_NAMES = listOf(NAME_VOE, NAME_DOOD, NAME_STAPE)
+        private val HOSTER_URLS = listOf("https://voe", "https://dood", "https://streamtape.com")
+
+        private const val PREF_HOSTER_KEY = "preferred_hoster"
+        private const val PREF_HOSTER_DEFAULT = "https://voe"
+        private const val PREF_HOSTER_SELECTION_KEY = "hoster_selection"
+
+        // Keyed by the site's data-language-id. The stored values are those of earlier versions.
+        private val LANGUAGES = linkedMapOf(
+            "1" to Language("Deutsch", "Deutscher Dub"),
+            "3" to Language("Deutscher Sub", "Deutscher Sub"),
+            "2" to Language("Englisch", "Englischer Sub"),
+        )
+        private const val PREF_LANG_KEY = "preferred_lang"
+        private const val PREF_LANG_DEFAULT_ID = "1"
+        private const val PREF_LANG_DEFAULT = "Deutscher Dub"
     }
 }

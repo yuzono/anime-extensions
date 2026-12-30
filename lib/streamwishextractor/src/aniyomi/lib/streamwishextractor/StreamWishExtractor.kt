@@ -39,10 +39,16 @@ class StreamWishExtractor(private val client: OkHttpClient, private val headers:
 
         // If id is already an absolute URL, avoid iterating over all DOMAINS and reuse it directly.
         val isAbsoluteId = id.startsWith("https://") || id.startsWith("http://")
-        val domainsToTry = if (isAbsoluteId) listOf("") else DOMAINS
+        val urlsToTry = if (isAbsoluteId) {
+            listOfNotNull(UrlUtils.fixUrl(id, "https://"))
+        } else {
+            // Some files are "locked" on the bare path but play on /e/<id>, while others play bare and
+            // their /e/<id> redirects elsewhere, so the bare paths go first.
+            val embedPaths = if (EMBED_ID_REGEX.matches(id)) DOMAINS.map { "https://$it/e/$id" } else emptyList()
+            DOMAINS.mapNotNull { UrlUtils.fixUrl(id, "https://$it") } + embedPaths
+        }
 
-        for (domain in domainsToTry) {
-            val fullUrl = UrlUtils.fixUrl(id, "https://$domain") ?: continue
+        for (fullUrl in urlsToTry) {
             try {
                 val response = client.newCall(GET(fullUrl, headers)).await()
                 if (!response.isSuccessful) {
@@ -160,6 +166,7 @@ class StreamWishExtractor(private val client: OkHttpClient, private val headers:
 
     companion object {
         private val M3U8_REGEX by lazy { Regex("""https[^"]*m3u8[^"]*""") }
+        private val EMBED_ID_REGEX by lazy { Regex("""[a-zA-Z0-9]+""") }
         private val FIX_TRACKS_REGEX by lazy { Regex("""(?<!")(file|kind|label)(?!")""") }
         private val DOMAINS = listOf(
             "streamwish.com",

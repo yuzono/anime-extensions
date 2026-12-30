@@ -6,9 +6,9 @@ plugins {
 
 yuzono {
     name = "SmartAnimes"
-    versionCode = 2
-    contentWarning = ContentWarning.NSFW
-    libVersion = "14"
+    versionCode = 4
+    contentWarning = ContentWarning.MIXED
+    libVersion = "16"
     theme = "animestream"
 
     source {

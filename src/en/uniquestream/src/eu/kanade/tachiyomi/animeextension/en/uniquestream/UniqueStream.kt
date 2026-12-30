@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.uniquestream
 
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -9,9 +10,11 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
-import keiyoushi.utils.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.delegate
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelFlatMap
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.CancellationException
@@ -23,9 +26,13 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlin.math.ceil
 
 @keiyoushi.annotation.Source
-abstract class UniqueStream : Source() {
+abstract class UniqueStream :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
+
+    private val preferences by getPreferencesLazy()
 
     private val apiUrl get() = "$baseUrl/api/v1"
 
@@ -78,31 +85,39 @@ abstract class UniqueStream : Source() {
 
     // =========================== Anime Details ============================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val response = client.get(apiUrl + anime.url)
-        val details = response.parseAs<DetailsDto>()
-        return SAnime.create().apply {
-            title = details.title
-            description = details.description
-            genre = details.genre.orEmpty().joinToString { it.title }.ifBlank { null }
-            author = details.studio
-            thumbnail_url = details.images.orEmpty()
-                .firstOrNull { it.type == "poster_tall" }?.url
-                ?: details.images.orEmpty().firstOrNull()?.url
-            status = when {
-                details.seasons == null -> SAnime.COMPLETED // movies
-                else -> SAnime.UNKNOWN // details API exposes no airing status
-            }
-            initialized = true
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val details = client.get(apiUrl + anime.url).parseAs<DetailsDto>()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) detailsParse(details, anime) else anime,
+            episodes = if (fetchEpisodes) episodesParse(details) else episodes,
+        )
+    }
+
+    private fun detailsParse(details: DetailsDto, anime: SAnime): SAnime = SAnime.create().apply {
+        url = anime.url
+        title = details.title
+        description = details.description
+        genre = details.genre.orEmpty().joinToString { it.title }.ifBlank { null }
+        author = details.studio
+        thumbnail_url = details.images.orEmpty()
+            .firstOrNull { it.type == "poster_tall" }?.url
+            ?: details.images.orEmpty().firstOrNull()?.url
+        status = when {
+            details.seasons == null -> SAnime.COMPLETED // movies
+            else -> SAnime.UNKNOWN // details API exposes no airing status
         }
     }
 
     // ============================== Episodes ==============================
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val response = client.get(apiUrl + anime.url)
-        val details = response.parseAs<DetailsDto>()
-
+    private suspend fun episodesParse(details: DetailsDto): List<SEpisode> {
         if (details.seasons == null) {
             // Movies are streamed through the same media endpoint under /movie/.
             return listOf(
@@ -136,7 +151,7 @@ abstract class UniqueStream : Source() {
 
     // =========================== Hosters & Videos ==========================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val parts = episode.url.split("|")
         require(parts.size == 2) { "Outdated episode entry, refresh the entry" }
         val (mediaPath, locale) = parts
@@ -221,7 +236,7 @@ abstract class UniqueStream : Source() {
         )
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val masterUrl = hoster.hosterUrl
         val (mediaId, subtitleTracks) = runCatching {
             val data = hoster.internalData.parseAs<HosterData>()

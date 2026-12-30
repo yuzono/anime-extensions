@@ -3,15 +3,11 @@ package eu.kanade.tachiyomi.animeextension.pt.betteranimeio
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
 import keiyoushi.utils.bodyString
-import keiyoushi.utils.parallelCatchingFlatMapBlocking
-import keiyoushi.utils.useAsJsoup
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -25,12 +21,12 @@ abstract class BetterAnimeIo : DooPlay() {
     // ============================== Popular ===============================
     override fun popularAnimeSelector() = "div#featured-titles article.item div.poster"
 
-    override fun popularAnimeRequest(page: Int): Request = GET(contentUrl, headers)
+    override fun popularAnimeUrl(page: Int) = contentUrl
 
     // =============================== Latest ===============================
     override fun latestUpdatesSelector() = "div#archive-content article.item div.poster"
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$contentUrl/page/$page", headers)
+    override fun latestUpdatesUrl(page: Int) = "$contentUrl/page/$page"
 
     // ============================== Episodes ==============================
     override fun getSeasonEpisodes(season: Element): List<SEpisode> {
@@ -64,18 +60,14 @@ abstract class BetterAnimeIo : DooPlay() {
     }
 
     // ============================== Filters ===============================
-    override fun genresListRequest(): Request = GET("$baseUrl/episodios/", headers)
+    override fun genresListUrl() = "$baseUrl/episodios/"
 
     override fun genresListSelector() = "nav.genres ul.genres li a"
 
     // ============================ Video Links =============================
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.useAsJsoup()
-        val players = document.select("ul#playeroptionsul li")
-        return players.parallelCatchingFlatMapBlocking(::getPlayerVideos)
-    }
+    override val playerOptionSelector = "ul#playeroptionsul li"
 
-    private suspend fun getPlayerVideos(player: Element): List<Video> {
+    override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
         val url = getPlayerUrl(player)
         if (url.isEmpty()) return emptyList()
 
@@ -88,13 +80,12 @@ abstract class BetterAnimeIo : DooPlay() {
         }
     }
 
-    private suspend fun getPlayerUrl(player: Element): String {
+    override suspend fun getPlayerUrl(player: Element): String {
         val type = player.attr("data-type")
         val id = player.attr("data-post")
         val num = player.attr("data-nume")
         return try {
-            client.newCall(GET("$baseUrl/wp-json/dooplayer/v2/$id/$type/$num", headers))
-                .awaitSuccess()
+            client.get("$baseUrl/wp-json/dooplayer/v2/$id/$type/$num", CacheControl.FORCE_NETWORK)
                 .bodyString()
                 .substringAfter("\"embed_url\":\"")
                 .substringBefore("\",")

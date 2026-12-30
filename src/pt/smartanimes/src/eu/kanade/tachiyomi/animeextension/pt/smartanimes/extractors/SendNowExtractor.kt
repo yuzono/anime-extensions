@@ -10,12 +10,11 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
+import eu.kanade.tachiyomi.network.get
+import eu.kanade.tachiyomi.network.post
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.applicationContext
-import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -29,6 +28,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 import kotlin.coroutines.resume
+import kotlin.time.Duration.Companion.milliseconds
 
 class SendNowExtractor(private val client: OkHttpClient, private val headers: Headers) {
     private val tag by lazy { javaClass.simpleName }
@@ -87,12 +87,10 @@ class SendNowExtractor(private val client: OkHttpClient, private val headers: He
         // same page the WebView loaded (avoids a second OkHttp GET that would re-trigger Cloudflare).
         Log.d(tag, "Opening WebView to solve Cloudflare Turnstile...")
         val result = try {
-            val doc = client.newCall(GET(url, headers))
-                .awaitSuccess()
-                .asJsoup()
+            val doc = client.get(url, headers).asJsoup()
 
             if (doc.title() == "Download Challenge") {
-                withTimeout(45_000) { solveTurnstile(url, userAgent) }
+                withTimeout(45_000.milliseconds) { solveTurnstile(url, userAgent) }
             } else {
                 return videosFromDocument(doc, name)
             }
@@ -131,9 +129,8 @@ class SendNowExtractor(private val client: OkHttpClient, private val headers: He
             .add("download_a", "CONTINUE")
             .build()
 
-        val postDoc = client.newCall(POST("https://$host/", postHeaders, formBody))
-            .awaitSuccess()
-            .useAsJsoup()
+        val postDoc = client.post("https://$host/", postHeaders, formBody)
+            .asJsoup()
 
         val source = postDoc.selectFirst("source")
         if (source == null) {
@@ -169,23 +166,18 @@ class SendNowExtractor(private val client: OkHttpClient, private val headers: He
         val host = doc.location().toHttpUrl().host
         val locationUrl = noRedirectClient.newCall(POST("https://$host/", headers, formBody)).execute()
             .header("location")
-            ?.toHttpUrlOrNull()
+            .takeIf { !it.isNullOrEmpty() }
+            ?: run {
+                Log.e(tag, "location url is null or empty")
+                return emptyList()
+            }
 
-        if (locationUrl == null) {
-            Log.e(tag, "location url is null")
-            return emptyList()
-        }
-
-        val videoUrl = locationUrl
-            .newBuilder()
-            .setPathSegment(locationUrl.pathSize - 1, "video.mp4") // the last segment has to be renamed to "video.mp4".
-            .build()
-            .toString()
+        val videoUrl = locationUrl.replaceAfterLast("/", "video.mp4") // the last segment has to be renamed to "video.mp4".
 
         val videoHeaders = Headers.headersOf("Referer", "https://$host/")
 
         return listOf(
-            Video(videoUrl, name, videoUrl, videoHeaders),
+            Video(videoTitle = "SendNow: $name", videoUrl = videoUrl, headers = videoHeaders),
         )
     }
 

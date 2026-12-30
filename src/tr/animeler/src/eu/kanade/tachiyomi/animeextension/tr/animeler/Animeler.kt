@@ -23,6 +23,8 @@ import eu.kanade.tachiyomi.animeextension.tr.animeler.dto.VideoDto
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -31,7 +33,8 @@ import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
@@ -49,7 +52,7 @@ import java.util.Locale
 
 @Source
 abstract class Animeler :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
@@ -59,9 +62,11 @@ abstract class Animeler :
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int) = searchOrderBy("total_kiranime_views", page)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularRequest(page: Int) = searchOrderBy("total_kiranime_views", page)
+
+    private fun popularParse(response: Response): AnimesPage {
         val results = response.parseAs<SearchResponseDto>()
         val doc = Jsoup.parseBodyFragment(results.data)
         val animes = doc.select("div.w-full:has(div.kira-anime)").map {
@@ -80,9 +85,11 @@ abstract class Animeler :
     }
 
     // =============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int) = searchOrderBy("kiranime_anime_updated", page)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    private fun latestRequest(page: Int) = searchOrderBy("kiranime_anime_updated", page)
+
+    private fun latestParse(response: Response) = popularParse(response)
 
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
@@ -103,11 +110,11 @@ abstract class Animeler :
                 .use(::searchAnimeByIdParse)
         }
 
-        return super.getSearchAnime(page, query, filters)
+        return client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
     }
 
     private fun searchAnimeByIdParse(response: Response): AnimesPage {
-        val details = animeDetailsParse(response).apply {
+        val details = detailsParse(response).apply {
             setUrlWithoutDomain(response.request.url.toString())
             initialized = true
         }
@@ -117,7 +124,7 @@ abstract class Animeler :
 
     override fun getFilterList() = AnimelerFilters.FILTER_LIST
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val params = AnimelerFilters.getSearchParameters(filters)
         val (meta, orderBy) = when (params.orderBy) {
             "date", "title" -> Pair(null, params.orderBy)
@@ -141,10 +148,10 @@ abstract class Animeler :
 
         val requestDto = SearchRequestDto(single, query, query, taxonomies)
         val requestData = json.encodeToString(requestDto)
-        return searchRequest(requestData, page)
+        return advancedSearchRequest(requestData, page)
     }
 
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
+    private fun searchParse(response: Response) = popularParse(response)
 
     private fun searchOrderBy(order: String, page: Int): Request {
         val body = """
@@ -160,15 +167,38 @@ abstract class Animeler :
               "tax": []
             }
         """.trimIndent()
-        return searchRequest(body, page)
+        return advancedSearchRequest(body, page)
     }
 
-    private fun searchRequest(data: String, page: Int): Request {
+    private fun advancedSearchRequest(data: String, page: Int): Request {
         val body = data.toJsonRequestBody()
         return POST("$baseUrl/wp-json/kiranime/v1/anime/advancedsearch?_locale=user&page=$page", headers, body)
     }
 
     // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                detailsParse(response).apply { url = anime.url }
+            }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(anime = updatedAnime, episodes = updatedEpisodes)
+    }
+
     private inline fun <reified T> Response.parseBody(): T {
         val body = use { it.body.string() }
             .substringAfter("const anime = ")
@@ -177,7 +207,7 @@ abstract class Animeler :
         return json.decodeFromString<T>(body)
     }
 
-    override fun animeDetailsParse(response: Response) = SAnime.create().apply {
+    private fun detailsParse(response: Response) = SAnime.create().apply {
         val animeDto = response.parseBody<FullAnimeDto>()
 
         setUrlWithoutDomain(animeDto.url)
@@ -207,7 +237,7 @@ abstract class Animeler :
     }
 
     // ============================== Episodes ==============================
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun episodesParse(response: Response): List<SEpisode> {
         val episodes = response.parseBody<AnimeEpisodes>().episodes
 
         return episodes.map {
@@ -232,7 +262,9 @@ abstract class Animeler :
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
     private val vudeoExtractor by lazy { VudeoExtractor(client) }
 
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videosParse(response: Response): List<Video> {
         val doc = response.asJsoup()
         val iframeUrl = doc.selectFirst("div.episode-player-box > iframe")
             ?.run { attr("data-src").ifBlank { attr("src") } }

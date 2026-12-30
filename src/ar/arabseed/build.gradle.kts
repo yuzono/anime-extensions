@@ -6,14 +6,14 @@ plugins {
 
 yuzono {
     name = "Arab Seed"
-    versionCode = 32
+    versionCode = 37
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         name = "عرب سيد"
         lang = "ar"
-        baseUrl = "https://m.asd.homes"
+        baseUrl = "https://m.myseed.tv"
     }
 }
 
@@ -21,4 +21,5 @@ dependencies {
     implementation(project(":lib:doodextractor"))
     implementation(project(":lib:voeextractor"))
     implementation(project(":lib:streamwishextractor"))
+    implementation(project(":lib:filemoonextractor"))
 }

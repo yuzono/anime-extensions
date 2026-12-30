@@ -10,6 +10,8 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -18,7 +20,8 @@ import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -53,7 +56,7 @@ enum class FilterUpdateState {
 
 @Source
 abstract class Xfani :
-    AnimeHttpLegacySource(),
+    AniSource(),
     ConfigurableAnimeSource {
     override val supportsLatest: Boolean
         get() = true
@@ -83,13 +86,11 @@ abstract class Xfani :
         return this
     }
 
-    override val client: OkHttpClient by lazy {
-        if (preferences.getBoolean(PREF_KEY_IGNORE_SSL_ERROR, false)) {
-            network.client.newBuilder().ignoreAllSSLErrors()
-        } else {
-            network.client.newBuilder().addInterceptor(::checkSSLErrorInterceptor)
-        }.addInterceptor(::updateFiltersInterceptor).build()
-    }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = if (preferences.getBoolean(PREF_KEY_IGNORE_SSL_ERROR, false)) {
+        ignoreAllSSLErrors()
+    } else {
+        addInterceptor(::checkSSLErrorInterceptor)
+    }.addInterceptor(::updateFiltersInterceptor)
 
     private val selectedVideoSource
         get() = preferences.getString(PREF_KEY_VIDEO_SOURCE, DEFAULT_VIDEO_SOURCE)!!.toInt()
@@ -109,7 +110,31 @@ abstract class Xfani :
         return chain.proceed(chain.request())
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    // =========================== Anime Details ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime = anime, episodes = episodes)
+
+        val updatedAnime = if (fetchDetails) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
+                detailsParse(response).apply { url = anime.url }
+            }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use(::episodesParse)
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(anime = updatedAnime, episodes = updatedEpisodes)
+    }
+
+    private fun detailsParse(response: Response): SAnime {
         val doc = response.asJsoup()
         return SAnime.create().apply {
             description = doc.select("#height_limit.text").text()
@@ -123,7 +148,8 @@ abstract class Xfani :
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    // ============================== Episodes ==============================
+    private fun episodesParse(response: Response): List<SEpisode> {
         val jsoup = response.asJsoup()
         val result = jsoup.select("ul.anthology-list-play.size")
         val episodeList = if (result.size > selectedVideoSource) {
@@ -139,7 +165,10 @@ abstract class Xfani :
         }.reversed()
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    // ============================ Video Links =============================
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videosParse).toHosterList()
+
+    private fun videosParse(response: Response): List<Video> {
         val requestUrl = response.request.url
         val currentPath = requestUrl.encodedPath
         val currentEpisodePathName = response.request.url.pathSegments.last()
@@ -165,11 +194,11 @@ abstract class Xfani :
         }
         return sourceList.zip(sourceNameList) { source, name ->
             if (source == null) {
-                Video(url = "", quality = "", videoUrl = null)
+                Video(videoUrl = "", videoTitle = "")
             } else if (source.second.endsWith(currentPath)) {
-                Video("$baseUrl${source.second}", "$name-${source.first}", videoUrl = videoUrl)
+                Video(videoUrl = videoUrl, videoTitle = "$name-${source.first}")
             } else {
-                Video("$baseUrl${source.second}", "$name-${source.first}", videoUrl = null)
+                Video(videoUrl = "", videoTitle = "$name-${source.first}")
             }
         }.filter { it.videoTitle.isNotEmpty() }.sortedByDescending { it.videoUrl.isNotEmpty() }
     }
@@ -184,21 +213,25 @@ abstract class Xfani :
         }
     }
 
-    override fun videoUrlParse(response: Response): String = findVideoUrl(response.asJsoup())
-
     private fun findVideoUrl(document: Document): String {
         val script = document.select("script:containsData(player_aaaa)").first()!!.data()
         val info = script.substringAfter("player_aaaa=").let { json.parseToJsonElement(it) }
         return info.jsonObject["url"]!!.jsonPrimitive.content
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = vodListToAnimePageList(response)
+    // =============================== Latest ===============================
+    private fun latestParse(response: Response): AnimesPage = vodListToAnimePageList(response)
 
-    override fun latestUpdatesRequest(page: Int): Request = searchAnimeRequest(page, "", AnimeFilterList())
+    private fun latestRequest(page: Int): Request = searchRequest(page, "", AnimeFilterList())
 
-    override fun popularAnimeParse(response: Response): AnimesPage = vodListToAnimePageList(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(latestRequest(page)).awaitSuccess().use(::latestParse)
 
-    override fun popularAnimeRequest(page: Int): Request = searchAnimeRequest(page, "", AnimeFilterList(SortFilter().apply { state = 1 }))
+    // ============================== Popular ===============================
+    private fun popularParse(response: Response): AnimesPage = vodListToAnimePageList(response)
+
+    private fun popularRequest(page: Int): Request = searchRequest(page, "", AnimeFilterList(SortFilter().apply { state = 1 }))
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
     private fun vodListToAnimePageList(response: Response): AnimesPage {
         val responseBody = response.body.string()
@@ -234,7 +267,10 @@ abstract class Xfani :
         )
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = vodListToAnimePageList(response)
+    // =============================== Search ===============================
+    private fun searchParse(response: Response): AnimesPage = vodListToAnimePageList(response)
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(searchRequest(page, query, filters)).awaitSuccess().use(::searchParse)
 
     private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
 
@@ -295,7 +331,7 @@ abstract class Xfani :
         ),
     )
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotBlank()) {
             val url = "$baseUrl/index.php/ajax/suggest".toHttpUrl().newBuilder()
                 .addQueryParameter("mid", "1")
