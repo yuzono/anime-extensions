@@ -106,6 +106,20 @@ fun anilistLatestQuery() = """
         }
     }
 """.toQuery()
+fun anilistDetailsQuery() = """
+    query (%id: Int!) {
+        Media(id: %id, type: ANIME, isAdult: false) {
+            id
+            title { romaji english native }
+            coverImage { extraLarge large }
+            bannerImage
+            description(asHtml: false)
+            genres
+            status
+        }
+    }
+""".toQuery()
+
 fun anilistRelationsQuery() = """
     query (%id: Int) {
         Media(id: %id) {
@@ -115,6 +129,7 @@ fun anilistRelationsQuery() = """
                     node {
                         id
                         type
+                        isAdult
                         title {
                             romaji
                             english

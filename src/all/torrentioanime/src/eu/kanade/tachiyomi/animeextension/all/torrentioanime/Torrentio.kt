@@ -10,11 +10,10 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.animeextension.all.torrentioanime.dto.AioMeta
 import eu.kanade.tachiyomi.animeextension.all.torrentioanime.dto.AioMetaResponse
+import eu.kanade.tachiyomi.animeextension.all.torrentioanime.dto.AnilistMedia
 import eu.kanade.tachiyomi.animeextension.all.torrentioanime.dto.AnilistMeta
 import eu.kanade.tachiyomi.animeextension.all.torrentioanime.dto.AnilistMetaLatest
 import eu.kanade.tachiyomi.animeextension.all.torrentioanime.dto.AnilistRelationsDto
-import eu.kanade.tachiyomi.animeextension.all.torrentioanime.dto.BackUpEpisodeResponse
-import eu.kanade.tachiyomi.animeextension.all.torrentioanime.dto.BackUpEpisodeVideo
 import eu.kanade.tachiyomi.animeextension.all.torrentioanime.dto.StreamDataTorrent
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -26,6 +25,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.post
+import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
@@ -33,6 +33,7 @@ import keiyoushi.utils.applicationContext
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonString
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
@@ -42,11 +43,14 @@ import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Response
+import org.jsoup.Jsoup
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class Torrentio :
@@ -56,6 +60,8 @@ abstract class Torrentio :
     override val supportsLatest = true
 
     override val hasRelatedAnime = true
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(1, 2.seconds) { it.host == "graphql.anilist.co" }
 
     private val preferences by getPreferencesLazy()
 
@@ -168,13 +174,9 @@ abstract class Torrentio :
 
         if (query.startsWith(PREFIX_SEARCH)) {
             val id = query.removePrefix(PREFIX_SEARCH).trim()
-            val meta = fetchAioMeta(id) ?: return AnimesPage(emptyList(), false)
-            val anime = SAnime.create().apply {
-                url = id
-                title = meta.name.orEmpty()
-                thumbnail_url = meta.poster ?: meta.providerArt?.poster
-            }
-            return AnimesPage(listOf(anime), false)
+            val media = fetchAniListDetails(id) ?: return AnimesPage(emptyList(), false)
+            val anime = SAnime.create().apply { url = id }
+            return AnimesPage(listOf(buildDetails(anime, media)), false)
         }
 
         val params = AniListFilters.getSearchParameters(filters)
@@ -245,143 +247,98 @@ abstract class Torrentio :
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
-        val meta = if (fetchDetails || fetchEpisodes) fetchAioMeta(anime.url.trim()) else null
-        val updatedAnime = if (fetchDetails) buildDetails(anime, meta) else anime
-        val updatedEpisodes = if (fetchEpisodes) loadEpisodes(anime, meta) else episodes
+        val id = anime.url.trim()
+        val media = when {
+            !fetchDetails -> null
+            fetchEpisodes -> runCatchingCancellable { fetchAniListDetails(id) }.getOrNull()
+            else -> fetchAniListDetails(id)
+        }
+        val updatedAnime = if (media != null) buildDetails(anime, media) else anime
+        val updatedEpisodes = if (fetchEpisodes) loadEpisodes(id) else episodes
         return SAnimeUpdate(anime = updatedAnime, episodes = updatedEpisodes)
     }
 
-    private fun buildDetails(anime: SAnime, meta: AioMeta?): SAnime {
-        if (meta == null) return anime
-
-        return anime.apply {
-            (meta.poster ?: meta.providerArt?.poster)?.takeIf { it.isNotBlank() }?.let { thumbnail_url = it }
-            cleanText(meta.description)?.let { description = it }
-            meta.genres?.takeIf { it.isNotEmpty() }?.let { genre = it.joinToString() }
-            (meta.background ?: meta.providerArt?.background)?.takeIf { it.isNotBlank() }?.let { background_url = it }
-
-            status = when (meta.status?.trim()?.lowercase()) {
-                "finished", "ended", "completed" -> SAnime.COMPLETED
-                "continuing", "ongoing", "releasing" -> SAnime.ONGOING
-                else -> if (meta.stability?.ongoing == true) SAnime.ONGOING else SAnime.UNKNOWN
-            }
-        }
+    private suspend fun fetchAniListDetails(anilistId: String): AnilistMedia? {
+        val id = anilistId.toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val variables = mapOf("id" to id).toJsonString()
+        return makeGraphQLRequest(anilistDetailsQuery(), variables).parseAs<AnilistMeta>().data?.media
     }
 
-    private suspend fun loadEpisodes(anime: SAnime, meta: AioMeta?): List<SEpisode> {
-        val anilistId = anime.url.trim().takeIf { it.toIntOrNull()?.let { id -> id > 0 } == true }
-            ?: return emptyList()
+    private fun buildDetails(anime: SAnime, media: AnilistMedia): SAnime = anime.apply {
+        pickTitle(media.title?.romaji, media.title?.english, media.title?.native)
+            .takeIf { it.isNotBlank() }?.let { title = it }
+        (media.coverImage?.extraLarge ?: media.coverImage?.large)?.let { thumbnail_url = it }
+        media.bannerImage?.let { background_url = it }
+        media.description?.let { html ->
+            val text = Jsoup.parseBodyFragment(html).body().wholeText()
+                .replace("\r", "")
+                .replace(EXCESS_LINE_BREAKS, "\n\n")
+            cleanText(text)?.let { description = it }
+        }
+        media.genres?.takeIf { it.isNotEmpty() }?.let { genre = it.joinToString() }
+        status = anilistStatus(media.status)
+    }
 
+    private suspend fun loadEpisodes(anilistId: String): List<SEpisode> {
+        if ((anilistId.toIntOrNull() ?: 0) <= 0) return emptyList()
+        val meta = fetchAioMeta(anilistId) ?: return emptyList()
         val currentTime = System.currentTimeMillis()
         val futureTolerance = currentTime + (7L * 24 * 60 * 60 * 1000)
 
-        val kitsuId = meta?.kitsuId?.takeIf { it.isNotBlank() }
-            ?: meta?.videos.orEmpty()
+        val kitsuId = meta.kitsuId?.takeIf { it.isNotBlank() }
+            ?: meta.videos.orEmpty()
                 .firstNotNullOfOrNull { v ->
                     v.id?.takeIf { it.startsWith("kitsu:") }?.split(":")?.getOrNull(1)
                 }
 
-        if (meta != null && !meta.videos.isNullOrEmpty() && !kitsuId.isNullOrBlank()) {
-            val type = meta.type ?: "series"
-            val isMovie = type == "movie"
-
-            if (isMovie) {
-                val video = meta.videos.firstOrNull()
-                val dateUpload = parseDate(video?.released ?: meta.released) ?: 0L
-
-                if (dateUpload <= futureTolerance) {
-                    val isFuture = dateUpload > currentTime
-                    if (isFuture || video?.available != false) {
-                        return listOf(
-                            SEpisode.create().apply {
-                                episode_number = 1f
-                                name = "Movie"
-                                url = "/stream/movie/kitsu:$kitsuId.json"
-                                date_upload = dateUpload
-                                summary = cleanText(video?.overview)
-                                preview_url = video?.thumbnail
-                            },
-                        )
-                    }
-                }
-            } else {
-                val epList = meta.videos.orEmpty()
-                    .filter { video ->
-                        val dateUpload = parseDate(video.released) ?: return@filter false
-                        if (dateUpload > futureTolerance) return@filter false
-                        val isFuture = dateUpload > currentTime
-                        isFuture || video.available != false
-                    }
-                    .sortedByDescending { it.episode }
-                    .mapNotNull { video ->
-                        val epNum = video.episode ?: return@mapNotNull null
-                        val dateUpload = parseDate(video.released) ?: return@mapNotNull null
-
-                        SEpisode.create().apply {
-                            episode_number = epNum.toFloat()
-                            url = "/stream/series/kitsu:$kitsuId:$epNum.json"
-                            date_upload = dateUpload
-
-                            name = (video.title ?: video.name)
-                                ?.takeIf { it.isNotBlank() && it != "Episode $epNum" }
-                                ?.let { "Episode $epNum: $it" }
-                                ?: "Episode $epNum"
-
-                            summary = cleanText(video.overview)
-                            preview_url = video.thumbnail
-                        }
-                    }
-
-                if (epList.isNotEmpty()) return epList
+        if (meta.type == "movie") {
+            val video = meta.videos?.firstOrNull()
+            val streamId = meta.imdbId?.takeIf { it.isNotBlank() }
+                ?: meta.providerImdbId?.takeIf { it.isNotBlank() }
+                ?: video?.imdbId?.takeIf { it.isNotBlank() }
+                ?: kitsuId?.takeIf { it.isNotBlank() }?.let { "kitsu:$it" }
+                ?: return emptyList()
+            val dateUpload = parseDate(video?.released) ?: parseDate(meta.released) ?: 0L
+            if (dateUpload > futureTolerance || (dateUpload <= currentTime && video?.available == false)) {
+                return emptyList()
             }
-        }
 
-        val episodeResponse = runCatchingCancellable {
-            val res = client.get("https://kenjitsu.vercel.app/api/anilist/anime/$anilistId/episodes")
-            res.parseAs<BackUpEpisodeResponse>()
-        }.getOrNull()
-
-        val videos = episodeResponse?.data.orEmpty()
-        if (videos.isEmpty()) return emptyList()
-
-        return videos
-            .map { video ->
-                val raw = video.airDate
-                val dateUpload = parseDate(raw) ?: 0L
-                video to dateUpload
-            }
-            .sortedWith(
-                compareByDescending<Pair<BackUpEpisodeVideo, Long>> {
-                    it.first.episodeNumber ?: 0
+            return listOf(
+                SEpisode.create().apply {
+                    episode_number = 1f
+                    name = "Movie"
+                    url = "/stream/movie/$streamId.json"
+                    date_upload = dateUpload
+                    summary = cleanText(video?.overview)
+                    preview_url = video?.thumbnail
                 },
             )
-            .mapNotNull { (video, dateUpload) ->
-                val number = video.episodeNumber ?: 0
-                val resolvedType = video.type?.lowercase() ?: "series"
-                val isMovie = resolvedType == "movie"
+        }
 
-                val streamId = video.imdbId?.takeIf { it.isNotBlank() }
-                    ?: video.kitsuId?.let { if (isMovie) "kitsu:$it" else "kitsu:$it:$number" }
-                    ?: return@mapNotNull null
+        if (kitsuId.isNullOrBlank()) return emptyList()
+        return meta.videos.orEmpty()
+            .filter { video ->
+                val dateUpload = parseDate(video.released) ?: return@filter false
+                if (dateUpload > futureTolerance) return@filter false
+                val isFuture = dateUpload > currentTime
+                isFuture || video.available != false
+            }
+            .sortedByDescending { it.episode }
+            .mapNotNull { video ->
+                val epNum = video.episode ?: return@mapNotNull null
+                val dateUpload = parseDate(video.released) ?: return@mapNotNull null
 
                 SEpisode.create().apply {
-                    episode_number = number.toFloat()
-                    url = "/stream/$resolvedType/$streamId.json"
+                    episode_number = epNum.toFloat()
+                    url = "/stream/series/kitsu:$kitsuId:$epNum.json"
                     date_upload = dateUpload
 
-                    name = buildString {
-                        if (resolvedType == "series") {
-                            append("Episode $number")
-                        } else {
-                            append("Complete Movie")
-                        }
-                        video.title?.takeIf { it.isNotBlank() }?.let {
-                            append(" - ")
-                            append(it)
-                        }
-                    }
+                    name = (video.title ?: video.name)
+                        ?.takeIf { it.isNotBlank() && it != "Episode $epNum" }
+                        ?.let { "Episode $epNum: $it" }
+                        ?: "Episode $epNum"
 
-                    summary = cleanText(video.summary)
+                    summary = cleanText(video.overview)
                     preview_url = video.thumbnail
                 }
             }
@@ -405,7 +362,7 @@ abstract class Torrentio :
             .mapNotNull { edge ->
                 val node = edge.node ?: return@mapNotNull null
                 val nodeId = node.id ?: return@mapNotNull null
-                if (node.type != "ANIME") return@mapNotNull null
+                if (node.type != "ANIME" || node.isAdult == true) return@mapNotNull null
 
                 SAnime.create().apply {
                     url = nodeId.toString()
@@ -679,6 +636,7 @@ abstract class Torrentio :
 
         private val PROVIDER_REGEX = Regex("\u2699\uFE0F?\\s*([^\\n]+)")
         private val DOWNLOAD_TAG_REGEX = Regex("\\[(.+?) download]")
+        private val EXCESS_LINE_BREAKS = Regex("\n{3,}")
         private val SOURCE_SUFFIX_REGEX = Regex("\\s*\\(Source: [^)]*\\)\\s*$")
         private val NON_ALNUM_REGEX = Regex("[^a-z0-9]")
 
