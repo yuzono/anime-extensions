@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "BetterAnimeIo"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "dooplay"
@@ -15,4 +15,8 @@ yuzono {
         lang = "pt-BR"
         baseUrl = "https://betteranime.io"
     }
+}
+
+dependencies {
+    implementation(project(":lib:bloggerextractor"))
 }
