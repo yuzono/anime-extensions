@@ -58,6 +58,6 @@ class SavefileExtractor(
         }
 
         private const val PREF_SUBTITLE_KEY = "pref_savefile_sub_lang_key"
-        private const val PREF_SUBTITLE_DEFAULT = "eng"
+        private const val PREF_SUBTITLE_DEFAULT = ""
     }
 }
