@@ -187,8 +187,8 @@ abstract class Torrentio :
     ): SAnimeSeasonUpdate {
         val meta = if (fetchDetails || fetchSeasons) fetchMeta(anime.url) else null
         val updatedSeasons = if (fetchSeasons && meta != null) {
-            meta.seasonVideos()
-                .map { video -> video.season ?: 1 }
+            meta.visibleVideos()
+                .map { (video, _) -> video.season ?: 1 }
                 .distinct()
                 .sortedDescending()
                 .map { number ->
@@ -289,6 +289,8 @@ abstract class Torrentio :
                             date_upload = releaseTime
 
                             name = buildString {
+                                // Entries saved before seasons were split list every season together
+                                if (selectedSeason == null) append("S${video.season ?: 1}:")
                                 append("E$number")
                                 (video.name ?: video.title)
                                     ?.takeIf { it.isNotBlank() }
