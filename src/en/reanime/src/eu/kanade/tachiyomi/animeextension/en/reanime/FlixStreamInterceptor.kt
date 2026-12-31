@@ -144,8 +144,6 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
     private fun fetchPlaylist(request: Request, proxyHeaders: Headers): Response {
         // handles() found it, but newer streams may have pushed it out since
         val stream = streams[keyOf(request.url)] ?: throw IOException("Stream expired, reload the video")
-        val variant = request.url.queryParameter(VARIANT_PARAM)
-        val audio = request.url.queryParameter(AUDIO_PARAM)
         val upstreamUrl = request.url.newBuilder()
             .removeAllQueryParameters(VARIANT_PARAM)
             .removeAllQueryParameters(AUDIO_PARAM)
@@ -192,16 +190,18 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
         return response.newBuilder()
             .removeHeader("Content-Length")
             .removeHeader("Content-Encoding")
-            .body((if (variant != null) selectVariant(modifiedText, variant, audio) else modifiedText).toResponseBody(PLAYLIST_TYPE))
+            .body(selectVariant(modifiedText, request.url).toResponseBody(PLAYLIST_TYPE))
             .build()
     }
 
-    private fun selectVariant(master: String, variant: String, audio: String?): String {
-        val lines = master.lines()
+    private fun selectVariant(playlist: String, url: HttpUrl): String {
+        val variant = url.queryParameter(VARIANT_PARAM) ?: return playlist
+        val audio = url.queryParameter(AUDIO_PARAM).orEmpty()
+        val lines = playlist.lines()
         val video = lines.indexOfFirst { it.toHttpUrlOrNull()?.pathSegments?.last() == variant }
-        if (video < 1) return master
-        val audios = lines.filter { it.startsWith("#EXT-X-MEDIA:") }
-            .sortedByDescending { "NAME=\"$audio" in it }
+        if (video < 1) return playlist
+        val audios = lines.filter { it.startsWith("#EXT-X-MEDIA:") && "TYPE=AUDIO" in it }
+            .sortedByDescending { it.contains(audio, true) }
             .mapIndexed { i, line -> line.replace(DEFAULT_REGEX, if (i == 0) "DEFAULT=YES" else "DEFAULT=NO") }
         // Video first: FFmpeg takes the start time from the first playlist
         return (listOf("#EXTM3U", lines[video - 1], lines[video]) + audios).joinToString("\n")
@@ -233,6 +233,7 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
         private val SEGMENT_TYPE = "video/mp2t".toMediaType()
         private val PLAYLIST_TYPE = "application/vnd.apple.mpegurl".toMediaType()
 
+        // In the query, as the local proxy never receives a fragment
         private const val VARIANT_PARAM = "kei_variant"
         private const val AUDIO_PARAM = "kei_audio"
 
