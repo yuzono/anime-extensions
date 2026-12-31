@@ -24,12 +24,12 @@ Module paths are colon-separated and mirror the directory layout: `:src:en:mirur
 
 ### Tests
 
-The repo's only unit tests are in `core/src/test/kotlin/keiyoushi/` (`utils/`, `source/model/`, `source/stream/`), `lib/playlistutils/test/kotlin/`, `lib/unpacker/test/kotlin/`
+The repo's only unit tests are in `core/src/test/kotlin/keiyoushi/` (`utils/`, `source/model/`, `source/stream/`), `lib/unpacker/test/kotlin/`
 and `lib/megaextractor/test/`. Extensions have none – they are verified by compiling and running
 against the live site (`CONTRIBUTING.md#submitting-the-changes` ~ `1768`).
 
 ```bash
-./gradlew --continue :core:testDebugUnitTest :lib:playlistutils:testDebugUnitTest :lib:unpacker:testDebugUnitTest :lib:megaextractor:testDebugUnitTest
+./gradlew --continue :core:testDebugUnitTest :lib:unpacker:testDebugUnitTest :lib:megaextractor:testDebugUnitTest
 ./gradlew :core:testDebugUnitTest --tests 'keiyoushi.utils.UrlUtilsTest'
 ```
 

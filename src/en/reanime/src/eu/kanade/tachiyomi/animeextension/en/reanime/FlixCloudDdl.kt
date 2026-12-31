@@ -18,8 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -91,13 +89,6 @@ object FlixCloudDdl {
                 val node1 = nodes?.getOrNull(1)?.jsonObject
                 val dataArr = node1?.get("data")?.jsonArray
                 if (dataArr != null) {
-                    val downloadIdx = runCatching { dataArr.getOrNull(0)?.jsonObject?.get("download")?.jsonPrimitive?.intOrNull }.getOrNull()
-                    val disabledIdx = downloadIdx?.let {
-                        runCatching { dataArr.getOrNull(it)?.jsonObject?.get("disabled")?.jsonPrimitive?.intOrNull }.getOrNull()
-                    }
-                    if (disabledIdx != null && runCatching { dataArr.getOrNull(disabledIdx)?.jsonPrimitive?.booleanOrNull }.getOrNull() == true) {
-                        return null
-                    }
                     for (item in dataArr) {
                         val str = runCatching { item.jsonPrimitive.content }.getOrNull() ?: continue
                         if (FILE_ID_REGEX.matches(str)) {
@@ -129,7 +120,6 @@ object FlixCloudDdl {
 
             val turnstileToken = if (!resolvedSiteKey.isNullOrBlank()) {
                 runCatching { getTurnstileToken(resolvedSiteKey, baseUrlForAid.toString()) }.getOrNull()
-                    ?: return null
             } else {
                 null
             }
@@ -138,7 +128,7 @@ object FlixCloudDdl {
             val postPayload = if (turnstileToken != null) {
                 mapOf("token" to turnstileToken).toJsonString().toJsonBody()
             } else {
-                "{}".toJsonBody()
+                "".toJsonBody()
             }
 
             val tokenRespBody = client.post(tokenPostUrl, headers, postPayload, ensureSuccess = false).use { res ->

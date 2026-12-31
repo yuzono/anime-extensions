@@ -1,9 +1,11 @@
 package eu.kanade.tachiyomi.animeextension.en.reanime
 
 import android.util.Log
-import eu.kanade.tachiyomi.network.await
+import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.utils.applicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import okhttp3.Headers
 import okhttp3.OkHttpClient
@@ -11,7 +13,6 @@ import okhttp3.Request
 import java.io.File
 import java.net.URLDecoder
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 
 // Downloads the ASS fonts in the embed page's extracted_fonts[] into
@@ -35,15 +36,6 @@ object FlixFontCache {
     private val FILE_ID_REGEX = Regex("""/(?:fonts|subtitles)/([0-9a-fA-F-]{36})/""")
 
     private data class Font(val url: String, val fileId: String, val name: String)
-
-    // Deduplicate concurrent ensureFonts calls across parallel hosters (Sub/Dub, HD-1/HD-2).
-    private val inFlight = ConcurrentHashMap.newKeySet<String>()
-
-    private enum class DownloadResult {
-        OK,
-        FAILED,
-        RATE_LIMITED,
-    }
 
     suspend fun ensureFonts(
         client: OkHttpClient,
@@ -73,20 +65,16 @@ object FlixFontCache {
             .connectTimeout(5.seconds)
             .build()
 
-        // Fetch sequentially so background font seeding does not burst into client's rate limit
-        // alongside HLS playlist/segment requests, and stop immediately if the host rate-limits.
-        for (font in fonts) {
-            val key = "${font.fileId}/${font.name}"
-            if (!inFlight.add(key)) continue
-            val result = try {
-                ensureFont(fontClient, fontHeaders, cacheRoot, mpvFontsDir, font)
-            } catch (e: Exception) {
-                Log.w(TAG, "Font failed: ${font.name}: $e")
-                DownloadResult.FAILED
-            } finally {
-                inFlight.remove(key)
-            }
-            if (result == DownloadResult.RATE_LIMITED) break
+        supervisorScope {
+            fonts.map { font ->
+                async(Dispatchers.IO) {
+                    try {
+                        ensureFont(fontClient, fontHeaders, cacheRoot, mpvFontsDir, font)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Font failed: ${font.name}: $e")
+                    }
+                }
+            }.forEach { it.await() }
         }
     }
 
@@ -151,13 +139,10 @@ object FlixFontCache {
         cacheRoot: File,
         mpvFontsDir: File,
         font: Font,
-    ): DownloadResult {
+    ) {
         val cached = File(File(cacheRoot, font.fileId), font.name)
-        if (cached.length() <= 0) {
-            val result = download(client, fontHeaders, font, cached)
-            if (result != DownloadResult.OK) return result
-        }
-        if (cached.length() <= 0) return DownloadResult.FAILED
+        if (cached.length() <= 0) download(client, fontHeaders, font, cached)
+        if (cached.length() <= 0) return
 
         // Copy to mpv/fonts if missing or file content differs; refresh timestamp if already present
         val installed = File(mpvFontsDir, font.name)
@@ -169,7 +154,6 @@ object FlixFontCache {
             installed.setLastModified(now)
             cached.setLastModified(now)
         }
-        return DownloadResult.OK
     }
 
     private fun File.contentEquals(other: File): Boolean {
@@ -187,9 +171,9 @@ object FlixFontCache {
         fontHeaders: Headers,
         font: Font,
         target: File,
-    ): DownloadResult {
-        if (!font.url.startsWith("https://")) return DownloadResult.FAILED
-        val dir = target.parentFile ?: return DownloadResult.FAILED
+    ) {
+        if (!font.url.startsWith("https://")) return
+        val dir = target.parentFile ?: return
         dir.mkdirs()
 
         val tmp = withContext(Dispatchers.IO) {
@@ -197,18 +181,14 @@ object FlixFontCache {
         }
         try {
             client.newCall(Request.Builder().url(font.url).headers(fontHeaders).build())
-                .await().use { response ->
-                    if (response.code == 429) {
-                        Log.w(TAG, "Font HTTP 429, stopping batch: ${font.name}")
-                        return DownloadResult.RATE_LIMITED
-                    }
+                .awaitSuccess().use { response ->
                     if (!response.isSuccessful) {
                         Log.w(TAG, "Font HTTP ${response.code}: ${font.name}")
-                        return DownloadResult.FAILED
+                        return
                     }
                     if (response.body.contentLength() > MAX_FONT_BYTES) {
                         Log.w(TAG, "Font too large: ${font.name}")
-                        return DownloadResult.FAILED
+                        return
                     }
                     var total = 0L
                     response.body.byteStream().use { input ->
@@ -225,13 +205,12 @@ object FlixFontCache {
                     }
                     if (tmp.length() <= 0) {
                         Log.w(TAG, "Font empty: ${font.name}")
-                        return DownloadResult.FAILED
+                        return
                     }
                     if (!tmp.renameTo(target)) {
                         tmp.copyTo(target, overwrite = true)
                     }
                     Log.i(TAG, "Downloaded font: ${font.name} (${target.length()} bytes)")
-                    return DownloadResult.OK
                 }
         } finally {
             tmp.delete()

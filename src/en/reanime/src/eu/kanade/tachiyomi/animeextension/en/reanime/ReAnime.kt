@@ -7,7 +7,6 @@ import androidx.annotation.RequiresApi
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
-import aniyomi.lib.playlistutils.HlsMasterStreamInterceptor
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.flixCloudUrl
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -103,12 +102,11 @@ abstract class ReAnime :
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(5)
 
     private val flixStream = FlixStreamInterceptor { headers }
-    private val hlsStream = HlsMasterStreamInterceptor()
 
-    override val streamInterceptors: List<StreamInterceptor> = listOf(hlsStream, flixStream)
+    override val streamInterceptors: List<StreamInterceptor> = listOf(flixStream)
 
     // The source client, so master playlists go through flixStream
-    private val playlistUtils by lazy { PlaylistUtils(client, headers, hlsStream) }
+    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     private data class AnimeMeta(
         val anilistId: Int,
@@ -960,18 +958,14 @@ abstract class ReAnime :
                 videoHeaders = flixHeaders,
                 videoNameGen = { quality -> quality },
                 subtitleList = subtitleTracks,
-                defaultAudio = { track ->
-                    if (isDub) {
-                        track.lang.contains("eng", true) || track.url.contains("english", true)
-                    } else {
-                        track.lang.contains("jpn", true) ||
-                            track.lang.contains("jap", true) ||
-                            track.lang.contains("native", true) ||
-                            track.url.contains("native", true)
-                    }
-                },
             ).map { video ->
                 video.copy(
+                    videoUrl = if (video.audioTracks.isEmpty()) {
+                        video.videoUrl
+                    } else {
+                        flixStream.variantUrl(playlistUrl, video.videoUrl, if (isDub) "English" else "Native")
+                    },
+                    audioTracks = emptyList(),
                     timestamps = timestamps.ifEmpty { video.timestamps },
                     internalData = embedDataDto.thumbnailsVtt?.let { THUMBNAILS_PREFIX + it } ?: video.internalData,
                 )
