@@ -36,7 +36,7 @@ timestamps of the affected tracks as the file is read, without changing its size
 
 ## Limits
 
-- The HLS stream needs separate audio playlists with MPEG-TS segments (plain or AES-128).
+- The HLS stream needs separate audio playlists with MPEG-TS segments (plain or AES-128), each in its own file.
 - Differences between the two under 150 ms or over 10 seconds are left alone.
 - The MKV is fetched without the app's cookies and Cloudflare handling. Give the `Video` the `headers` it needs.
 - The 64 most recently used files are remembered until the app process ends. Resolve the video again after that.

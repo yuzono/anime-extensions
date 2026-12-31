@@ -64,6 +64,8 @@ object HlsOffsets {
         val segmentIndex = lines.indexOfFirst { !it.startsWith("#") }
         if (segmentIndex < 0) return null
         val tags = lines.take(segmentIndex)
+        // Part of a larger file: reading its start could give the time of another segment
+        if (tags.any { it.startsWith("#EXT-X-BYTERANGE:") }) return null
         val segment = base.resolve(lines[segmentIndex]) ?: return null
 
         val keyTag = tags.lastOrNull { it.startsWith("#EXT-X-KEY:") && "METHOD=NONE" !in it }

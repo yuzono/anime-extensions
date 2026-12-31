@@ -167,6 +167,14 @@ class MkvSyncTest {
     }
 
     @Test
+    fun `ignores playlists with byte ranges`() {
+        addHls(english = 917, japanese = 0)
+        files["/a.mkv"] = mkv()
+        files["/hls/video.m3u8"] = "#EXTM3U\n#EXTINF:4,\n#EXT-X-BYTERANGE:752@752\nvideo.ts".toByteArray()
+        assertFalse(sync())
+    }
+
+    @Test
     fun `finds the tracks behind a large attachment`() {
         addHls(english = 917, japanese = 0)
         files["/a.mkv"] = mkv(attachment = 3_000_000)
