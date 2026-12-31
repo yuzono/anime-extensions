@@ -7,6 +7,8 @@ import androidx.annotation.RequiresApi
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
+import aniyomi.lib.mkvsync.HlsOffsets
+import aniyomi.lib.mkvsync.MkvSyncInterceptor
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.flixCloudUrl
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -101,9 +103,10 @@ abstract class ReAnime :
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(5)
 
+    private val mkvSync = MkvSyncInterceptor()
     private val flixStream = FlixStreamInterceptor { headers }
 
-    override val streamInterceptors: List<StreamInterceptor> = listOf(flixStream)
+    override val streamInterceptors: List<StreamInterceptor> = listOf(mkvSync, flixStream)
 
     // The source client, so master playlists go through flixStream
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
@@ -119,6 +122,8 @@ abstract class ReAnime :
 
     private val animeMetaCache by lazy { LruCache<String, AnimeMeta>(64) }
     private val animeMetaMutex = Mutex()
+    private val playlistUrlCache by lazy { LruCache<String, String>(32) }
+    private val hlsOffsetsCache by lazy { LruCache<String, Map<String, Double>>(32) }
 
     private suspend fun fetchAnimeMeta(animeSlug: String): AnimeMeta? {
         animeMetaCache.get(animeSlug)?.let { return it }
@@ -834,7 +839,7 @@ abstract class ReAnime :
                 val video = Video(
                     videoUrl = "",
                     videoTitle = videoTitle,
-                    internalData = "mkv_flixcloud_res::${ddlData.base}|||${ddlData.fileId}|||${ddlData.token}|||${ddlData.resolution}",
+                    internalData = "mkv_flixcloud_res::${ddlData.base}|||${ddlData.fileId}|||${ddlData.token}|||${ddlData.resolution}|||$dataLink",
                     initialized = false,
                 )
 
@@ -935,18 +940,12 @@ abstract class ReAnime :
             }
 
             // Step 2: Fetch and decrypt the playlist url
-            val decryptor = FlixCloudDecryptor(rawJson.parseAs<JsonObject>())
-            val playlistUrl = client.get("$flixCloudUrl/api/m3u8/${decryptor.token}", flixHeaders).use {
-                decryptor.decryptStreamUrl(it.parseAs<JsonObject>())
-            }
-
-            // Step 3: AniSource plays it through the stream proxy
-            flixStream.register(playlistUrl, decryptor.playlistKey, xorMask)
+            val playlistUrl = registerPlaylist(dataLink, rawJson, flixHeaders, xorMask)
 
             // Cache skip times for this episode
             skipTimesCache.put(playlistUrl, skipTimes)
 
-            // Step 4: Pass to PlaylistUtils
+            // Step 3: Pass to PlaylistUtils
             // Build TimeStamps and chapters from embed data
             val timestamps = embedDataDto.toTimestamps()
 
@@ -1024,6 +1023,9 @@ abstract class ReAnime :
             )
 
             val fileUrl = FlixCloudDdl.resolveUrl(client, ddlHeaders, ddlData) ?: return null
+            parts.getOrNull(4)?.takeIf(String::isNotBlank)?.let { dataLink ->
+                mkvSync.sync(fileUrl, ddlHeaders) { fetchHlsOffsets(dataLink) }
+            }
 
             return video.copy(
                 videoUrl = fileUrl,
@@ -1033,6 +1035,38 @@ abstract class ReAnime :
             )
         }
         return video
+    }
+
+    /** The two audio versions of an episode share one embed. */
+    private fun embedKey(dataLink: String): String = dataLink.toHttpUrl().newBuilder().removeAllQueryParameters("a").build().toString()
+
+    /** Playlist url of an embed's data, which AniSource plays through the stream proxy from now on. */
+    private suspend fun registerPlaylist(dataLink: String, embedJson: String, flixHeaders: Headers, xorMask: ByteArray): String {
+        val decryptor = FlixCloudDecryptor(embedJson.parseAs<JsonObject>())
+        val playlistUrl = client.get("$flixCloudUrl/api/m3u8/${decryptor.token}", flixHeaders).use {
+            decryptor.decryptStreamUrl(it.parseAs<JsonObject>())
+        }
+        flixStream.register(playlistUrl, decryptor.playlistKey, xorMask)
+        playlistUrlCache.put(embedKey(dataLink), playlistUrl)
+        return playlistUrl
+    }
+
+    /** When each audio language starts in the HLS version of a direct MKV, see [MkvSyncInterceptor.sync]. */
+    private suspend fun fetchHlsOffsets(dataLink: String): Map<String, Double> {
+        val key = embedKey(dataLink)
+        hlsOffsetsCache.get(key)?.let { return it }
+        val flixHeaders = ddlHeaders.newBuilder().set("Accept", "*/*").build()
+        // Empty when the cached url has expired
+        var offsets = playlistUrlCache.get(key)?.let { HlsOffsets.probe(client, it, flixHeaders) }.orEmpty()
+        if (offsets.isEmpty()) {
+            val html = client.get(dataLink, flixHeaders).use { it.body.string() }
+            val embedJson = json5ToJson(EMBED_DATA_REGEX.find(html)!!.groupValues[1])
+            // The stream proxy has its own mask for when none is saved
+            val playlistUrl = registerPlaylist(dataLink, embedJson, flixHeaders, loadSavedXorMask() ?: ByteArray(0))
+            offsets = HlsOffsets.probe(client, playlistUrl, flixHeaders)
+        }
+        if (offsets.isNotEmpty()) hlsOffsetsCache.put(key, offsets)
+        return offsets
     }
 
     /**
