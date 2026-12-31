@@ -336,6 +336,7 @@ class M3u8HttpServer(
                 data[pos + 6] == 'T'.code.toByte() &&
                 data[pos + 7] == 's'.code.toByte()
             val payloadStart = pos + 8
+            if (length < 0 || length > data.size - payloadStart) break
             val payloadEnd = payloadStart + length
             if (isVpTs && length > 8 && payloadEnd <= data.size) {
                 val magic = String(data, payloadStart, 8, Charsets.US_ASCII)
