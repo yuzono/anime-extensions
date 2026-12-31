@@ -316,6 +316,44 @@ class M3u8HttpServer(
         }
     }
 
+    private fun extractVpTsXor(data: ByteArray): ByteArray? {
+        if (data.size < 32 ||
+            data[0] != 0x89.toByte() ||
+            data[1] != 0x50.toByte() ||
+            data[2] != 0x4E.toByte() ||
+            data[3] != 0x47.toByte()
+        ) {
+            return null
+        }
+        var pos = 8
+        while (pos + 12 <= data.size) {
+            val length = ((data[pos].toInt() and 0xFF) shl 24) or
+                ((data[pos + 1].toInt() and 0xFF) shl 16) or
+                ((data[pos + 2].toInt() and 0xFF) shl 8) or
+                (data[pos + 3].toInt() and 0xFF)
+            val isVpTs = data[pos + 4] == 'v'.code.toByte() &&
+                data[pos + 5] == 'p'.code.toByte() &&
+                data[pos + 6] == 'T'.code.toByte() &&
+                data[pos + 7] == 's'.code.toByte()
+            val payloadStart = pos + 8
+            val payloadEnd = payloadStart + length
+            if (isVpTs && length > 8 && payloadEnd <= data.size) {
+                val magic = String(data, payloadStart, 8, Charsets.US_ASCII)
+                if (magic == "TSPXOR1\u0000") {
+                    val tsStart = payloadStart + 8
+                    val out = ByteArray(payloadEnd - tsStart)
+                    for (i in out.indices) {
+                        out[i] = (data[tsStart + i].toInt() xor 0xA5).toByte()
+                    }
+                    return out
+                }
+            }
+            if (length < 0 || payloadEnd + 4 > data.size) break
+            pos = payloadEnd + 4
+        }
+        return null
+    }
+
     private suspend fun fetchSegmentBytes(url: String, headers: Map<String, String>): ByteArray = withContext(Dispatchers.IO) {
         Log.d(tag, "Making HTTP request to fetch segment with headers: $headers")
 
@@ -336,6 +374,7 @@ class M3u8HttpServer(
     }
 
     private fun stripInterleavedJunk(fullData: ByteArray): ByteArray {
+        extractVpTsXor(fullData)?.let { return it }
         val skipRanges = AutoDetector.detectInterleavedSkips(fullData)
         if (skipRanges.isEmpty()) return fullData
         val strippedBytes = skipRanges.sumOf { it.last - it.first + 1 }
