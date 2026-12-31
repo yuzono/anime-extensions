@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "DattebayoBR"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

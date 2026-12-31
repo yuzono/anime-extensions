@@ -19,6 +19,7 @@ import keiyoushi.utils.useAsJsoup
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -48,7 +49,6 @@ abstract class DattebayoBR : AniSource() {
                     title = element
                         .selectFirst(".ultimosAnimesHomeItemInfosNome")
                         ?.text()
-                        ?.trim()
                         ?: "Sem título"
 
                     setUrlWithoutDomain(anchor.attr("href"))
@@ -58,11 +58,34 @@ abstract class DattebayoBR : AniSource() {
                         ?.attr("abs:src")
                 }
             }
-        return AnimesPage(animes, hasNextPage = true)
+        return AnimesPage(animes, hasNextPage = false)
     }
 
     // Latest
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET(baseUrl, headers)).awaitSuccess().use(::popularParse)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.newCall(GET(baseUrl, headers)).awaitSuccess().use(::latestParse)
+
+    private fun latestParse(response: Response): AnimesPage {
+        val document = response.useAsJsoup()
+
+        val animes = document
+            .select(".epiContainer:nth-child(4) .ultimosEpisodiosHomeItem")
+            .mapNotNull { element ->
+                SAnime.create().apply {
+                    title = element
+                        .selectFirst(".ultimosEpisodiosHomeItemInfosNome")
+                        ?.text()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+
+                    val anchor = element.selectFirst("a")!!
+
+                    setUrlWithoutDomain(anchor.attr("href"))
+
+                    thumbnail_url = element
+                        .selectFirst(".ultimosEpisodiosHomeItemImg img")
+                        ?.attr("abs:src")
+                }
+            }
+        return AnimesPage(animes, hasNextPage = false)
+    }
 
     // Search
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.newCall(GET("$baseUrl/busca?busca=$query&page=$page", headers)).awaitSuccess().use(::searchParse)
@@ -79,7 +102,6 @@ abstract class DattebayoBR : AniSource() {
                     title = element
                         .selectFirst(".ultimosAnimesHomeItemInfosNome")
                         ?.text()
-                        ?.trim()
                         ?: "Sem título"
 
                     setUrlWithoutDomain(anchor.attr("href"))
@@ -106,52 +128,48 @@ abstract class DattebayoBR : AniSource() {
     ): SAnimeUpdate {
         var updatedAnime = anime
         var updatedEpisodes = episodes
+        val animeUrl = getRealAnimeUrl(anime.url)
+        val document = client.newCall(GET(animeUrl, headers))
+            .awaitSuccess()
+            .useAsJsoup()
+
         if (fetchDetails) {
-            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
-                updatedAnime = detailsParse(response).apply { url = anime.url }
-            }
+            updatedAnime = detailsParse(document).apply { url = animeUrl }
         }
         if (fetchEpisodes) {
-            client.newCall(GET(baseUrl + anime.url, headers)).awaitSuccess().use { response ->
-                updatedEpisodes = episodesParse(response)
-            }
+            updatedEpisodes = episodesParse(document)
         }
+
         return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    private fun detailsParse(response: Response): SAnime {
-        val document = response.useAsJsoup()
+    private fun detailsParse(document: Document): SAnime = SAnime.create().apply {
+        title = document.selectFirst(".tituloPage h1")
+            ?.text()
+            ?: "Sem título"
 
-        return SAnime.create().apply {
-            title = document.selectFirst(".tituloPage h1")
+        thumbnail_url = document
+            .selectFirst(".aniInfosSingleCapa img")
+            ?.attr("abs:src")
+
+        description = document
+            .selectFirst(".aniInfosSingleSinopse p")
+            ?.text()
+
+        genre = document
+            .select(".aniInfosSingleGeneros span")
+            .joinToString { it.text() }
+
+        status = when (
+            document.selectFirst(".anime_status span")
                 ?.text()
-                ?.trim()
-                ?: "Sem título"
-
-            thumbnail_url = document
-                .selectFirst(".aniInfosSingleCapa img")
-                ?.attr("abs:src")
-
-            description = document
-                .selectFirst(".aniInfosSingleSinopse p")
-                ?.text()
-                ?.trim()
-
-            genre = document
-                .select(".aniInfosSingleGeneros span")
-                .joinToString { it.text() }
-
-            status = when (
-                document.selectFirst(".anime_status span")
-                    ?.text()
-                    ?.lowercase()
-            ) {
-                "completo" -> SAnime.COMPLETED
-                else -> SAnime.UNKNOWN
-            }
-
-            initialized = true
+                ?.lowercase()
+        ) {
+            "completo" -> SAnime.COMPLETED
+            else -> SAnime.UNKNOWN
         }
+
+        initialized = true
     }
 
     // Episodes
@@ -161,21 +179,15 @@ abstract class DattebayoBR : AniSource() {
             val episodeNumText = element.selectFirst(".ultimosEpisodiosHomeItemInfosNum")
                 ?.text()
                 ?.replace("Episódio", "")
-                ?.trim()
                 ?: return null
 
             val episodeNumber = episodeNumText
                 .replace(",", ".")
                 .toFloatOrNull()
 
-            val episodeName = element.selectFirst(".ultimosEpisodiosHomeItemInfosNome")
-                ?.text()
-                ?.trim()
-                ?: "Episódio $episodeNumText"
-
             return SEpisode.create().apply {
                 setUrlWithoutDomain(anchor.attr("href"))
-                name = episodeName
+                name = "Episódio $episodeNumText"
                 episode_number = episodeNumber ?: 0f
                 date_upload = element.selectFirst(".lancaster_episodio_info_data")?.text().let(dateFormatter::tryParse)
             }
@@ -184,11 +196,11 @@ abstract class DattebayoBR : AniSource() {
         }
     }
 
-    private fun episodesParse(response: Response): List<SEpisode> {
+    private suspend fun episodesParse(document: Document): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
         val seenUrls = mutableSetOf<String>()
 
-        val baseAnimeUrl = response.request.url.toString()
+        val baseAnimeUrl = document.location()
             .substringBefore("/page/")
             .removeSuffix("/")
 
@@ -201,8 +213,8 @@ abstract class DattebayoBR : AniSource() {
                 "$baseAnimeUrl/page/$currentPage"
             }
 
-            val responsePage = client.newCall(GET(pageUrl, headers)).execute()
-            val document = responsePage.useAsJsoup()
+            val document = client.newCall(GET(pageUrl, headers)).awaitSuccess()
+                .useAsJsoup()
 
             val pageEpisodes = document.select("div.ultimosEpisodiosHomeItem")
             if (pageEpisodes.isEmpty()) break
@@ -236,8 +248,6 @@ abstract class DattebayoBR : AniSource() {
                 }
             }
     }
-
-    private val dateFormatter by lazy { SimpleDateFormat("dd/MM/yyyy 'às' HH:mm", Locale("pt", "BR")) }
 
     // Videos
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use(::videoParse).toHosterList()
@@ -289,4 +299,16 @@ abstract class DattebayoBR : AniSource() {
         }
             .sortedByDescending { it.videoTitle }
     }
+
+    private suspend fun getRealAnimeUrl(url: String): String = if ("videos/" in url) {
+        client.newCall(GET(baseUrl + url, headers)).awaitSuccess().use { response ->
+            val doc = response.useAsJsoup()
+            val animeUrl = doc.selectFirst(".controlesBoxItem a:has(.iconLista)")!!.attr("href")
+            animeUrl
+        }
+    } else {
+        baseUrl + url
+    }
+
+    private val dateFormatter by lazy { SimpleDateFormat("dd/MM/yyyy 'às' HH:mm", Locale("pt", "BR")) }
 }
