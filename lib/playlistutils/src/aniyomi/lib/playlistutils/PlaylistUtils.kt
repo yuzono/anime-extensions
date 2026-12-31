@@ -21,6 +21,7 @@ class PlaylistUtils(
     // Keep the compatibility helper for apps using older OkHttp versions.
     @Suppress("DEPRECATION")
     private val headers: Headers = commonEmptyHeaders,
+    private val streamInterceptor: HlsMasterStreamInterceptor? = null,
 ) {
 
     // ================================ M3U8 ================================
@@ -37,7 +38,8 @@ class PlaylistUtils(
      *     - Returns the custom name for the video (default: identity function)
      * @param subtitleList a list of subtitle tracks associated with the HLS playlist, will append to subtitles present in the m3u8 playlist (default: empty list)
      * @param audioList a list of audio tracks associated with the HLS playlist, will append to audio tracks present in the m3u8 playlist (default: empty list)
-     * @return a list of Video objects
+     * @param defaultAudio optional predicate selecting the default audio rendition; marks it `DEFAULT=YES` in filtered master playlists or puts it first in `audioTracks`
+     * @return a list of Video objects. When `streamInterceptor` is supplied on [PlaylistUtils] and a variant has `#EXT-X-MEDIA` renditions or master-level tags, `videoUrl` points to a filtered single-variant master playlist served by `streamInterceptor` and those in-manifest renditions stay inside it instead of being split into `audioTracks`/`subtitleTracks`.
      */
     fun extractFromHls(
         playlistUrl: String,
@@ -50,6 +52,7 @@ class PlaylistUtils(
         toStandardQuality: (String) -> String = { quality ->
             standardQuality(quality)
         },
+        defaultAudio: ((Track) -> Boolean)? = null,
     ): List<Video> = extractFromHls(
         playlistUrl,
         referer,
@@ -59,6 +62,7 @@ class PlaylistUtils(
         subtitleList,
         audioList,
         toStandardQuality,
+        defaultAudio,
     )
 
     /**
@@ -80,7 +84,8 @@ class PlaylistUtils(
      *     - Returns the custom name for the video (default: identity function)
      * @param subtitleList a list of subtitle tracks associated with the HLS playlist, will append to subtitles present in the m3u8 playlist (default: empty list)
      * @param audioList a list of audio tracks associated with the HLS playlist, will append to audio tracks present in the m3u8 playlist (default: empty list)
-     * @return a list of Video objects
+     * @param defaultAudio optional predicate selecting the default audio rendition; marks it `DEFAULT=YES` in filtered master playlists or puts it first in `audioTracks`
+     * @return a list of Video objects. When `streamInterceptor` is supplied on [PlaylistUtils] and a variant has `#EXT-X-MEDIA` renditions or master-level tags, `videoUrl` points to a filtered single-variant master playlist served by `streamInterceptor` and those in-manifest renditions stay inside it instead of being split into `audioTracks`/`subtitleTracks`.
      */
     @Suppress("DEPRECATION") // Retain the legacy Video ABI for extensions targeting lib 14.
     fun extractFromHls(
@@ -96,13 +101,14 @@ class PlaylistUtils(
         toStandardQuality: (String) -> String = { quality ->
             standardQuality(quality)
         },
+        defaultAudio: ((Track) -> Boolean)? = null,
     ): List<Video> {
         val masterHeaders = masterHeadersGen(headers, referer)
 
-        val masterPlaylist = client.newCall(GET(playlistUrl, masterHeaders))
-            .execute().bodyString()
+        val (resolvedPlaylistUrl, masterPlaylist) = client.newCall(GET(playlistUrl, masterHeaders))
+            .execute().use { it.request.url.toString() to it.body.string() }
 
-        val variants = parseHlsMasterPlaylist(playlistUrl, masterPlaylist)
+        val variants = parseHlsMasterPlaylist(resolvedPlaylistUrl, masterPlaylist)
             ?: return listOf(
                 Video(
                     videoUrl = playlistUrl,
@@ -166,15 +172,36 @@ class PlaylistUtils(
                 .takeIf { it.isNotBlank() }
                 ?: "Video"
 
-            val videoUrl = variant.url
+            val variantUrl = variant.url
+            val filteredMasterUrl = if (streamInterceptor != null && variant.needsMasterPlaylist) {
+                variant.buildMasterPlaylist(defaultAudio)?.let(streamInterceptor::register)
+            } else {
+                null
+            }
+            val videoUrl = filteredMasterUrl ?: variantUrl
+            val videoSubtitleTracks = if (filteredMasterUrl != null) {
+                subtitleList
+            } else {
+                subtitleList + variant.subtitleTracks
+            }
+            val videoAudioTracks = if (filteredMasterUrl != null) {
+                audioList
+            } else {
+                val variantAudio = if (defaultAudio != null) {
+                    variant.audioTracks.sortedByDescending(defaultAudio)
+                } else {
+                    variant.audioTracks
+                }
+                audioList + variantAudio
+            }
 
             bandwidth to Video(
                 url = videoUrl,
                 quality = videoNameGen(streamName),
                 videoUrl = videoUrl,
-                headers = videoHeadersGen(headers, referer, videoUrl),
-                subtitleTracks = subtitleList + variant.subtitleTracks,
-                audioTracks = audioList + variant.audioTracks,
+                headers = videoHeadersGen(headers, referer, variantUrl),
+                subtitleTracks = videoSubtitleTracks,
+                audioTracks = videoAudioTracks,
             )
         }
             .sortedByDescending { (bandwidth, _) ->
