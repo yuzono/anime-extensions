@@ -8,7 +8,6 @@ import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import aniyomi.lib.m3u8server.M3u8Integration
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
@@ -29,7 +28,6 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
     private val tag by lazy { javaClass.simpleName }
     private val handler by lazy { Handler(Looper.getMainLooper()) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
-    private val m3u8Integration by lazy { M3u8Integration(client) }
 
     suspend fun videosFromUrl(url: String, serverName: String, episodeUrl: String): List<Video> {
         val qualityPrefix = if (serverName.isEmpty()) "Animei.to" else "Animei.to $serverName"
@@ -57,7 +55,7 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
             val videos = extractVideosFromScript(decoded, url, qualityPrefix)
             if (videos.isNotEmpty()) {
                 Log.d(tag, "Extracted ${videos.size} videos from TextDecoder script")
-                return finalizeVideos(videos)
+                return videos
             }
         }
 
@@ -68,20 +66,12 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
         if (fallbackScript != null) {
             val videos = extractVideosFromScript(fallbackScript, url, qualityPrefix)
             if (videos.isNotEmpty()) {
-                return finalizeVideos(videos)
+                return videos
             }
         }
 
         Log.w(tag, "No videos extracted from scripts, falling back to WebView")
-        return finalizeVideos(videosFromWebView(url, qualityPrefix, playerHeaders))
-    }
-
-    private fun finalizeVideos(videos: List<Video>): List<Video> {
-        if (videos.isEmpty()) {
-            return emptyList()
-        }
-        // Prime HLS segments are served as .image with an optional PNG prefix before MPEG-TS.
-        return m3u8Integration.processVideoList(videos)
+        return videosFromWebView(url, qualityPrefix, playerHeaders)
     }
 
     private fun extractVideosFromScript(script: String, pageUrl: String, qualityPrefix: String): List<Video> {
