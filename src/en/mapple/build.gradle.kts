@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Mapple"
-    versionCode = 10
+    versionCode = 11
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
@@ -18,4 +18,5 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:vidsrcextractor"))
 }
