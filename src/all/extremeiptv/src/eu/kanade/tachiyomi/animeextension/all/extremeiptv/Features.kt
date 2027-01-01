@@ -2,7 +2,8 @@ package eu.kanade.tachiyomi.animeextension.all.extremeiptv
 
 import java.security.MessageDigest
 import java.text.Normalizer
-import java.util.Base64
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 /** Pure, JVM-testable logic for v16.5 features. No Android/org.json here. */
 
@@ -338,12 +339,14 @@ data class Profile(
     val password: String = "",
 )
 
+// kotlin.io.encoding, because java.util.Base64 needs API 26 and minSdk is lower.
+@OptIn(ExperimentalEncodingApi::class)
 object ProfileStore {
     // Unit-separator delimited, fields Base64'd so any characters survive.
-    private fun enc(s: String): String = Base64.getEncoder().encodeToString(s.toByteArray(Charsets.UTF_8))
+    private fun enc(s: String): String = Base64.encode(s.toByteArray(Charsets.UTF_8))
 
     private fun dec(s: String): String = runCatching {
-        String(Base64.getDecoder().decode(s), Charsets.UTF_8)
+        String(Base64.decode(s), Charsets.UTF_8)
     }.getOrDefault("")
 
     fun encode(profiles: List<Profile>): String = profiles.joinToString("\n") { p ->
@@ -389,6 +392,25 @@ object ProfileStore {
         profiles: List<Profile>,
         name: String,
     ): List<Profile> = profiles.filterNot { it.name.equals(name, ignoreCase = true) }
+}
+
+/**
+ * Marks a title or episode link with the account it came from, so a saved entry
+ * never plays another provider's stream. Links without a mark use the current login.
+ */
+object AccountTag {
+    private const val MARK = "?pl="
+
+    fun id(creds: XtreamCredentials): String = CatalogueCache.cacheKey(creds.server, creds.username)
+
+    fun add(
+        url: String,
+        id: String?,
+    ): String = if (id == null) url else url + MARK + id
+
+    fun idOf(url: String): String? = url.substringAfter(MARK, "").ifEmpty { null }
+
+    fun strip(url: String): String = url.substringBefore(MARK)
 }
 
 /**

@@ -19,6 +19,7 @@ data class XtreamCredentials(
 object XtreamLinkParser {
     private val scriptNames = setOf("get.php", "player_api.php", "xmltv.php", "panel_api.php")
     private val streamDirs = setOf("movie", "series", "live")
+    private val loginLink = Regex("""(?i)[?&]username=|/(movie|series|live)/[^/]+/[^/]+""")
 
     fun parseLink(raw: String?): XtreamCredentials? {
         var input = raw?.trim().orEmpty()
@@ -46,7 +47,8 @@ object XtreamLinkParser {
         val hostPort = authority.substringAfter('@')
         if (hostPort.isBlank()) return null
 
-        val segments = path.split('/').filter { it.isNotEmpty() }.map { decode(it) }
+        // In a path "+" is a literal plus, not a space as it is in a query.
+        val segments = path.split('/').filter { it.isNotEmpty() }.map { decode(it.replace("+", "%2B")) }
 
         // Query-param form
         val params = parseQuery(query)
@@ -94,19 +96,18 @@ object XtreamLinkParser {
         val pass = password?.trim().orEmpty()
         var server = serverInput?.trim().orEmpty()
         if (server.isEmpty() || user.isEmpty() || pass.isEmpty()) return null
-        // If they pasted a whole link into the server field, prefer its server part.
-        parseLink(server)?.let { return XtreamCredentials(it.server, user, pass) }
+        // If they pasted a whole login link into the server field, use its server part.
+        // A plain base path such as /panel/api must stay.
+        if (loginLink.containsMatchIn(server)) {
+            parseLink(server)?.let { return XtreamCredentials(it.server, user, pass) }
+        }
         if (!server.contains("://")) server = "http://$server"
-        server = server.trimEnd('/')
+        server = server.substringBefore('?').substringBefore('#').trimEnd('/')
         // Drop any script/path tail they may have left on the server field.
         val schemeEnd = server.indexOf("://")
         val afterScheme = server.substring(schemeEnd + 3)
-        val firstSlash = afterScheme.indexOf('/')
-        if (firstSlash >= 0) {
-            val tail = afterScheme.substring(firstSlash + 1)
-            if (tail.lowercase() in scriptNames || tail.isEmpty()) {
-                server = server.substring(0, schemeEnd + 3 + firstSlash)
-            }
+        if (afterScheme.contains('/') && afterScheme.substringAfterLast('/').lowercase() in scriptNames) {
+            server = server.substringBeforeLast('/')
         }
         if (server.substringAfter("://").isBlank()) return null
         return XtreamCredentials(server, user, pass)

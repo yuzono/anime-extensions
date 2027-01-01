@@ -24,12 +24,14 @@ object AccountInfoFormatter {
         if (expDateSeconds == null || expDateSeconds <= 0L) {
             return "No expiry date reported by provider"
         }
-        val date = SimpleDateFormat("d MMMM yyyy", Locale.ENGLISH).format(Date(expDateSeconds * 1000))
+        val format = SimpleDateFormat("d MMMM yyyy", Locale.ENGLISH)
+        val date = format.format(Date(expDateSeconds * 1000))
         val diffMillis = expDateSeconds * 1000 - nowMillis
         val days = Math.floorDiv(diffMillis, 24L * 60 * 60 * 1000)
         return when {
             diffMillis < 0 -> "Expired: $date (${-days} day${if (days == -1L) "" else "s"} ago)"
-            days == 0L -> "Expires: $date (today)"
+            date == format.format(Date(nowMillis)) -> "Expires: $date (today)"
+            days == 0L -> "Expires: $date (less than 24 hours left)"
             days == 1L -> "Expires: $date (1 day left)"
             else -> "Expires: $date ($days days left)"
         }

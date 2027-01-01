@@ -33,6 +33,7 @@ import java.io.File
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Extreme IPTV — Xtream Codes VOD (movies + series only, no live TV).
@@ -79,6 +80,8 @@ abstract class ExtremeIptv :
         }
     }
 
+    private val statusGeneration = AtomicInteger()
+
     // Large catalogues can take minutes to download, so there is no overall call timeout.
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -87,25 +90,26 @@ abstract class ExtremeIptv :
 
     // ------------------------------------------------------------------ login
 
-    /** Saved profiles, migrating a pre-16.5 single login to "Default" once. */
+    /**
+     * Saved playlists. A pre-16.5 single login becomes "Default" only while no
+     * playlist list has ever been stored, so deleted playlists stay deleted.
+     */
     private fun profiles(): List<Profile> {
-        val stored = ProfileStore.decode(preferences.getString(PREF_PROFILES, null))
+        preferences.getString(PREF_PROFILES, null)?.let { return ProfileStore.decode(it) }
         val migrated =
             ProfileStore.migrate(
-                stored,
+                emptyList(),
                 preferences.getString(PREF_LOGIN_MODE, MODE_LINK) ?: MODE_LINK,
                 preferences.getString(PREF_LOGIN_LINK, "") ?: "",
                 preferences.getString(PREF_SERVER, "") ?: "",
                 preferences.getString(PREF_USERNAME, "") ?: "",
                 preferences.getString(PREF_PASSWORD, "") ?: "",
             )
-        if (migrated.size != stored.size) {
-            preferences
-                .edit()
-                .putString(PREF_PROFILES, ProfileStore.encode(migrated))
-                .putString(PREF_ACTIVE_PROFILE, migrated.firstOrNull()?.name)
-                .apply()
-        }
+        preferences
+            .edit()
+            .putString(PREF_PROFILES, ProfileStore.encode(migrated))
+            .putString(PREF_ACTIVE_PROFILE, migrated.firstOrNull()?.name)
+            .apply()
         return migrated
     }
 
@@ -121,36 +125,26 @@ abstract class ExtremeIptv :
         XtreamLinkParser.parseLink(profile.link)
     }
 
-    private fun credentials(): XtreamCredentials? {
-        activeProfile()?.let { return credentialsOf(it) }
-        return if (preferences.getString(PREF_LOGIN_MODE, MODE_LINK) == MODE_SEPARATE) {
-            XtreamLinkParser.parseSeparate(
-                preferences.getString(PREF_SERVER, ""),
-                preferences.getString(PREF_USERNAME, ""),
-                preferences.getString(PREF_PASSWORD, ""),
-            )
-        } else {
-            XtreamLinkParser.parseLink(preferences.getString(PREF_LOGIN_LINK, ""))
-        }
+    /** The login in the settings fields. Saved playlists only change when the user saves one. */
+    private fun credentials(): XtreamCredentials? = if (preferences.getString(PREF_LOGIN_MODE, MODE_LINK) == MODE_SEPARATE) {
+        XtreamLinkParser.parseSeparate(
+            preferences.getString(PREF_SERVER, ""),
+            preferences.getString(PREF_USERNAME, ""),
+            preferences.getString(PREF_PASSWORD, ""),
+        )
+    } else {
+        XtreamLinkParser.parseLink(preferences.getString(PREF_LOGIN_LINK, ""))
     }
 
-    /** Writes login fields back into the active profile (or creates Default). */
-    private fun syncActiveProfileFromFields() {
-        val current =
-            Profile(
-                name = activeProfile()?.name ?: "Default",
-                mode = preferences.getString(PREF_LOGIN_MODE, MODE_LINK) ?: MODE_LINK,
-                link = preferences.getString(PREF_LOGIN_LINK, "") ?: "",
-                server = preferences.getString(PREF_SERVER, "") ?: "",
-                username = preferences.getString(PREF_USERNAME, "") ?: "",
-                password = preferences.getString(PREF_PASSWORD, "") ?: "",
-            )
-        if (credentialsOf(current) == null && profiles().isNotEmpty()) return
-        preferences
-            .edit()
-            .putString(PREF_PROFILES, ProfileStore.encode(ProfileStore.upsert(profiles(), current)))
-            .putString(PREF_ACTIVE_PROFILE, current.name)
-            .apply()
+    /** The login a saved title belongs to: the current one, or a saved playlist. */
+    private fun credentialsFor(accountId: String?): XtreamCredentials {
+        if (accountId == null) return requireCredentials()
+        credentials()?.takeIf { AccountTag.id(it) == accountId }?.let { return it }
+        return profiles().firstNotNullOfOrNull { profile ->
+            credentialsOf(profile)?.takeIf { AccountTag.id(it) == accountId }
+        } ?: throw Exception(
+            "This title came from a login that is no longer saved. Add that playlist again, or find the title in Browse.",
+        )
     }
 
     private fun groupDuplicatesEnabled(): Boolean = preferences.getBoolean(PREF_GROUP_DUPLICATES, true)
@@ -196,6 +190,7 @@ abstract class ExtremeIptv :
         // ---- Account / login ----
         header("Account — Xtream login")
 
+        lateinit var modePref: ListPreference
         lateinit var linkPref: EditTextPreference
         lateinit var serverPref: EditTextPreference
         lateinit var usernamePref: EditTextPreference
@@ -234,26 +229,52 @@ abstract class ExtremeIptv :
         }
 
         fun refreshStatus() {
-            syncActiveProfileFromFields()
             refreshAccountStatus(statusPref, expiryPref, connectionsPref)
         }
 
-        ListPreference(context).apply {
-            key = PREF_LOGIN_MODE
-            title = "Login method"
-            summary = "%s"
-            entries = arrayOf("Paste whole Xtream link", "Enter server / username / password")
-            entryValues = arrayOf(MODE_LINK, MODE_SEPARATE)
-            setDefaultValue(MODE_LINK)
-            setOnPreferenceChangeListener { _, newValue ->
-                clearCache()
-                applyVisibility(newValue as? String, safe = true)
-                // New value is persisted after this returns; refresh shortly after.
-                mainHandler.postDelayed({ refreshStatus() }, 350L)
-                true
+        /** Puts a playlist's login into the preferences and the open dialogs. */
+        fun loadIntoFields(profile: Profile) {
+            preferences
+                .edit()
+                .putString(PREF_LOGIN_MODE, profile.mode)
+                .putString(PREF_LOGIN_LINK, profile.link)
+                .putString(PREF_SERVER, profile.server)
+                .putString(PREF_USERNAME, profile.username)
+                .putString(PREF_PASSWORD, profile.password)
+                .apply()
+            loginChanged()
+            safeUi {
+                modePref.value = profile.mode
+                linkPref.text = profile.link
+                serverPref.text = profile.server
+                usernamePref.text = profile.username
+                passwordPref.text = profile.password
+                linkPref.summary = linkSummary(profile.link)
+                serverPref.summary = profile.server.ifBlank { "Not set — e.g. http://host:8080" }
+                usernamePref.summary = profile.username.ifBlank { "Not set" }
+                passwordPref.summary = if (profile.password.isEmpty()) "Not set" else "••••••••"
             }
-            screen.addPreference(this)
+            applyVisibility(profile.mode, safe = true)
+            mainHandler.postDelayed({ refreshStatus() }, 350L)
         }
+
+        modePref =
+            ListPreference(context).apply {
+                key = PREF_LOGIN_MODE
+                title = "Login method"
+                summary = "%s"
+                entries = arrayOf("Paste whole Xtream link", "Enter server / username / password")
+                entryValues = arrayOf(MODE_LINK, MODE_SEPARATE)
+                setDefaultValue(MODE_LINK)
+                setOnPreferenceChangeListener { _, newValue ->
+                    loginChanged()
+                    applyVisibility(newValue as? String, safe = true)
+                    // New value is persisted after this returns; refresh shortly after.
+                    mainHandler.postDelayed({ refreshStatus() }, 350L)
+                    true
+                }
+                screen.addPreference(this)
+            }
         linkPref =
             EditTextPreference(context).apply {
                 key = PREF_LOGIN_LINK
@@ -262,7 +283,7 @@ abstract class ExtremeIptv :
                 dialogTitle = "Xtream link"
                 dialogMessage = "Paste the full link from your provider, e.g. http://host:port/get.php?username=…&password=…"
                 setOnPreferenceChangeListener { pref, newValue ->
-                    clearCache()
+                    loginChanged()
                     val summary = linkSummary(newValue as? String)
                     safeUi { pref.summary = summary }
                     mainHandler.postDelayed({ refreshStatus() }, 350L)
@@ -279,7 +300,7 @@ abstract class ExtremeIptv :
                 dialogTitle = "Server (URL:port)"
                 dialogMessage = "Server address with port, e.g. http://host:8080"
                 setOnPreferenceChangeListener { pref, newValue ->
-                    clearCache()
+                    loginChanged()
                     val summary = (newValue as? String)?.takeIf { it.isNotBlank() } ?: "Not set — e.g. http://host:8080"
                     safeUi { pref.summary = summary }
                     mainHandler.postDelayed({ refreshStatus() }, 350L)
@@ -294,7 +315,7 @@ abstract class ExtremeIptv :
                 summary = preferences.getString(PREF_USERNAME, "")?.takeIf { it.isNotBlank() } ?: "Not set"
                 dialogTitle = "Username"
                 setOnPreferenceChangeListener { pref, newValue ->
-                    clearCache()
+                    loginChanged()
                     val summary = (newValue as? String)?.takeIf { it.isNotBlank() } ?: "Not set"
                     safeUi { pref.summary = summary }
                     mainHandler.postDelayed({ refreshStatus() }, 350L)
@@ -312,7 +333,7 @@ abstract class ExtremeIptv :
                     editText.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 }
                 setOnPreferenceChangeListener { pref, newValue ->
-                    clearCache()
+                    loginChanged()
                     val summary = if ((newValue as? String).isNullOrEmpty()) "Not set" else "••••••••"
                     safeUi { pref.summary = summary }
                     mainHandler.postDelayed({ refreshStatus() }, 350L)
@@ -335,26 +356,7 @@ abstract class ExtremeIptv :
                 setDefaultValue(activeProfile()?.name)
                 setOnPreferenceChangeListener { _, newValue ->
                     val profile = profiles().firstOrNull { it.name == newValue }
-                    if (profile != null) {
-                        // Load the profile into the login fields so they stay truthful.
-                        preferences
-                            .edit()
-                            .putString(PREF_LOGIN_MODE, profile.mode)
-                            .putString(PREF_LOGIN_LINK, profile.link)
-                            .putString(PREF_SERVER, profile.server)
-                            .putString(PREF_USERNAME, profile.username)
-                            .putString(PREF_PASSWORD, profile.password)
-                            .apply()
-                        clearCache()
-                        safeUi {
-                            linkPref.summary = linkSummary(profile.link)
-                            serverPref.summary = profile.server.ifBlank { "Not set — e.g. http://host:8080" }
-                            usernamePref.summary = profile.username.ifBlank { "Not set" }
-                            passwordPref.summary = if (profile.password.isEmpty()) "Not set" else "••••••••"
-                        }
-                        applyVisibility(profile.mode, safe = true)
-                        mainHandler.postDelayed({ refreshAccountStatus(statusPref, expiryPref, connectionsPref) }, 350L)
-                    }
+                    if (profile != null) loadIntoFields(profile)
                     true
                 }
                 screen.addPreference(this)
@@ -363,7 +365,7 @@ abstract class ExtremeIptv :
         EditTextPreference(context).apply {
             key = PREF_NEW_PROFILE_NAME
             title = "New playlist name"
-            summary = "Name for saving the login above as another playlist"
+            summary = "Name for saving the login above. Reuse a name to update that playlist."
             dialogTitle = "New playlist name"
             setOnPreferenceChangeListener { _, newValue ->
                 newProfileName = (newValue as? String)?.trim().orEmpty()
@@ -407,7 +409,7 @@ abstract class ExtremeIptv :
                             .putString(PREF_PROFILES, ProfileStore.encode(ProfileStore.upsert(profiles(), profile)))
                             .putString(PREF_ACTIVE_PROFILE, name)
                             .apply()
-                        clearCache()
+                        loginChanged()
                         refreshProfileEntries()
                         refreshAccountStatus(statusPref, expiryPref, connectionsPref)
                     }
@@ -419,7 +421,7 @@ abstract class ExtremeIptv :
             makePreference(
                 context,
                 "Delete active playlist",
-                "Removes the active playlist; the login fields keep their values",
+                "Removes the active playlist and loads the next one into the login fields",
                 clickable = true,
             ).apply {
                 setOnPreferenceClickListener {
@@ -431,8 +433,9 @@ abstract class ExtremeIptv :
                             .putString(PREF_PROFILES, ProfileStore.encode(remaining))
                             .putString(PREF_ACTIVE_PROFILE, remaining.firstOrNull()?.name)
                             .apply()
-                        clearCache()
                         refreshProfileEntries()
+                        // With no playlist left, the fields are cleared too.
+                        loadIntoFields(remaining.firstOrNull() ?: Profile("", active.mode))
                     }
                     true
                 }
@@ -584,9 +587,15 @@ abstract class ExtremeIptv :
         expiryPref: Preference,
         connectionsPref: Preference,
     ) {
+        val generation = statusGeneration.incrementAndGet()
+        val isCurrent = { generation == statusGeneration.get() }
+
+        // Drops results that arrive after the login has changed.
+        fun update(block: () -> Unit) = safeUi { if (isCurrent()) block() }
+
         val creds = credentials()
         if (creds == null) {
-            safeUi {
+            update {
                 statusPref.summary = "Not logged in — add your Xtream login above"
                 expiryPref.summary = "—"
                 connectionsPref.summary = "—"
@@ -597,12 +606,12 @@ abstract class ExtremeIptv :
         synchronized(cacheLock) {
             accountCached?.let { (k, at, info) ->
                 if (k == key && System.currentTimeMillis() - at < ACCOUNT_TTL_MS) {
-                    showAccount(info, statusPref, expiryPref, connectionsPref)
+                    showAccount(info, statusPref, expiryPref, connectionsPref, isCurrent)
                     return
                 }
             }
         }
-        safeUi { statusPref.summary = "Checking ${creds.server}…" }
+        update { statusPref.summary = "Checking ${creds.server}…" }
         Thread {
             try {
                 val root =
@@ -631,13 +640,13 @@ abstract class ExtremeIptv :
                         createdAtSeconds = longOrNull("created_at"),
                     )
                 synchronized(cacheLock) { accountCached = Triple(key, System.currentTimeMillis(), info) }
-                showAccount(info, statusPref, expiryPref, connectionsPref)
+                showAccount(info, statusPref, expiryPref, connectionsPref, isCurrent)
                 // Warm provider categories now (small, fast) so the filter list is
                 // populated before the user ever opens Browse/filters.
                 runCatching { fetchAndStoreCategories(creds) }
             } catch (e: Exception) {
                 val message = "Could not check account: ${e.message ?: "network error"}"
-                safeUi {
+                update {
                     statusPref.summary = message
                     expiryPref.summary = "—"
                     connectionsPref.summary = "—"
@@ -651,12 +660,14 @@ abstract class ExtremeIptv :
         statusPref: Preference,
         expiryPref: Preference,
         connectionsPref: Preference,
+        isCurrent: () -> Boolean,
     ) {
         // May be called from the fetch thread; safeUi posts to main, deferred past layout.
         val status = AccountInfoFormatter.formatStatus(info)
         val expiry = AccountInfoFormatter.formatExpiry(info.expDateSeconds) + ExpiryWarning.settingsSuffix(info.expDateSeconds)
         val connections = AccountInfoFormatter.formatConnections(info) ?: "Not reported by provider"
         safeUi {
+            if (!isCurrent()) return@safeUi
             statusPref.summary = status
             expiryPref.summary = expiry
             connectionsPref.summary = connections
@@ -696,7 +707,7 @@ abstract class ExtremeIptv :
             Request
                 .Builder()
                 .url(apiUrl(creds, action, extra))
-                .header("User-Agent", USER_AGENT)
+                .headers(headers)
                 .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
@@ -792,8 +803,7 @@ abstract class ExtremeIptv :
             normalizedById[(if (item.isSeries) "s" else "m") + item.id] ?: TitleNormalizer.normalize(item.title)
     }
 
-    private fun catalogue(): Catalogue {
-        val creds = requireCredentials()
+    private fun catalogue(creds: XtreamCredentials): Catalogue {
         val key = creds.server + "|" + creds.username
         synchronized(cacheLock) {
             cached?.let {
@@ -1022,8 +1032,13 @@ abstract class ExtremeIptv :
         synchronized(cacheLock) { cached = null }
     }
 
-    private fun Item.toSAnime(): SAnime = SAnime.create().apply {
-        url = if (isSeries) "/series/$id" else "/vod/$id"
+    private fun loginChanged() {
+        statusGeneration.incrementAndGet()
+        clearCache()
+    }
+
+    private fun Item.toSAnime(accountId: String): SAnime = SAnime.create().apply {
+        url = AccountTag.add(if (isSeries) "/series/$id" else "/vod/$id", accountId)
         title = this@toSAnime.title
         thumbnail_url = poster
         genre = this@toSAnime.genre
@@ -1041,11 +1056,11 @@ abstract class ExtremeIptv :
         val first: Item get() = variants.first()
         val isGroup: Boolean get() = variants.size > 1
 
-        fun toSAnime(): SAnime {
-            if (!isGroup) return first.toSAnime()
+        fun toSAnime(accountId: String): SAnime {
+            if (!isGroup) return first.toSAnime(accountId)
             val key = TitleNormalizer.groupKey(first.title, first.isSeries, first.releaseDate?.take(4))
             return SAnime.create().apply {
-                url = "/group/" + URLEncoder.encode(key, "UTF-8")
+                url = AccountTag.add("/group/" + URLEncoder.encode(key, "UTF-8"), accountId)
                 title = TitleNormalizer.cleanDisplay(first.title)
                 thumbnail_url = variants.firstNotNullOfOrNull { it.poster }
                 genre = first.genre
@@ -1087,30 +1102,27 @@ abstract class ExtremeIptv :
     ): List<Item> {
         val key = URLDecoder.decode(encodedKey, "UTF-8")
         val pool = if (key.startsWith("s:")) cat.series else cat.movies
-        return pool.filter { TitleNormalizer.groupKey(it.title, it.isSeries, it.releaseDate?.take(4)) == key }
+        return visibleItems(cat, pool).filter { TitleNormalizer.groupKey(it.title, it.isSeries, it.releaseDate?.take(4)) == key }
     }
 
     private fun paginateEntries(
         entries: List<Entry>,
         page: Int,
+        accountId: String,
     ): AnimesPage {
         val from = (page - 1) * PAGE_SIZE
         if (from >= entries.size) return AnimesPage(emptyList(), false)
         val slice = entries.subList(from, minOf(from + PAGE_SIZE, entries.size))
-        return AnimesPage(slice.map { it.toSAnime() }, from + PAGE_SIZE < entries.size)
+        return AnimesPage(slice.map { it.toSAnime(accountId) }, from + PAGE_SIZE < entries.size)
     }
-
-    private fun paginate(
-        items: List<Item>,
-        page: Int,
-    ): AnimesPage = paginateEntries(items.map { Entry(listOf(it)) }, page)
 
     // ------------------------------------------------------------------ browse / search
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val cat = catalogue()
+        val creds = requireCredentials()
+        val cat = catalogue(creds)
         val items = visibleItems(cat, cat.movies + cat.series).sortedByDescending { it.added }
-        return paginateEntries(groupEntries(items), page)
+        return paginateEntries(groupEntries(items), page, AccountTag.id(creds))
     }
 
     /** Latest = recently added by the provider (added / last_modified), newest first. */
@@ -1121,7 +1133,8 @@ abstract class ExtremeIptv :
         query: String,
         filters: AnimeFilterList,
     ): AnimesPage {
-        val cat = catalogue()
+        val creds = requireCredentials()
+        val cat = catalogue(creds)
         var type = TYPE_ALL
         var movieCategory: String? = null
         var seriesCategory: String? = null
@@ -1171,7 +1184,7 @@ abstract class ExtremeIptv :
                     else -> items.sortedByDescending { it.added }
                 }
             }
-        return paginateEntries(groupEntries(ordered), page)
+        return paginateEntries(groupEntries(ordered), page, AccountTag.id(creds))
     }
 
     private class SortFilter :
@@ -1223,8 +1236,9 @@ abstract class ExtremeIptv :
         // thread — so it must never wait on the catalogue or the network.
         // Provider categories are therefore kept in a small persistent cache,
         // warmed at login-check time and after every catalogue load.
-        val cat = synchronized(cacheLock) { cached }
         val creds = credentials()
+        // Only this login's catalogue: opening a saved title may have cached another.
+        val cat = synchronized(cacheLock) { cached?.takeIf { it.key == creds?.let { c -> c.server + "|" + c.username } } }
         val stored = if (cat == null && creds != null) loadStoredCategories(creds) else null
         if (cat == null && stored == null && creds != null) {
             // First run before any login check/browse: fetch just the category
@@ -1342,10 +1356,10 @@ abstract class ExtremeIptv :
     }
 
     private fun loadDetails(anime: SAnime): SAnime {
-        val creds = requireCredentials()
+        val creds = credentialsFor(AccountTag.idOf(anime.url))
         val (kind, id) = parseAnimeUrl(anime.url)
         if (kind == "group") {
-            val variants = findGroup(catalogue(), id)
+            val variants = findGroup(catalogue(creds), id)
             if (variants.isEmpty()) throw Exception("This grouped title is no longer in the provider catalogue.")
             val first = variants.first()
             val details =
@@ -1501,16 +1515,17 @@ abstract class ExtremeIptv :
     // ------------------------------------------------------------------ episodes
 
     private fun loadEpisodes(anime: SAnime): List<SEpisode> {
-        val creds = requireCredentials()
+        val accountId = AccountTag.idOf(anime.url)
+        val creds = credentialsFor(accountId)
         val (kind, id) = parseAnimeUrl(anime.url)
         if (kind == "group") {
-            val variants = findGroup(catalogue(), id)
+            val variants = findGroup(catalogue(creds), id)
             if (variants.isEmpty()) throw Exception("This grouped title is no longer in the provider catalogue.")
             if (!variants.first().isSeries) {
                 // Each movie variant is one clearly labelled playable choice.
                 return variants.mapIndexed { index, variant ->
                     SEpisode.create().apply {
-                        url = "/play/movie/${variant.id}.${variant.containerExtension ?: "mp4"}"
+                        url = AccountTag.add("/play/movie/${variant.id}.${variant.containerExtension ?: "mp4"}", accountId)
                         name = TitleNormalizer.variantLabel(variant.title, variant.containerExtension) +
                             " — " + variant.title
                         episode_number = (index + 1).toFloat()
@@ -1531,7 +1546,11 @@ abstract class ExtremeIptv :
                             " · " + variant.title + " —"
                         episode_number = sequence
                     }
-                val variantAnime = SAnime.create().apply { url = "/series/${variant.id}" }
+                val variantAnime =
+                    SAnime.create().apply {
+                        url = AccountTag.add("/series/${variant.id}", accountId)
+                        title = TitleNormalizer.cleanDisplay(variant.title)
+                    }
                 for (ep in loadEpisodes(variantAnime)) {
                     sequence += 1f
                     ep.episode_number = sequence
@@ -1550,7 +1569,7 @@ abstract class ExtremeIptv :
                     ?.takeIf { it.isNotBlank() } ?: "mp4"
             return listOf(
                 SEpisode.create().apply {
-                    url = "/play/movie/$id.$ext"
+                    url = AccountTag.add("/play/movie/$id.$ext", accountId)
                     name = "Movie"
                     episode_number = 1f
                 },
@@ -1616,7 +1635,7 @@ abstract class ExtremeIptv :
             val code = "S%02dE%02d".format(ep.season, ep.number)
             result +=
                 SEpisode.create().apply {
-                    url = "/play/series/${ep.id}.${ep.ext}"
+                    url = AccountTag.add("/play/series/${ep.id}.${ep.ext}", accountId)
                     name =
                         run {
                             // Provider titles repeat series name + "S01 E01"; strip both.
@@ -1643,9 +1662,9 @@ abstract class ExtremeIptv :
         if (episode.url.startsWith("/season/")) {
             throw Exception("That's a season header — pick an episode below it.")
         }
-        val creds = requireCredentials()
+        val creds = credentialsFor(AccountTag.idOf(episode.url))
         // /play/{movie|series}/{id}.{ext}
-        val parts = episode.url.trim('/').split('/')
+        val parts = AccountTag.strip(episode.url).trim('/').split('/')
         if (parts.size != 3 || parts[0] != "play") throw Exception("Unknown episode link.")
         val kind = parts[1]
         val file = parts[2]
@@ -1671,7 +1690,7 @@ abstract class ExtremeIptv :
     // ------------------------------------------------------------------ helpers
 
     private fun parseAnimeUrl(url: String): Pair<String, String> {
-        val parts = url.trim('/').split('/')
+        val parts = AccountTag.strip(url).trim('/').split('/')
         if (parts.size != 2) throw Exception("Unknown title link.")
         return parts[0] to parts[1]
     }
@@ -1726,8 +1745,6 @@ abstract class ExtremeIptv :
         private const val CACHE_TTL_MS = 10 * 60 * 1000L
         private const val DISK_TTL_MS = 6 * 60 * 60 * 1000L
         private const val ACCOUNT_TTL_MS = 5 * 60 * 1000L
-        private const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
 
         private val cacheLock = Any()
         private var cached: Catalogue? = null
