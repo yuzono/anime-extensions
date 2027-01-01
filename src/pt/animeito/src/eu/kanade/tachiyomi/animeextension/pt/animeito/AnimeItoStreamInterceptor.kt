@@ -48,7 +48,7 @@ internal object AnimeItoStreamInterceptor : StreamInterceptor {
 
         val body = response.body
         val bytes = body.bytes()
-        val unwrapped = extractVpTsXor(bytes) ?: return response.newBuilder()
+        val unwrapped = extractVpTsXor(bytes) ?: stripImagePrefix(bytes) ?: return response.newBuilder()
             .body(bytes.toResponseBody(body.contentType()))
             .build()
 
@@ -119,6 +119,23 @@ internal object AnimeItoStreamInterceptor : StreamInterceptor {
             }
             if (payloadEnd + 4 > data.size) break
             pos = payloadEnd + 4
+        }
+        return null
+    }
+
+    private fun stripImagePrefix(data: ByteArray): ByteArray? {
+        val packetSize = 188
+        val syncByte = 0x47.toByte()
+        if (data.size < packetSize * 3) return null
+
+        val limit = data.size - packetSize * 2
+        for (i in 0 until limit) {
+            if (data[i] == syncByte &&
+                data[i + packetSize] == syncByte &&
+                data[i + packetSize * 2] == syncByte
+            ) {
+                return if (i == 0) null else data.copyOfRange(i, data.size)
+            }
         }
         return null
     }
