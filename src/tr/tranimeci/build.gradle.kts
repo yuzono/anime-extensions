@@ -6,13 +6,18 @@ plugins {
 
 yuzono {
     name = "TRAnimeCI"
-    versionCode = 3
+    versionCode = 14
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
-    theme = "animestream"
 
     source {
         lang = "tr"
         baseUrl = "https://tranimaci.com"
+    }
+
+    deeplink {
+        path("/anime/..*")
+        path("/series/..*")
+        path("/video/..*")
     }
 }
