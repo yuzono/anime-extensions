@@ -6,6 +6,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -59,6 +60,16 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
     fun register(streamUrl: String, playlistKey: ByteArray, mask: ByteArray) {
         streams[keyOf(streamUrl.toHttpUrl())] = Stream(mask.takeIf { it.size == MASK_SIZE } ?: FALLBACK_MASK, playlistKey)
     }
+
+    /**
+     * Url of [masterUrl] listing only the video playlist [variantUrl], with [audio] as the default.
+     * Audio has to stay in the master playlist: players start separate tracks at 0:00, which drops
+     * the offset some dubs have to the video.
+     */
+    fun variantUrl(masterUrl: String, variantUrl: String, audio: String): String = masterUrl.toHttpUrl().newBuilder()
+        .addQueryParameter(VARIANT_PARAM, variantUrl.toHttpUrl().pathSegments.last())
+        .addQueryParameter(AUDIO_PARAM, audio)
+        .build().toString()
 
     // get() marks the stream as recently used, containsKey() does not
     override fun handles(url: HttpUrl): Boolean = streams[keyOf(url)] != null
@@ -133,7 +144,11 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
     private fun fetchPlaylist(request: Request, proxyHeaders: Headers): Response {
         // handles() found it, but newer streams may have pushed it out since
         val stream = streams[keyOf(request.url)] ?: throw IOException("Stream expired, reload the video")
-        val upstream = request.newBuilder().headers(proxyHeaders).build()
+        val upstreamUrl = request.url.newBuilder()
+            .removeAllQueryParameters(VARIANT_PARAM)
+            .removeAllQueryParameters(AUDIO_PARAM)
+            .build()
+        val upstream = request.newBuilder().url(upstreamUrl).headers(proxyHeaders).build()
 
         var response: Response? = null
         var attempt = 0
@@ -175,8 +190,21 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
         return response.newBuilder()
             .removeHeader("Content-Length")
             .removeHeader("Content-Encoding")
-            .body(modifiedText.toResponseBody(PLAYLIST_TYPE))
+            .body(selectVariant(modifiedText, request.url).toResponseBody(PLAYLIST_TYPE))
             .build()
+    }
+
+    private fun selectVariant(playlist: String, url: HttpUrl): String {
+        val variant = url.queryParameter(VARIANT_PARAM) ?: return playlist
+        val audio = url.queryParameter(AUDIO_PARAM).orEmpty()
+        val lines = playlist.lines()
+        val video = lines.indexOfFirst { it.toHttpUrlOrNull()?.pathSegments?.last() == variant }
+        if (video < 1) return playlist
+        val audios = lines.filter { it.startsWith("#EXT-X-MEDIA:") && "TYPE=AUDIO" in it }
+            .sortedByDescending { it.contains(audio, true) }
+            .mapIndexed { i, line -> line.replace(DEFAULT_REGEX, if (i == 0) "DEFAULT=YES" else "DEFAULT=NO") }
+        // Video first: FFmpeg takes the start time from the first playlist
+        return (listOf("#EXTM3U", lines[video - 1], lines[video]) + audios).joinToString("\n")
     }
 
     /** Fix broken BANDWIDTH values so the player doesn't throttle the buffer. */
@@ -205,6 +233,11 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
         private val SEGMENT_TYPE = "video/mp2t".toMediaType()
         private val PLAYLIST_TYPE = "application/vnd.apple.mpegurl".toMediaType()
 
+        // In the query, as the local proxy never receives a fragment
+        private const val VARIANT_PARAM = "kei_variant"
+        private const val AUDIO_PARAM = "kei_audio"
+
+        private val DEFAULT_REGEX = Regex("DEFAULT=(YES|NO)")
         private val URI_REGEX = Regex("URI=\"(.*?)\"")
         private val BANDWIDTH_REGEX = Regex("""BANDWIDTH=(\d+)""")
         private val AVERAGE_BANDWIDTH_REGEX = Regex("""AVERAGE-BANDWIDTH=(\d+)""")
