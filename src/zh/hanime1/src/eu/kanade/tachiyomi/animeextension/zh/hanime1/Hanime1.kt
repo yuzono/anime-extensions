@@ -137,11 +137,15 @@ abstract class Hanime1 :
         val doc = response.useAsJsoup()
         val sourceList = doc.select("video source")
         val preferQuality = preferences.getString(PREF_KEY_VIDEO_QUALITY, DEFAULT_QUALITY)
-        return sourceList.map {
-            val quality = it.attr("size")
-            val url = it.attr("src")
-            Video(videoUrl = url, videoTitle = "${quality}P")
-        }.sortedByDescending { preferQuality == it.videoTitle }
+        return sourceList
+            .mapNotNull { source ->
+                val url = source.attr("data-src").takeIf { it.isNotBlank() }
+                    ?: source.attr("src").takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val quality = source.attr("size")
+                Video(videoUrl = url, videoTitle = "${quality}P")
+            }
+            .sortedByDescending { preferQuality == it.videoTitle }
             .ifEmpty {
                 // Try to find the source from the script content.
                 val videoUrl = doc.select("script:containsData(source)").first()!!.data()

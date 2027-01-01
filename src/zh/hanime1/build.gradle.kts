@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Hanime1.me"
-    versionCode = 9
+    versionCode = 10
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
