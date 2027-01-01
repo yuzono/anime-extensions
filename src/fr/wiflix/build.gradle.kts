@@ -13,7 +13,7 @@ yuzono {
 
     source {
         lang = "fr"
-        baseUrl = "https://flemmix.run"
+        baseUrl = "https://flemmix.channel"
     }
 }
 
@@ -26,4 +26,7 @@ dependencies {
     implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:upstreamextractor"))
     implementation(project(":lib:voeextractor"))
+    implementation(project(":lib:mixdropextractor"))
+    implementation(project(":lib:vidmolyextractor"))
+    implementation(project(":lib:streamwishextractor"))
 }

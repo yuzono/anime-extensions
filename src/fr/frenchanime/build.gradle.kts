@@ -13,7 +13,7 @@ yuzono {
 
     source {
         lang = "fr"
-        baseUrl = "https://french-anime.com"
+        baseUrl = "https://ww1.french-anime.com"
     }
 }
 
@@ -30,4 +30,5 @@ dependencies {
     implementation(project(":lib:streamhubextractor"))
     implementation(project(":lib:vidmolyextractor"))
     implementation(project(":lib:voeextractor"))
+    implementation(project(":lib:luluextractor"))
 }

@@ -3,6 +3,10 @@ plugins {
 }
 
 yuzono {
-    baseVersionCode = 2
+    baseVersionCode = 3
     libVersion = "16"
+}
+
+dependencies {
+    api(project(":lib:playlistutils"))
 }
