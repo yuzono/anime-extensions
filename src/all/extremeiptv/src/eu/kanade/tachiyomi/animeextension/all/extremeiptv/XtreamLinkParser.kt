@@ -113,6 +113,13 @@ object XtreamLinkParser {
         return XtreamCredentials(server, user, pass)
     }
 
+    /** Shown under a login whose server is plain HTTP. Such logins stay allowed. */
+    fun httpWarning(server: String?): String = if (server?.startsWith("http://", ignoreCase = true) == true) {
+        "\n⚠ Not encrypted (http). Use https:// if your provider supports it."
+    } else {
+        ""
+    }
+
     private fun buildServer(
         scheme: String,
         hostPort: String,

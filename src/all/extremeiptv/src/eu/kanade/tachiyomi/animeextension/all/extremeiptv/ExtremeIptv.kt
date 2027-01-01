@@ -231,8 +231,14 @@ abstract class ExtremeIptv :
                     "Link not recognised — check it and try again"
                 }
             } else {
-                "Server: ${creds.server} • User: ${creds.username}"
+                "Server: ${creds.server} • User: ${creds.username}" + XtreamLinkParser.httpWarning(creds.server)
             }
+        }
+
+        fun serverSummary(value: String?): String {
+            if (value.isNullOrBlank()) return "Not set — e.g. http://host:8080"
+            val server = XtreamLinkParser.parseSeparate(value, "user", "password")?.server
+            return value + XtreamLinkParser.httpWarning(server)
         }
 
         fun refreshStatus() {
@@ -259,7 +265,7 @@ abstract class ExtremeIptv :
                 usernamePref.text = profile.username
                 passwordPref.text = profile.password
                 linkPref.summary = linkSummary(profile.link)
-                serverPref.summary = profile.server.ifBlank { "Not set — e.g. http://host:8080" }
+                serverPref.summary = serverSummary(profile.server)
                 usernamePref.summary = profile.username.ifBlank { "Not set" }
                 passwordPref.summary = if (profile.password.isEmpty()) "Not set" else "••••••••"
                 applyVisibility(profile.mode)
@@ -304,13 +310,12 @@ abstract class ExtremeIptv :
             EditTextPreference(context).apply {
                 key = PREF_SERVER
                 title = "Server"
-                summary = preferences.getString(PREF_SERVER, "")?.takeIf { it.isNotBlank() }
-                    ?: "Not set — e.g. http://host:8080"
+                summary = serverSummary(preferences.getString(PREF_SERVER, ""))
                 dialogTitle = "Server (URL:port)"
                 dialogMessage = "Server address with port, e.g. http://host:8080"
                 setOnPreferenceChangeListener { pref, newValue ->
                     loginChanged()
-                    val summary = (newValue as? String)?.takeIf { it.isNotBlank() } ?: "Not set — e.g. http://host:8080"
+                    val summary = serverSummary(newValue as? String)
                     safeUi { pref.summary = summary }
                     mainHandler.postDelayed({ refreshStatus() }, 350L)
                     true
@@ -938,9 +943,14 @@ abstract class ExtremeIptv :
                     ),
                 )
             if (text.length <= CatalogueCache.MAX_BYTES) {
-                val tmp = File(file.parent, file.name + ".tmp")
-                tmp.writeText(text)
-                tmp.renameTo(file)
+                // One temp file per writer: background refreshes can overlap.
+                val tmp = File.createTempFile(file.name, ".tmp", file.parentFile)
+                try {
+                    tmp.writeText(text)
+                    tmp.renameTo(file)
+                } finally {
+                    tmp.delete() // nothing left to delete after a successful rename
+                }
             }
         } catch (e: Exception) {
             // Disk cache is an optimisation; never fail browsing over it.
@@ -1407,8 +1417,9 @@ abstract class ExtremeIptv :
     ) {
         if (!parentalLocked()) return
         val cat = catalogue(creds)
-        val item = (if (isSeries) cat.series else cat.movies).firstOrNull { it.id == id } ?: return
-        if (visibleItems(cat, listOf(item)).isEmpty()) {
+        val item = (if (isSeries) cat.series else cat.movies).firstOrNull { it.id == id }
+        // A title that can't be found can't be checked, so it stays locked.
+        if (item == null || visibleItems(cat, listOf(item)).isEmpty()) {
             throw Exception("This title is hidden by parental control. Unlock with your PIN in extension settings.")
         }
     }
@@ -1668,7 +1679,7 @@ abstract class ExtremeIptv :
             val code = "S%02dE%02d".format(ep.season, ep.number)
             result +=
                 SEpisode.create().apply {
-                    url = AccountTag.add("/play/series/${ep.id}.${ep.ext}", accountId)
+                    url = AccountTag.add(SeriesTag.add("/play/series/${ep.id}.${ep.ext}", id), accountId)
                     name =
                         run {
                             // Provider titles repeat series name + "S01 E01"; strip both.
@@ -1696,11 +1707,23 @@ abstract class ExtremeIptv :
             throw Exception("That's a season header — pick an episode below it.")
         }
         val creds = credentialsFor(AccountTag.idOf(episode.url))
-        // /play/{movie|series}/{id}.{ext}
-        val parts = AccountTag.strip(episode.url).trim('/').split('/')
+        // /play/{movie|series}/{id}.{ext}, series episodes followed by #{seriesId}
+        val path = AccountTag.strip(episode.url)
+        val parts = SeriesTag.strip(path).trim('/').split('/')
         if (parts.size != 3 || parts[0] != "play") throw Exception("Unknown episode link.")
         val kind = parts[1]
         val file = parts[2]
+        if (parentalLocked()) {
+            val isSeries = kind == "series"
+            val titleId =
+                if (isSeries) {
+                    SeriesTag.idOf(path)
+                        ?: throw Exception("Refresh the episode list so the parental lock can check this episode.")
+                } else {
+                    file.substringBeforeLast('.')
+                }
+            requireVisible(creds, titleId, isSeries)
+        }
         val streamUrl = "${creds.server}/$kind/${enc(creds.username)}/${enc(creds.password)}/$file"
         val video =
             Video(

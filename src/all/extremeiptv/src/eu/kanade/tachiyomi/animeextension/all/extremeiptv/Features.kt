@@ -417,6 +417,18 @@ object AccountTag {
     fun strip(url: String): String = url.substringBefore(MARK)
 }
 
+/** Keeps the series id on an episode link, so playback can check the parental lock. */
+object SeriesTag {
+    fun add(
+        url: String,
+        seriesId: String,
+    ): String = "$url#$seriesId"
+
+    fun idOf(url: String): String? = url.substringAfter('#', "").ifEmpty { null }
+
+    fun strip(url: String): String = url.substringBefore('#')
+}
+
 /**
  * Disk-cache serialization for the catalogue. Tab-delimited, fields escaped.
  * Never contains the password; the cache key is a hash of server+username.
