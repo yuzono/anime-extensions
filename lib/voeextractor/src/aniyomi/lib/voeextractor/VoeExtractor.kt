@@ -3,12 +3,14 @@ package aniyomi.lib.voeextractor
 import android.media.MediaMetadataRetriever
 import android.util.Base64
 import android.util.Log
+import aniyomi.lib.hlsdash.toSeekable
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.UrlUtils
+import keiyoushi.utils.parallelMapBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -101,9 +103,8 @@ class VoeExtractor(private val client: OkHttpClient, private val headers: Header
             return base + subHint
         }
 
-        // The HLS streams are fragmented MP4 that mpv cannot seek in ("Invalid NAL unit size" up to the end
-        // of the file), so the progressive MP4 copies come first; the HLS variants stay for other qualities
-        // and audio languages.
+        // The progressive MP4 copies come first, since they play directly; the HLS variants are fragmented
+        // MP4 with separate audio, which has to be played as DASH to be seekable.
         fallbackMp4s.mapTo(videoList) { (file, height) ->
             Video(
                 videoUrl = file,
@@ -123,7 +124,8 @@ class VoeExtractor(private val client: OkHttpClient, private val headers: Header
                         base + subHint
                     },
                     subtitleList = tracks,
-                ).let { videoList.addAll(it) }
+                ).parallelMapBlocking { it.toSeekable(clientDdos, headers) }
+                    .let { videoList.addAll(it) }
             } catch (e: Exception) {
                 // Keep the MP4s found so far rather than failing the whole hoster.
                 if (videoList.isEmpty() && mp4.isNullOrBlank()) throw e

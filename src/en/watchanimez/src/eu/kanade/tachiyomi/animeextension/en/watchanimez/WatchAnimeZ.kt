@@ -283,11 +283,10 @@ abstract class WatchAnimeZ :
     )
 
     /**
-     * The player can't seek in VOE's fragmented MP4 HLS streams, so one is only kept for a quality that has
-     * no MP4 copy. The MP4s carry all the audio languages.
+     * An HLS stream is only kept for a quality that has no MP4 copy. The MP4s carry all the audio languages.
      */
     private fun getVoeVideos(url: String): List<Video> {
-        val (streams, files) = voeExtractor.videosFromUrl(url).partition { ".m3u8" in it.videoUrl }
+        val (streams, files) = voeExtractor.videosFromUrl(url).partition { "MP4" !in it.videoTitle }
         val fileQualities = files.mapNotNull { it.resolution }.toSet()
         return files + streams.filterNot { stream -> fileQualities.any { "${it}p" in stream.videoTitle } }
     }
