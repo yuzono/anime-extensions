@@ -220,6 +220,7 @@ abstract class Hentaila :
         return SAnime.create().apply {
             url = anime.url
             thumbnail_url = document.selectFirst("img.object-cover.w-full.aspect-poster")
+                ?.takeIf { it.attr("src").isNotBlank() }
                 ?.absUrl("src")
                 ?.takeIf { it.isNotEmpty() }
                 ?: anime.thumbnail_url
