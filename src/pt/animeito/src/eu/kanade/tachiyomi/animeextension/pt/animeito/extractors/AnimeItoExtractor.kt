@@ -8,7 +8,6 @@ import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import aniyomi.lib.m3u8server.M3u8Integration
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.network.get
@@ -29,13 +28,19 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
     private val tag by lazy { javaClass.simpleName }
     private val handler by lazy { Handler(Looper.getMainLooper()) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
-    private val m3u8Integration by lazy { M3u8Integration(client) }
 
     suspend fun videosFromUrl(url: String, serverName: String, episodeUrl: String): List<Video> {
         val qualityPrefix = if (serverName.isEmpty()) "Animei.to" else "Animei.to $serverName"
         // AniDrive rejects token embeds that are not requested with the episode page as Referer.
         val playerHeaders = headers.newBuilder().set("Referer", episodeUrl).build()
-        val playerDoc = client.get(url, playerHeaders).useAsJsoup()
+        // It also answers 403 unless the request looks like an iframe navigation (Accept + Sec-Fetch-Dest/Mode).
+        val requestHeaders = playerHeaders.newBuilder()
+            .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+            .set("Sec-Fetch-Dest", "iframe")
+            .set("Sec-Fetch-Mode", "navigate")
+            .set("Sec-Fetch-Site", "cross-site")
+            .build()
+        val playerDoc = client.get(url, requestHeaders).useAsJsoup()
 
         // AniDrive embeds multiple TextDecoder scripts (service-worker first, player config later).
         // Decode each until playable sources are found instead of stopping at the first match.
@@ -50,7 +55,7 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
             val videos = extractVideosFromScript(decoded, url, qualityPrefix)
             if (videos.isNotEmpty()) {
                 Log.d(tag, "Extracted ${videos.size} videos from TextDecoder script")
-                return finalizeVideos(videos)
+                return videos
             }
         }
 
@@ -61,20 +66,12 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
         if (fallbackScript != null) {
             val videos = extractVideosFromScript(fallbackScript, url, qualityPrefix)
             if (videos.isNotEmpty()) {
-                return finalizeVideos(videos)
+                return videos
             }
         }
 
         Log.w(tag, "No videos extracted from scripts, falling back to WebView")
-        return finalizeVideos(videosFromWebView(url, qualityPrefix, playerHeaders))
-    }
-
-    private fun finalizeVideos(videos: List<Video>): List<Video> {
-        if (videos.isEmpty()) {
-            return emptyList()
-        }
-        // Prime HLS segments are served as .image with an optional PNG prefix before MPEG-TS.
-        return m3u8Integration.processVideoList(videos)
+        return videosFromWebView(url, qualityPrefix, playerHeaders)
     }
 
     private fun extractVideosFromScript(script: String, pageUrl: String, qualityPrefix: String): List<Video> {
@@ -109,7 +106,7 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
             .flatMap { match ->
                 val videoUrl = normalizeStreamUrl(match.groupValues[1])
                 val quality = match.groupValues[2]
-                if (!isPlayableUrl(videoUrl)) {
+                if (quality == BOT_DETECTED_LABEL || !isPlayableUrl(videoUrl)) {
                     return@flatMap emptySequence()
                 }
                 Log.d(tag, "Found video: $quality - ${videoUrl.take(80)}...")
@@ -148,7 +145,8 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
         return null
     }
 
-    private fun extractHlsUrl(script: String): String? = HLS_FILE_REGEX.find(script)
+    private fun extractHlsUrl(script: String): String? = HLS_FILE_REGEX.findAll(script)
+        .firstOrNull { it.groupValues[2] != BOT_DETECTED_LABEL }
         ?.groupValues
         ?.get(1)
         ?.let(::normalizeStreamUrl)
@@ -239,6 +237,9 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
                 continue
             }
             val label = item.label?.takeIf { it.isNotBlank() } ?: "Video"
+            if (label == BOT_DETECTED_LABEL) {
+                continue
+            }
             val type = item.type.orEmpty()
 
             when {
@@ -386,12 +387,13 @@ class AnimeItoExtractor(private val client: OkHttpClient, private val headers: H
     companion object {
         private val WEB_VIEW_LOCK = Any()
         private const val TIMEOUT_SEC: Long = 15
+        private const val BOT_DETECTED_LABEL = "Bot Detected"
         private const val SOURCES_MARKER = "\"sources\":["
         private val ARRAY_SEP_REGEX = Regex("""\],\s*\[""")
         private val KEY_SEP_REGEX = Regex("""\],\s*"""")
         private val STRINGS_REGEX = Regex("\"([^\"]*?)\"")
         private val SOURCE_ENTRY_REGEX = Regex(""""file":"([^"]+)","label":"([^"]+)"""")
-        private val HLS_FILE_REGEX = Regex(""""file":"((?:https?:)?//[^"]+\.m3u8[^"]*)"""")
+        private val HLS_FILE_REGEX = Regex(""""file":"((?:https?:)?//[^"]+\.m3u8[^"]*)"(?:,"label":"([^"]*)")?""")
 
         private val PLAYER_SCRIPT by lazy {
             """

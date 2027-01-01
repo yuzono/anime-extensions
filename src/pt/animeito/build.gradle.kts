@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimeIto"
-    versionCode = 11
+    versionCode = 12
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "animestream"
@@ -20,5 +20,4 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:m3u8server"))
 }

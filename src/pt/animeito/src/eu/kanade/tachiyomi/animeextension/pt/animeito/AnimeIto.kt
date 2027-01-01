@@ -7,6 +7,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.animestream.AnimeStream
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.useAsJsoup
 import okhttp3.CacheControl
 import org.jsoup.nodes.Element
@@ -17,6 +18,8 @@ abstract class AnimeIto : AnimeStream() {
     override val prefQualityValues = listOf("1080p", "720p", "480p", "360p", "240p")
 
     // ============================ Video Links =============================
+
+    override val streamInterceptors: List<StreamInterceptor> = listOf(AnimeItoStreamInterceptor)
 
     override fun videoListSelector() = "ul.tabs_videos li"
 
