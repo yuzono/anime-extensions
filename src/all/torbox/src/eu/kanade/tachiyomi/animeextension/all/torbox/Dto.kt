@@ -8,12 +8,12 @@ import kotlinx.serialization.Serializable
 import java.util.Locale.getDefault
 
 @Serializable
-data class DataDto<T>(
+class DataDto<T>(
     val data: T,
 )
 
 @Serializable
-data class ListDataDto(
+class ListDataDto(
     val id: Long,
     val name: String,
     @SerialName("created_at")
@@ -53,7 +53,7 @@ data class ListDataDto(
 }
 
 @Serializable
-data class FileDto(
+class FileDto(
     val id: Long,
     val size: Long,
     @SerialName("short_name")
@@ -62,20 +62,20 @@ data class FileDto(
 )
 
 @Serializable
-data class InfoDetailsDto(
+class InfoDetailsDto(
     val type: String,
     val id: Long,
 )
 
 @Serializable
-data class VideoDetailsDto(
+class VideoDetailsDto(
     val type: String,
     val seriesId: Long,
     val videoId: Long,
     val openSubsHash: String? = null,
 )
 
-data class InfoDataDto(
+class InfoDataDto(
     val id: Long,
     val name: String,
     val createdAt: String,
