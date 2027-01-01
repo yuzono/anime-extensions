@@ -4,7 +4,6 @@ import android.util.Log
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.javcoverfetcher.JavCoverFetcher
 import aniyomi.lib.javcoverfetcher.JavCoverFetcher.fetchHDCovers
-import aniyomi.lib.m3u8server.M3u8Integration
 import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -57,10 +56,6 @@ abstract class MissAV :
 
     private val playlistExtractor: PlaylistUtils
         get() = PlaylistUtils(client, docHeaders)
-
-    private val m3u8Integration by lazy {
-        M3u8Integration(client)
-    }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = client.newCall(popularRequest(page)).awaitSuccess().use(::popularParse)
 
@@ -246,6 +241,8 @@ abstract class MissAV :
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = client.newCall(GET(getEpisodeUrl(episode), headers)).awaitSuccess().use(::videoParse).toHosterList()
 
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
+
     private fun videoParse(response: Response): List<Video> {
         val document = response.asJsoup()
 
@@ -257,8 +254,14 @@ abstract class MissAV :
         val masterPlaylist = playlists.substringAfter("source=\"").substringBefore("\";")
 
         return playlistExtractor.extractFromHls(masterPlaylist, referer = "$baseUrl/")
-            .let(m3u8Integration::processVideoList)
+            .map(::forceMpegTs)
     }
+
+    // Segments are MPEG-TS served with a .jpeg extension
+    private fun forceMpegTs(video: Video): Video = video.copy(
+        mpvArgs = video.mpvArgs + ("demuxer-lavf-o" to "force_mpegts=1"),
+        ffmpegStreamArgs = video.ffmpegStreamArgs + ("force_mpegts" to "1"),
+    )
 
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY, PREF_QUALITY_DEFAULT)!!

@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "MissAV"
-    versionCode = 35
+    versionCode = 36
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
@@ -26,5 +26,4 @@ dependencies {
     implementation(project(":lib:unpacker"))
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:javcoverfetcher"))
-    implementation(project(":lib:m3u8server"))
 }
