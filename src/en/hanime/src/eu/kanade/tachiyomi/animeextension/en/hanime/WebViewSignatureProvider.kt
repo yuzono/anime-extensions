@@ -18,6 +18,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import uy.kohesive.injekt.injectLazy
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -272,7 +273,20 @@ class WebViewSignatureProvider : SignatureProvider {
             // next main-thread Looper iteration, so the result of the current
             // call won't be available until after poll() returns.
             val result = jsInterface.getResult()
-            if (result != null) {
+            if (result != null && !isHanimePage(webView)) {
+                // Any script on the loaded page can call the JS bridge; only
+                // trust values captured while the main frame is hanime.tv.
+                Log.w(TAG, "pollForSignature: ignoring signature from non-hanime page: ${webView.url}")
+                jsInterface.clearResult()
+            } else if (result != null) {
+                try {
+                    result.validate()
+                } catch (e: SignatureException) {
+                    resumeOrDestroy(webView, continuation, resumed) {
+                        continuation.resumeWithException(e)
+                    }
+                    return
+                }
                 Log.d(TAG, "pollForSignature: result obtained from jsInterface -- signature length=${result.signature.length}")
                 resumeOrDestroy(webView, continuation, resumed) {
                     continuation.resume(result)
@@ -284,7 +298,15 @@ class WebViewSignatureProvider : SignatureProvider {
             // follow-up check after POLL_INTERVAL_MS. The script's JS callback
             // will have fired by then.
             Log.d(TAG, "pollForSignature: no result yet -- calling evaluateJavascript (time remaining: ${deadline - now}ms)")
-            webView.evaluateJavascript(POLL_SCRIPT, null)
+            try {
+                webView.evaluateJavascript(POLL_SCRIPT, null)
+            } catch (e: Exception) {
+                // e.g. the WebView was destroyed by close() while polling
+                resumeOrDestroy(webView, continuation, resumed) {
+                    continuation.resumeWithException(SignatureException("WebView poll failed: ${e.message}", e))
+                }
+                return
+            }
             handler.postDelayed({ poll() }, POLL_INTERVAL_MS)
         }
 
@@ -346,6 +368,16 @@ class WebViewSignatureProvider : SignatureProvider {
 
         /** Returns the captured signature, or `null` if not yet available. */
         fun getResult(): Signature? = signatureResult
+
+        /** Drops a captured signature (e.g. one injected from a non-hanime page). */
+        fun clearResult() {
+            signatureResult = null
+        }
+    }
+
+    private fun isHanimePage(webView: WebView): Boolean {
+        val host = runCatching { webView.url?.toHttpUrl()?.host }.getOrNull() ?: return false
+        return host == "hanime.tv" || host == "www.hanime.tv"
     }
 
     companion object {

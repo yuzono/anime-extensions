@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.hanime
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * Wrapper around the v11 search response: GET {guest_api}/api/v11/search_hvs
@@ -16,9 +17,11 @@ data class SearchResponse(
 data class HitsModel(
     val id: Long? = null,
     val name: String = "",
-    @SerialName("search_titles")
-    val searchTitles: String? = null,
     val slug: String? = null,
+
+    /** Series title with the episode suffix stripped, computed once at fetch time. */
+    @Transient
+    val cleanedTitle: String = "",
     val description: String? = null,
     val views: Long? = null,
     @SerialName("poster_url")
@@ -40,6 +43,24 @@ data class HitsModel(
     val createdAtUnix: Long? = null,
     @SerialName("released_at_unix")
     val releasedAtUnix: Long? = null,
+)
+
+/**
+ * Response of the public relay resolver: GET {relay}/api/video/{slug}.
+ * Stream URLs are m3u8 playlists proxied through the relay; the key and
+ * segment URIs inside them are already absolute and proxied as well, so
+ * playback never touches a Cloudflare-protected hanime.tv host.
+ */
+@Serializable
+data class RelayResponse(
+    val streams: List<RelayStream> = emptyList(),
+)
+
+@Serializable
+data class RelayStream(
+    val height: Int? = null,
+    val quality: String? = null,
+    val url: String = "",
 )
 
 /**
