@@ -85,7 +85,11 @@ object TitleNormalizer {
                     " $inner "
                 }
             }
-        t = t.replace(Regex("""\s*[-|•·]\s*(4K|UHD|FHD|HD|SD|MULTISUB|VOSTFR|VF|VO|HDR|HEVC|x265).*$""", RegexOption.IGNORE_CASE), "")
+        t =
+            t.replace(
+                Regex("""\s*[-|•·]\s*(4K|UHD|FHD|HD|SD|MULTISUB|VOSTFR|VF|VO|HDR|HEVC|x265)(?![\p{L}\p{N}]).*$""", RegexOption.IGNORE_CASE),
+                "",
+            )
         t = t.replace(Regex("""\s+"""), " ").trim(' ', '-', '|', '•', '·', ':')
         return t.ifBlank { title.trim() }
     }
