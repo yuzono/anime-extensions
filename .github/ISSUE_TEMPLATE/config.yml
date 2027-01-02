@@ -1,10 +1,19 @@
 blank_issues_enabled: false
 contact_links:
+  - name: 🐞 Report a broken source
+    url: https://yuzono-tracker.7he.dev/new
+    about: Report broken videos, missing episodes, domain changes, or dead sources on the Yūzōnō tracker
+  - name: 🌐 Request a new source or feature
+    url: https://yuzono-tracker.7he.dev/request
+    about: Suggest a new extension or a feature for an existing source on the Yūzōnō tracker
+  - name: 📋 Browse existing reports and requests
+    url: https://yuzono-tracker.7he.dev/
+    about: Check open issues, upvote existing reports, and see recently fixed sources
   - name: ⚠️ Application issue
     url: https://github.com/komikku-app/anikku/issues/
     about: Issues and requests about the app itself should be opened in App's repository instead
   - name: 📦 Extension list
-  - url: https://yuzono.github.io/extensions-aniyomi
+    url: https://yuzono.github.io/extensions-aniyomi
     about: List of all available extensions with download links
   - name: 🖥️ Anikku website
     url: https://anikku-app.github.io/help/
